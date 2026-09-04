@@ -1,0 +1,33 @@
+# Python dependencies for Ticket Manager
+# These are required for image processing and OCR features
+
+# ============================================================
+# IMPORTANT: OpenCV Dependency Management
+# ============================================================
+# rapidocr-onnxruntime depends on "opencv-python>=4.5.1.48"
+# However, opencv-python requires libGL.so.1 which is not available
+# on many server environments. We use opencv-python-headless instead,
+# which provides the same API without GUI dependencies.
+#
+# Installation order matters:
+# 1. opencv-python-headless must be installed BEFORE rapidocr-onnxruntime
+# 2. If opencv-python gets installed, uninstall it immediately
+# ============================================================
+
+# NumPy for numerical operations (required by OpenCV)
+# Pin to 1.x series for compatibility with OpenCV 4.9.x
+numpy==1.26.4
+
+# OpenCV for image processing (headless version, no GUI dependencies)
+# IMPORTANT: Must use opencv-python-headless, NOT opencv-python
+# The headless version does not require libGL.so.1 or other GUI libraries
+opencv-python-headless==4.9.0.80
+
+# Pillow for image I/O (pure Python, no system dependencies)
+Pillow==10.3.0
+
+# RapidOCR for local OCR (ONNX runtime backend)
+# Note: This package declares opencv-python as a dependency, but
+# opencv-python-headless works perfectly fine as a replacement.
+# The installation script will handle this dependency conflict.
+rapidocr-onnxruntime

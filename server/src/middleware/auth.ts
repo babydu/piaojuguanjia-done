@@ -1,0 +1,210 @@
+import { type Request, type Response, type NextFunction } from 'express';
+import jwt from 'jsonwebtoken';
+
+// JWT 密钥列表 - 支持多个密钥用于平滑迁移
+// 主密钥用于签名新 token，所有密钥都可用于验证
+export function getJwtSecrets(): { primary: string; all: string[] } {
+  const secret = process.env.JWT_SECRET;
+  const defaultSecret = 'ticketkeeper-jwt-secret-key-change-in-production';
+  
+  // 生产环境强制要求配置 JWT_SECRET
+  if (process.env.NODE_ENV === 'production') {
+    if (!secret) {
+      throw new Error('[FATAL] 生产环境必须配置 JWT_SECRET 环境变量');
+    }
+    if (secret.length < 32) {
+      throw new Error('[FATAL] JWT_SECRET 长度必须至少 32 个字符');
+    }
+    return { primary: secret, all: [secret] };
+  }
+  
+  // 开发环境：支持多个密钥（用于平滑迁移）
+  if (!secret) {
+    console.warn('[Auth] 警告: 使用默认 JWT 密钥，生产环境必须配置 JWT_SECRET');
+    return { primary: defaultSecret, all: [defaultSecret] };
+  }
+  
+  // 如果配置了新密钥，同时支持旧密钥验证（向后兼容）
+  if (secret !== defaultSecret) {
+    console.log('[Auth] 支持新旧密钥验证，用户可能需要重新登录');
+    return { primary: secret, all: [secret, defaultSecret] };
+  }
+  
+  return { primary: secret, all: [secret] };
+}
+
+const JWT_SECRETS = getJwtSecrets();
+const JWT_EXPIRES_IN = '7d'; // Token 有效期 7 天
+
+// 获取管理员用户ID列表（从环境变量）
+function getAdminUserIds(): string[] {
+  const adminIds = process.env.ADMIN_USER_IDS;
+  if (!adminIds) {
+    return [];
+  }
+  return adminIds.split(',').map(id => id.trim()).filter(Boolean);
+}
+
+const ADMIN_USER_IDS = getAdminUserIds();
+
+// Token 载荷类型
+export interface JwtPayload {
+  userId: string;
+  iat: number;
+  exp: number;
+}
+
+// 扩展 Request 类型
+declare global {
+  namespace Express {
+    interface Request {
+      userId?: string;
+      userPreferences?: any; // 用户偏好设置缓存，避免重复查询
+    }
+  }
+}
+
+/**
+ * 生成 JWT Token（使用主密钥）
+ */
+export function generateToken(userId: string): string {
+  return jwt.sign({ userId }, JWT_SECRETS.primary, { expiresIn: JWT_EXPIRES_IN });
+}
+
+/**
+ * 验证 JWT Token（尝试所有密钥）
+ * 返回 userId 或 null（无效时）
+ */
+export function verifyToken(token: string): string | null {
+  // 尝试用所有密钥验证（支持平滑迁移）
+  for (const secret of JWT_SECRETS.all) {
+    try {
+      const decoded = jwt.verify(token, secret) as JwtPayload;
+      return decoded.userId;
+    } catch (error) {
+      // 继续尝试下一个密钥
+    }
+  }
+  return null;
+}
+
+/**
+ * 认证中间件 - 验证 JWT Token
+ * 成功时将 userId 附加到 req 对象
+ */
+export function authMiddleware(req: Request, res: Response, next: NextFunction): void {
+  const authHeader = req.headers.authorization;
+  
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: '未登录' });
+    return;
+  }
+  
+  const token = authHeader.replace('Bearer ', '');
+  const userId = verifyToken(token);
+  
+  if (!userId) {
+    res.status(401).json({ error: 'Token 无效或已过期' });
+    return;
+  }
+  
+  req.userId = userId;
+  next();
+}
+
+/**
+ * 可选认证中间件 - 尝试验证但不强制要求
+ * 用于支持游客模式登录用户两种场景
+ */
+export function optionalAuthMiddleware(req: Request, res: Response, next: NextFunction): void {
+  const authHeader = req.headers.authorization;
+  
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.replace('Bearer ', '');
+    const userId = verifyToken(token);
+    if (userId) {
+      req.userId = userId;
+    }
+  }
+  
+  next();
+}
+
+/**
+ * 获取用户偏好设置（带请求级缓存）
+ * 避免在同一请求中重复查询用户偏好设置
+ * @param req Express Request 对象
+ * @param client 数据库客户端
+ * @returns 用户偏好设置对象
+ */
+export async function getUserPreferences(req: Request, client: any): Promise<any> {
+  // 如果已经缓存，直接返回
+  if (req.userPreferences) {
+    return req.userPreferences;
+  }
+  
+  const userId = req.userId;
+  if (!userId) {
+    return {};
+  }
+  
+  // 查询用户偏好设置
+  const { data: userData } = await client
+    .from("users")
+    .select("preferences")
+    .eq("id", userId)
+    .single();
+  
+  const preferences = (userData?.preferences as any) || {};
+  
+  // 缓存到请求对象
+  req.userPreferences = preferences;
+  
+  return preferences;
+}
+/**
+ * 从请求中提取用户 ID
+ * 仅支持通过 authMiddleware 验证后的 req.userId
+ * @deprecated 请直接使用 authMiddleware + req.userId
+ */
+export function extractUserId(req: Request): string | null {
+  // 仅使用中间件已验证的 userId
+  return req.userId || null;
+}
+
+/**
+ * 管理员权限中间件 - 验证用户是否为管理员
+ * 必须在 authMiddleware 之后使用
+ * 
+ * 管理员配置：通过环境变量 ADMIN_USER_IDS 指定，多个ID用逗号分隔
+ * 例如：ADMIN_USER_IDS=user1,user2,user3
+ */
+export function adminMiddleware(req: Request, res: Response, next: NextFunction): void {
+  const userId = req.userId;
+  
+  if (!userId) {
+    res.status(401).json({ error: '未登录' });
+    return;
+  }
+  
+  // 如果没有配置管理员列表，开发环境允许所有用户访问
+  if (ADMIN_USER_IDS.length === 0) {
+    if (process.env.NODE_ENV === 'production') {
+      console.error('[Admin] 生产环境必须配置 ADMIN_USER_IDS 环境变量');
+      res.status(503).json({ error: '管理员权限未配置' });
+      return;
+    }
+    console.warn('[Admin] 警告: 未配置 ADMIN_USER_IDS，开发环境允许所有用户访问管理员接口');
+    next();
+    return;
+  }
+  
+  if (!ADMIN_USER_IDS.includes(userId)) {
+    console.warn(`[Admin] 用户 ${userId.substring(0, 8)}... 尝试访问管理员接口被拒绝`);
+    res.status(403).json({ error: '无权限访问' });
+    return;
+  }
+  
+  next();
+}
+

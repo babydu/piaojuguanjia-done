@@ -1,0 +1,48 @@
+// Top-level build file where you can add configuration options common to all sub-projects/modules.
+
+buildscript {
+  repositories {
+    google()
+    mavenCentral()
+  }
+  dependencies {
+    classpath('com.android.tools.build:gradle')
+    classpath('com.facebook.react:react-native-gradle-plugin')
+    classpath('org.jetbrains.kotlin:kotlin-gradle-plugin')
+  }
+}
+
+allprojects {
+  repositories {
+    google()
+    mavenCentral()
+    maven { url 'https://www.jitpack.io' }
+  }
+}
+
+apply plugin: "expo-root-project"
+apply plugin: "com.facebook.react.rootproject"
+
+buildscript {
+    ext {
+        // --- RN-MLKIT-OCR CONFIG START ---
+        ocrModels = ["latin", "chinese"]
+        ocrUseBundled = true
+        // --- RN-MLKIT-OCR CONFIG END ---
+    }
+}
+
+
+// --- RN-MLKIT-OCR CODEGEN START ---
+subprojects { subproject ->
+    if (subproject.name == 'rn-mlkit-ocr') {
+        subproject.tasks.configureEach { task ->
+            if (task.name.startsWith('generateCodegen')) {
+                task.enabled = false
+            }
+        }
+    }
+}
+// --- RN-MLKIT-OCR CODEGEN END ---
+
+

@@ -1,0 +1,106 @@
+version: '3.8'
+
+services:
+  # PostgreSQL 数据库
+  postgres:
+    image: postgres:15-alpine
+    container_name: ticketkeeper-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DATABASE:-ticketkeeper}
+      POSTGRES_USER: ${POSTGRES_USER:-ticketkeeper}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme123}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-db:/docker-entrypoint-initdb.d
+    networks:
+      - ticketkeeper-net
+    # 2C2G 优化配置
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 256M
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ticketkeeper}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Node.js 后端
+  app:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    container_name: ticketkeeper-api
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      SYNC_MODE: ${SYNC_MODE:-local}
+      SERVER_PORT: ${SERVER_PORT:-5000}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET before enabling the cloud compatibility service}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DATABASE: ${POSTGRES_DATABASE:-ticketkeeper}
+      POSTGRES_USER: ${POSTGRES_USER:-ticketkeeper}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD before enabling the cloud compatibility service}
+      BUCKET_ENDPOINT: ${BUCKET_ENDPOINT}
+      BUCKET_NAME: ${BUCKET_NAME}
+      BUCKET_ACCESS_KEY: ${BUCKET_ACCESS_KEY}
+      BUCKET_SECRET_KEY: ${BUCKET_SECRET_KEY}
+      OCR_APP_ID: ${OCR_APP_ID}
+      OCR_API_KEY: ${OCR_API_KEY}
+      OCR_API_SECRET: ${OCR_API_SECRET}
+      MODELS_ID: ${MODELS_ID}
+      MODELS_API: ${MODELS_API}
+      MODELS_SECRET: ${MODELS_SECRET}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - ticketkeeper-net
+    # 2C2G 优化配置
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 256M
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:$${SERVER_PORT:-5000}/api/v1/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # Nginx 反向代理（可选，如果使用 1Panel 可删除此服务）
+  nginx:
+    image: nginx:alpine
+    container_name: ticketkeeper-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/conf.d:/etc/nginx/conf.d
+      - ./nginx/ssl:/etc/nginx/ssl
+      - ./nginx/logs:/var/log/nginx
+      - ./client/dist:/usr/share/nginx/html:ro
+    depends_on:
+      - app
+    networks:
+      - ticketkeeper-net
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+volumes:
+  postgres_data:
+    driver: local
+
+networks:
+  ticketkeeper-net:
+    driver: bridge

@@ -1,0 +1,56 @@
+# Dependencies
+node_modules
+client/node_modules
+server/node_modules
+.pnpm-store
+
+# Build outputs
+dist
+.expo
+.expo-shared
+build
+client/.expo
+server/dist
+
+# Logs
+logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# IDE
+.git
+.gitignore
+.vscode
+.idea
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docker
+Dockerfile
+docker-compose.yml
+.dockerignore
+
+# Documentation
+*.md
+LICENSE
+
+# Tests and local caches
+coverage
+__tests__
+.cache
+.temp
+tmp
+temp
+docs
+**/*.test.ts
+**/*.spec.ts

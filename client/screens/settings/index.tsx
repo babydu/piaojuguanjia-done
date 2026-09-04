@@ -1,0 +1,223 @@
+import React, { useCallback, useState } from 'react';
+import { ActivityIndicator, ScrollView, StyleSheet, Switch, TextInput, TouchableOpacity, View } from 'react-native';
+import { useFocusEffect } from 'expo-router';
+import { FontAwesome6 } from '@expo/vector-icons';
+import Toast from 'react-native-toast-message';
+import { useTheme, type ThemeMode } from '@/hooks/useTheme';
+import { Screen } from '@/components/Screen';
+import { ThemedText } from '@/components/ThemedText';
+import AppHeader from '@/components/AppHeader';
+import { unifiedStorageService, type LocalSettings } from '@/services/local-storage';
+import { validateWebDavConfig } from '@/services/backup/WebDavBackupService';
+import { validateUserApiKey, validateUserLlmConfig } from '@/services/ai/UserAiService';
+import { getCredential, removeCredential, saveCredential } from '@/services/security/SecureCredentialStore';
+import { useSafeRouter } from '@/hooks/useSafeRouter';
+import type { Theme } from '@/constants/theme';
+import type { UserLlmConfig, WebDavBackupConfig } from '@/services/local-storage/types';
+
+const DEFAULT_WEBDAV = {
+  enabled: false,
+  serverUrl: '',
+  username: '',
+  remotePath: '/ticketkeeper',
+  uploadAfterLocalBackup: false,
+  autoBackupOnLaunch: true,
+  autoBackupMinimumHours: 24,
+};
+const DEFAULT_LLM = { enabled: false, baseUrl: '', model: '', timeoutMs: 40_000 };
+
+export default function SettingsScreen() {
+  const { theme, isDark, themeMode, setThemeMode } = useTheme();
+  const router = useSafeRouter();
+  const styles = createStyles(theme);
+  const [settings, setSettings] = useState<LocalSettings | null>(null);
+  const [webDavPassword, setWebDavPassword] = useState('');
+  const [llmApiKey, setLlmApiKey] = useState('');
+  const [hasWebDavPassword, setHasWebDavPassword] = useState(false);
+  const [hasLlmApiKey, setHasLlmApiKey] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const THEME_OPTIONS: { key: ThemeMode; label: string; icon: 'sun' | 'moon' | 'circle-half-stroke' }[] = [
+    { key: 'light', label: '浅色', icon: 'sun' },
+    { key: 'dark', label: '夜间', icon: 'moon' },
+    { key: 'system', label: '跟随系统', icon: 'circle-half-stroke' },
+  ];
+
+  const handleThemeModeChange = async (mode: ThemeMode) => {
+    await setThemeMode(mode);
+    const label = THEME_OPTIONS.find(o => o.key === mode)?.label;
+    Toast.show({ type: 'success', text1: `已切换到${label}主题` });
+  };
+
+  const loadSettings = useCallback(async () => {
+    try {
+      await unifiedStorageService.initialize();
+      const current = await unifiedStorageService.getSettings();
+      setSettings({
+        ...current,
+        webdav: current.webdav ?? DEFAULT_WEBDAV,
+        llm: current.llm ?? DEFAULT_LLM,
+      });
+      const [savedWebDavPassword, savedLlmKey] = await Promise.all([
+        getCredential('webdav-password'),
+        getCredential('llm-api-key'),
+      ]);
+      setHasWebDavPassword(Boolean(savedWebDavPassword));
+      setHasLlmApiKey(Boolean(savedLlmKey));
+      setWebDavPassword('');
+      setLlmApiKey('');
+    } catch (error) {
+      Toast.show({ type: 'error', text1: error instanceof Error ? error.message : '无法加载本地设置' });
+    }
+  }, []);
+
+  useFocusEffect(useCallback(() => { loadSettings(); }, [loadSettings]));
+
+  const updateWebDav = (value: Partial<WebDavBackupConfig>) => setSettings((current) => current ? { ...current, webdav: { ...current.webdav!, ...value } } : current);
+  const updateLlm = (value: Partial<UserLlmConfig>) => setSettings((current) => current ? { ...current, llm: { ...current.llm!, ...value } } : current);
+
+  const saveSettings = async () => {
+    if (!settings?.webdav || !settings.llm) return;
+    setSaving(true);
+    try {
+      const webdav = settings.webdav.enabled ? validateWebDavConfig(settings.webdav) : settings.webdav;
+      const llm = settings.llm.enabled ? validateUserLlmConfig(settings.llm) : settings.llm;
+      const savedLlmApiKey = llmApiKey ? validateUserApiKey(llmApiKey, 'LLM') : '';
+      if (webdav.enabled && !webDavPassword && !hasWebDavPassword) throw new Error('请填写 WebDAV 密码');
+      if (llm.enabled && !savedLlmApiKey && !hasLlmApiKey) throw new Error('请填写 LLM API Key');
+
+      await Promise.all([
+        webdav.enabled ? (webDavPassword ? saveCredential('webdav-password', webDavPassword) : Promise.resolve()) : removeCredential('webdav-password'),
+        llm.enabled ? (savedLlmApiKey ? saveCredential('llm-api-key', savedLlmApiKey) : Promise.resolve()) : removeCredential('llm-api-key'),
+      ]);
+      await unifiedStorageService.updateSettings({
+        storageMode: 'local-only',
+        cloudBackup: false,
+        allowPrivateCloudStorage: false,
+        webdav,
+        llm,
+      });
+      setSettings((current) => current ? { ...current, webdav, llm } : current);
+      setHasWebDavPassword(webdav.enabled ? Boolean(webDavPassword) || hasWebDavPassword : false);
+      setHasLlmApiKey(llm.enabled ? Boolean(savedLlmApiKey) || hasLlmApiKey : false);
+      setWebDavPassword('');
+      setLlmApiKey('');
+      Toast.show({ type: 'success', text1: '本地设置已保存' });
+    } catch (error) {
+      Toast.show({ type: 'error', text1: error instanceof Error ? error.message : '保存失败' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!settings?.webdav || !settings.llm) {
+    return <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}><AppHeader title="设置" /><View style={styles.loading}><ActivityIndicator color={theme.primary} /></View></Screen>;
+  }
+
+  return (
+    <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
+      <AppHeader title="设置" />
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <ThemedText variant="small" color={theme.textMuted} style={styles.sectionTitle}>外观</ThemedText>
+        <View style={styles.group}>
+          <View style={styles.row}>
+            <View style={{ flex: 1 }}>
+              <ThemedText variant="body" color={theme.textPrimary}>夜间（黑色）主题</ThemedText>
+              <ThemedText variant="small" color={theme.textMuted}>切换为深色背景，夜间使用更护眼</ThemedText>
+            </View>
+          </View>
+          <View style={styles.themeRow}>
+            {THEME_OPTIONS.map((option) => {
+              const selected = themeMode === option.key;
+              return (
+                <TouchableOpacity
+                  key={option.key}
+                  style={[
+                    styles.themeChip,
+                    selected && { backgroundColor: theme.primary, borderColor: theme.primary },
+                  ]}
+                  onPress={() => handleThemeModeChange(option.key)}
+                >
+                  <FontAwesome6
+                    name={option.icon}
+                    size={14}
+                    color={selected ? theme.buttonPrimaryText : theme.textSecondary}
+                  />
+                  <ThemedText
+                    variant="smallMedium"
+                    color={selected ? theme.buttonPrimaryText : theme.textSecondary}
+                  >
+                    {option.label}
+                  </ThemedText>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+
+        <ThemedText variant="small" color={theme.textMuted} style={styles.sectionTitle}>数据</ThemedText>
+        <View style={styles.group}>
+          <View style={styles.row}><View><ThemedText variant="body" color={theme.textPrimary}>本地优先</ThemedText><ThemedText variant="small" color={theme.textMuted}>票据仅保存在当前设备</ThemedText></View><FontAwesome6 name="mobile-screen-button" size={18} color={theme.primary} /></View>
+          <TouchableOpacity style={styles.row} onPress={() => router.push('/privacy-password')}><View><ThemedText variant="body" color={theme.textPrimary}>隐私箱密码</ThemedText><ThemedText variant="small" color={theme.textMuted}>使用设备安全存储验证</ThemedText></View><FontAwesome6 name="chevron-right" size={14} color={theme.textMuted} /></TouchableOpacity>
+        </View>
+
+        <ThemedText variant="small" color={theme.textMuted} style={styles.sectionTitle}>关于</ThemedText>
+        <View style={styles.group}>
+          <TouchableOpacity style={styles.row} onPress={() => router.push('/privacy-policy' as any)}><View><ThemedText variant="body" color={theme.textPrimary}>隐私政策</ThemedText><ThemedText variant="small" color={theme.textMuted}>了解我们如何处理您的数据</ThemedText></View><FontAwesome6 name="chevron-right" size={14} color={theme.textMuted} /></TouchableOpacity>
+          <TouchableOpacity style={styles.row} onPress={() => router.push('/user-agreement' as any)}><View><ThemedText variant="body" color={theme.textPrimary}>用户协议</ThemedText><ThemedText variant="small" color={theme.textMuted}>查看服务使用条款</ThemedText></View><FontAwesome6 name="chevron-right" size={14} color={theme.textMuted} /></TouchableOpacity>
+        </View>
+
+        <ThemedText variant="small" color={theme.textMuted} style={styles.sectionTitle}>WebDAV 备份</ThemedText>
+        <View style={styles.group}>
+          <Toggle label="启用 WebDAV 备份" value={settings.webdav.enabled} onChange={(enabled) => updateWebDav({ enabled })} theme={theme} />
+          <Field label="服务器地址" value={settings.webdav.serverUrl} onChangeText={(serverUrl) => updateWebDav({ serverUrl })} placeholder="https://dav.example.com" theme={theme} />
+          <Field label="用户名" value={settings.webdav.username} onChangeText={(username) => updateWebDav({ username })} theme={theme} />
+          <Field label="密码" value={webDavPassword} onChangeText={setWebDavPassword} placeholder={hasWebDavPassword ? '已配置，留空保持不变' : undefined} secureTextEntry theme={theme} />
+          <Field label="备份目录" value={settings.webdav.remotePath} onChangeText={(remotePath) => updateWebDav({ remotePath })} placeholder="/ticketkeeper" theme={theme} />
+          <Toggle label="本地备份后自动上传" value={settings.webdav.uploadAfterLocalBackup} onChange={(uploadAfterLocalBackup) => updateWebDav({ uploadAfterLocalBackup })} theme={theme} />
+           <Toggle label="打开备份页时提醒" value={settings.webdav.autoBackupOnLaunch} onChange={(autoBackupOnLaunch) => updateWebDav({ autoBackupOnLaunch })} theme={theme} />
+        </View>
+
+        <ThemedText variant="small" color={theme.textMuted} style={styles.sectionTitle}>LLM 服务</ThemedText>
+        <View style={styles.group}>
+          <Toggle label="启用用户 LLM" value={settings.llm.enabled} onChange={(enabled) => updateLlm({ enabled })} theme={theme} />
+          <Field label="OpenAI 兼容地址" value={settings.llm.baseUrl} onChangeText={(baseUrl) => updateLlm({ baseUrl })} placeholder="https://api.example.com/v1" theme={theme} />
+          <ThemedText variant="small" color={theme.textMuted}>填写 API 根地址，例如 https://api.example.com/v1，也支持直接填写 /chat/completions 地址。</ThemedText>
+          <Field label="模型名称" value={settings.llm.model} onChangeText={(model) => updateLlm({ model })} placeholder="model-name" theme={theme} />
+          <Field label="API Key" value={llmApiKey} onChangeText={setLlmApiKey} placeholder={hasLlmApiKey ? '已配置，留空保持不变' : undefined} secureTextEntry theme={theme} />
+        </View>
+        <TouchableOpacity style={[styles.saveButton, saving && styles.saveButtonDisabled]} onPress={saveSettings} disabled={saving}>{saving ? <ActivityIndicator color={theme.buttonPrimaryText} /> : <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>保存本地设置</ThemedText>}</TouchableOpacity>
+      </ScrollView>
+    </Screen>
+  );
+}
+
+function Toggle({ label, value, onChange, theme }: { label: string; value: boolean; onChange: (value: boolean) => void; theme: Theme }) {
+  return <View style={styles.row}><ThemedText variant="body" color={theme.textPrimary}>{label}</ThemedText><Switch value={value} onValueChange={onChange} trackColor={{ false: theme.border, true: theme.primary }} /></View>;
+}
+
+function Field({ label, theme, ...props }: { label: string; theme: Theme; value: string; onChangeText: (value: string) => void; placeholder?: string; secureTextEntry?: boolean }) {
+  return <View style={styles.field}><ThemedText variant="small" color={theme.textMuted}>{label}</ThemedText><TextInput style={[styles.input, { color: theme.textPrimary, borderColor: theme.borderLight, backgroundColor: theme.backgroundTertiary }]} placeholderTextColor={theme.textMuted} {...props} /></View>;
+}
+
+const styles = StyleSheet.create({
+  row: { minHeight: 54, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  field: { gap: 6, paddingVertical: 8 },
+  input: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
+});
+
+function createStyles(theme: Theme) {
+  return StyleSheet.create({
+    content: { padding: 16, paddingBottom: 40 },
+    loading: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+    sectionTitle: { marginTop: 20, marginBottom: 8 },
+    group: { backgroundColor: theme.backgroundDefault, borderRadius: 6, paddingHorizontal: 14, paddingVertical: 4 },
+    row: styles.row,
+    field: styles.field,
+    input: styles.input,
+    themeRow: { flexDirection: 'row', gap: 8, paddingVertical: 10 },
+    themeChip: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 38, borderRadius: 6, borderWidth: 1, borderColor: theme.border },
+    saveButton: { marginTop: 24, marginBottom: 16, minHeight: 48, borderRadius: 6, backgroundColor: theme.primary, alignItems: 'center', justifyContent: 'center' },
+    saveButtonDisabled: { opacity: 0.6 },
+  });
+}

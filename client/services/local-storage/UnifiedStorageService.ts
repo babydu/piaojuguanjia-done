@@ -1,0 +1,261 @@
+/**
+ * 本地优先统一存储服务。
+ * 所有业务数据操作委托给 LocalTicketService，WebDAV 仅作为独立备份能力。
+ */
+
+import { Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { localTicketService } from './LocalTicketService';
+import { validateWebDavConfig } from '@/services/backup/WebDavBackupService';
+import { validateUserLlmConfig } from '@/services/ai/UserAiService';
+import {
+  type LocalCollection,
+  type LocalSettings,
+  type LocalTag,
+  type LocalTicket,
+  type TicketIndexItem,
+  DEFAULT_LOCAL_SETTINGS,
+  normalizeLocalSettings,
+} from './types';
+
+const WEB_SETTINGS_KEY = '@ticketmanager/settings';
+
+type TicketOptions = {
+  sortBy?: 'newest' | 'oldest';
+  tagFilter?: string;
+  collectionFilter?: string;
+};
+
+type TicketInput = {
+  title: string;
+  summary?: string;
+  ocrText?: string;
+  collectionId?: string;
+  collectionName?: string;
+  location?: string;
+  ticketDate?: string;
+  expiryDate?: string;
+  notes?: string;
+  isPrivate?: boolean;
+  allowLlmProcessing?: boolean;
+  tags?: string[];
+};
+
+export class UnifiedStorageService {
+  private initialized = false;
+  private settings: LocalSettings = DEFAULT_LOCAL_SETTINGS;
+  private currentOwnerId: string | null = null;
+
+  async initialize(): Promise<void> {
+    if (this.initialized) {
+      return;
+    }
+
+    if (Platform.OS === 'web') {
+      const settingsValue = await AsyncStorage.getItem(WEB_SETTINGS_KEY);
+      const parsedSettings = settingsValue ? JSON.parse(settingsValue) : {};
+      this.settings = normalizeLocalSettings({ ...DEFAULT_LOCAL_SETTINGS, ...parsedSettings });
+      await AsyncStorage.setItem(WEB_SETTINGS_KEY, JSON.stringify(this.settings));
+    } else {
+      await localTicketService.initialize();
+      this.settings = await localTicketService.getSettings();
+      void localTicketService.cleanExpiredTrash().catch(() => undefined);
+    }
+
+    this.initialized = true;
+  }
+
+  async setCurrentUser(ownerId: string): Promise<void> {
+    if (this.currentOwnerId === ownerId) {
+      return;
+    }
+
+    this.currentOwnerId = ownerId;
+    if (Platform.OS === 'web') {
+      return;
+    }
+
+    await localTicketService.setOwnerId(ownerId);
+    this.settings = await localTicketService.getSettings();
+  }
+
+  getCurrentOwnerId(): string {
+    return this.currentOwnerId ?? 'guest';
+  }
+
+  private async ensureInitialized(): Promise<void> {
+    if (!this.initialized) {
+      await this.initialize();
+    }
+  }
+
+  private async ensureUserContext(): Promise<void> {
+    if (Platform.OS === 'web' || !this.currentOwnerId) {
+      return;
+    }
+
+    if (localTicketService.getOwnerId() !== this.currentOwnerId) {
+      await localTicketService.setOwnerId(this.currentOwnerId);
+    }
+  }
+
+  async getSettings(): Promise<LocalSettings> {
+    await this.ensureInitialized();
+    await this.ensureUserContext();
+    return this.settings;
+  }
+
+  async updateSettings(newSettings: Partial<LocalSettings>): Promise<LocalSettings> {
+    await this.ensureInitialized();
+    await this.ensureUserContext();
+
+    const validatedSettings: Partial<LocalSettings> = {
+      ...newSettings,
+      ...(newSettings.webdav?.enabled ? { webdav: validateWebDavConfig(newSettings.webdav) } : {}),
+      ...(newSettings.llm?.enabled ? { llm: validateUserLlmConfig(newSettings.llm) } : {}),
+    };
+    this.settings = normalizeLocalSettings({ ...this.settings, ...validatedSettings });
+
+    if (Platform.OS === 'web') {
+      await AsyncStorage.setItem(WEB_SETTINGS_KEY, JSON.stringify(this.settings));
+    } else {
+      await localTicketService.updateSettings(this.settings);
+    }
+
+    return this.settings;
+  }
+
+  shouldSaveLocal(): boolean {
+    return true;
+  }
+
+  getStorageMode(): 'local-only' | 'cloud' {
+    return this.settings.storageMode;
+  }
+
+  async createTicket(
+    data: TicketInput,
+    imageUris: string[]
+  ): Promise<LocalTicket> {
+    await this.ensureInitialized();
+    await this.ensureUserContext();
+
+    if (Platform.OS === 'web') {
+      throw new Error('Web 平台的本地票据仓库尚未启用，请使用移动端保存票据');
+    }
+
+    return localTicketService.createTicket(data, imageUris);
+  }
+
+  async getTickets(options?: TicketOptions): Promise<TicketIndexItem[]> {
+    await this.ensureInitialized();
+    await this.ensureUserContext();
+    return localTicketService.getTickets(options);
+  }
+
+  async getTicket(ticketId: string): Promise<LocalTicket | null> {
+    await this.ensureInitialized();
+    await this.ensureUserContext();
+    return localTicketService.getTicket(ticketId);
+  }
+
+  async updateTicket(
+    ticketId: string,
+    data: Partial<Omit<LocalTicket, 'id' | 'createdAt' | 'images'>>,
+  ): Promise<LocalTicket | null> {
+    await this.ensureInitialized();
+    await this.ensureUserContext();
+    const ticket = await localTicketService.updateTicket(ticketId, data);
+    return ticket ? localTicketService.getTicket(ticketId) : null;
+  }
+
+  async deleteTicket(ticketId: string): Promise<boolean> {
+    await this.ensureInitialized();
+    await this.ensureUserContext();
+    return localTicketService.deleteTicket(ticketId);
+  }
+
+  async getCollections(): Promise<LocalCollection[]> {
+    await this.ensureInitialized();
+    await this.ensureUserContext();
+    return localTicketService.getCollections();
+  }
+
+  async createCollection(name: string): Promise<LocalCollection> {
+    await this.ensureInitialized();
+    await this.ensureUserContext();
+    return localTicketService.createCollection(name);
+  }
+
+  async updateCollection(collectionId: string, name: string): Promise<boolean> {
+    await this.ensureInitialized();
+    await this.ensureUserContext();
+    return localTicketService.updateCollection(collectionId, name);
+  }
+
+  async deleteCollection(collectionId: string): Promise<boolean> {
+    await this.ensureInitialized();
+    await this.ensureUserContext();
+    return localTicketService.deleteCollection(collectionId);
+  }
+
+  async getTags(): Promise<LocalTag[]> {
+    await this.ensureInitialized();
+    await this.ensureUserContext();
+    return localTicketService.getTags();
+  }
+
+  async createTag(name: string): Promise<LocalTag> {
+    await this.ensureInitialized();
+    await this.ensureUserContext();
+    return localTicketService.createTag(name);
+  }
+
+  async renameTag(tagId: string, name: string): Promise<boolean> {
+    await this.ensureInitialized();
+    await this.ensureUserContext();
+    return localTicketService.renameTag(tagId, name);
+  }
+
+  async deleteTag(tagId: string): Promise<boolean> {
+    await this.ensureInitialized();
+    await this.ensureUserContext();
+    return localTicketService.deleteTag(tagId);
+  }
+
+  async mergeTags(sourceTagIds: string[], targetTagId: string): Promise<boolean> {
+    await this.ensureInitialized();
+    await this.ensureUserContext();
+    return localTicketService.mergeTags(sourceTagIds, targetTagId);
+  }
+
+  async searchTickets(keyword: string): Promise<TicketIndexItem[]> {
+    await this.ensureInitialized();
+    await this.ensureUserContext();
+    return localTicketService.searchTickets(keyword);
+  }
+
+  getTicketImageUri(ticketId: string, imagePath: string): string {
+    return localTicketService.getTicketImageUri(ticketId, imagePath);
+  }
+
+  async resolveTicketImageUri(ticketId: string, imagePath: string): Promise<string> {
+    return localTicketService.resolveTicketImageUri(ticketId, imagePath);
+  }
+
+  async clearPrivateImageCache(): Promise<void> {
+    return localTicketService.clearPrivateImageCache();
+  }
+
+  async getTicketIndex() {
+    return localTicketService.getTicketIndex();
+  }
+
+  async getStorageStats(): Promise<{ ticketCount: number; totalImages: number; pendingSync: number; estimatedSize: number }> {
+    await this.ensureInitialized();
+    const localStats = await localTicketService.getStorageStats();
+    return { ...localStats, pendingSync: 0 };
+  }
+}
+
+export const unifiedStorageService = new UnifiedStorageService();

@@ -1,0 +1,75 @@
+import * as Crypto from 'expo-crypto';
+import { gcm } from '@noble/ciphers/aes.js';
+import { Base64 } from 'js-base64';
+import * as FileSystem from 'expo-file-system/legacy';
+import { getCredential, saveCredential } from './SecureCredentialStore';
+
+// Expo legacy exposes this at runtime while its TypeScript declaration omits it.
+// @ts-ignore - EncodingType exists in expo-file-system/legacy at runtime.
+const EncodingType = FileSystem.EncodingType;
+
+const KEY_NAME = 'private-storage-key.v1';
+const AAD = 'ticketkeeper-private-storage:v1';
+const NONCE_LENGTH = 12;
+
+interface EncryptedFileEnvelope {
+  version: 1;
+  nonce: string;
+  ciphertext: string;
+}
+
+async function getExistingKey(): Promise<Uint8Array> {
+  const existing = await getCredential(KEY_NAME);
+  if (!existing) throw new Error('私密票据密钥不可用');
+  const key = Base64.toUint8Array(existing);
+  if (key.length !== 32) throw new Error('私密票据密钥无效');
+  return key;
+}
+
+let keyCreationPromise: Promise<Uint8Array> | null = null;
+
+async function getOrCreateKey(): Promise<Uint8Array> {
+  try {
+    return await getExistingKey();
+  } catch (error) {
+    if ((error as Error).message !== '私密票据密钥不可用') throw error;
+  }
+  if (!keyCreationPromise) {
+    keyCreationPromise = (async () => {
+      const key = await Crypto.getRandomBytesAsync(32);
+      await saveCredential(KEY_NAME, Base64.fromUint8Array(key));
+      return key;
+    })().finally(() => {
+      keyCreationPromise = null;
+    });
+  }
+  return keyCreationPromise;
+}
+
+export async function encryptFile(sourcePath: string, targetPath: string): Promise<void> {
+  const source = await FileSystem.readAsStringAsync(sourcePath, { encoding: EncodingType.Base64 });
+  const nonce = await Crypto.getRandomBytesAsync(NONCE_LENGTH);
+  const ciphertext = gcm(await getOrCreateKey(), nonce, new TextEncoder().encode(AAD)).encrypt(Base64.toUint8Array(source));
+  const envelope: EncryptedFileEnvelope = {
+    version: 1,
+    nonce: Base64.fromUint8Array(nonce),
+    ciphertext: Base64.fromUint8Array(ciphertext),
+  };
+  await FileSystem.writeAsStringAsync(targetPath, JSON.stringify(envelope), { encoding: EncodingType.UTF8 });
+}
+
+export async function decryptFile(sourcePath: string, targetPath: string): Promise<void> {
+  const raw = await FileSystem.readAsStringAsync(sourcePath, { encoding: EncodingType.UTF8 });
+  try {
+    const envelope = JSON.parse(raw) as EncryptedFileEnvelope;
+    if (envelope.version !== 1) throw new Error('unsupported version');
+    const plaintext = gcm(
+      await getExistingKey(),
+      Base64.toUint8Array(envelope.nonce),
+      new TextEncoder().encode(AAD),
+    ).decrypt(Base64.toUint8Array(envelope.ciphertext));
+    await FileSystem.writeAsStringAsync(targetPath, Base64.fromUint8Array(plaintext), { encoding: EncodingType.Base64 });
+  } catch {
+    throw new Error('私密票据文件已损坏');
+  }
+}

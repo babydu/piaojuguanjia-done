@@ -1,0 +1,95 @@
+import express, { type Request, type Response } from "express";
+import multer from "multer";
+import { authMiddleware } from "../middleware/auth.js";
+import { globalStorage } from "../storage/global-storage.js";
+import { getConfiguredStorageKey } from "../storage/storage-key.js";
+import { uploadLimiter } from "../middleware/rate-limit.js";
+
+const router = express.Router();
+
+// 允许的文件类型（图片和常见文档）
+const ALLOWED_FILE_TYPES = [
+  // 图片
+  'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif',
+  // 文档
+  'application/pdf',
+  'application/msword', // .doc
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document', // .docx
+];
+
+// 文件类型验证中间件
+const fileTypeValidator = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (!req.file) {
+    return res.status(400).json({ success: false, error: '请选择文件' });
+  }
+  if (!ALLOWED_FILE_TYPES.includes(req.file.mimetype)) {
+    return res.status(400).json({ 
+      success: false, 
+      error: `不支持的文件类型: ${req.file.mimetype}` 
+    });
+  }
+  next();
+};
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 15 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    if (ALLOWED_FILE_TYPES.includes(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(new Error(`不支持的文件类型: ${file.mimetype}`));
+    }
+  },
+});
+
+// 使用全局 S3 存储实例（已在 index.ts 启动时验证配置）
+const storage = globalStorage;
+
+/**
+ * 通用文件上传接口
+ * POST /api/v1/upload
+ * Body: FormData { file: File }
+ * Returns: { success: true, url: string, key: string }
+ */
+router.post("/", authMiddleware, uploadLimiter, upload.single("file"), fileTypeValidator, async (req: Request, res: Response) => {
+  try {
+    const userId = req.userId;
+
+    if (!req.file) {
+      return res.status(400).json({ error: "请选择文件" });
+    }
+
+    const { buffer, originalname, mimetype } = req.file;
+    const safeOriginalName = originalname.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const fileName = `uploads/${userId}/${Date.now()}_${safeOriginalName}`;
+
+    // 上传到对象存储
+    const uploadedFileKey = await storage.uploadFile({
+      fileContent: buffer,
+      fileName,
+      contentType: mimetype,
+    });
+    const fileKey = getConfiguredStorageKey(uploadedFileKey);
+    if (!fileKey) throw new Error("对象存储返回了无效的文件 key");
+
+    const signedUrl = await storage.generatePresignedUrl({
+      key: fileKey,
+      expireTime: 2592000,
+    });
+
+    console.log(`File uploaded successfully: ${fileKey}`);
+
+    // 返回文件key和签名URL
+    res.json({
+      success: true,
+      url: signedUrl,  // 前端展示用的签名URL
+      key: fileKey,    // 持久化存储用的key
+    });
+  } catch (error) {
+    console.error("上传文件失败:", error);
+    res.status(500).json({ error: "上传文件失败" });
+  }
+});
+
+export default router;

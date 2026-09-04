@@ -1,0 +1,792 @@
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import {
+  ScrollView,
+  TouchableOpacity,
+  View,
+  ActivityIndicator,
+  FlatList,
+  TextInput,
+  Keyboard,
+  RefreshControl,
+  Modal,
+  Alert,
+  BackHandler,
+} from 'react-native';
+import { FontAwesome6 } from '@expo/vector-icons';
+import { useTheme } from '@/hooks/useTheme';
+import { Screen } from '@/components/Screen';
+import { ThemedText } from '@/components/ThemedText';
+import { useSafeRouter } from '@/hooks/useSafeRouter';
+import { useFocusEffect } from 'expo-router';
+import { Image } from 'expo-image';
+import AppHeader from '@/components/AppHeader';
+import { FilterDropdown } from '@/components/DropdownPicker';
+import { Spacing, BorderRadius } from '@/constants/theme';
+import Toast from 'react-native-toast-message';
+import { 
+  unifiedStorageService, 
+  TicketIndexItem, 
+  LocalTicket,
+} from '@/services/local-storage';
+import { createStyles } from './styles';
+
+interface Ticket {
+  id: string;
+  title: string;
+  summary?: string;
+  ocrText: string | null;
+  collectionId: string | null;
+  location: string | null;
+  notes: string | null;
+  ticketDate: string | null;
+  isPrivate: boolean;
+  deviceId?: string;
+  isCloudSynced?: boolean;
+  cloudId?: string;
+  createdAt: string;
+  images: Array<{
+    id: string;
+    url: string;
+    thumbnailUrl?: string;
+    localPath?: string;
+    sortOrder: number;
+  }>;
+  tags: Array<{
+    id: string;
+    name: string;
+  }>;
+  collection?: {
+    id: string;
+    name: string;
+  };
+  // 本地票据特有
+  thumbnailPath?: string;
+  imageCount?: number;
+}
+
+interface Tag {
+  id: string;
+  name: string;
+}
+
+interface Collection {
+  id: string;
+  name: string;
+}
+
+export default function HomeScreen() {
+  const { theme, isDark } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+  const router = useSafeRouter();
+
+  const [tickets, setTickets] = useState<Ticket[]>([]);
+  const [isLoading, setIsLoading] = useState(true); // 初始为 true，显示加载状态
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  
+  // 搜索状态
+  const [searchText, setSearchText] = useState('');
+  const [isSearching, setIsSearching] = useState(false);
+  
+  // 筛选状态
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [selectedCollection, setSelectedCollection] = useState<string | null>(null);
+  const [sortBy, setSortBy] = useState<'newest' | 'oldest'>('newest');
+  
+  // 筛选选项数据
+  const [tags, setTags] = useState<Tag[]>([]);
+  const [collections, setCollections] = useState<Collection[]>([]);
+  
+  // 下拉菜单展开状态
+  const [openDropdown, setOpenDropdown] = useState<string | null>(null);
+
+  // 批量选择模式
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [showActionMenu, setShowActionMenu] = useState(false);
+  const [isBatchOperating, setIsBatchOperating] = useState(false);
+
+  // 双击返回退出逻辑
+  const lastBackPressTime = useRef(0);
+  const EXIT_TIMEOUT = 2000; // 2秒内双击退出
+
+  // 加载状态管理
+  const latestTicketRequestRef = useRef(0);
+  const hasInitializedRef = useRef(false);
+  const isFirstFocusRef = useRef(true); // 标记是否是首次获得焦点
+
+  // 初始化：并行加载本地数据（不等待认证）
+  useEffect(() => {
+    const initAndLoad = async () => {
+      // 防止重复初始化
+      if (hasInitializedRef.current) return;
+      hasInitializedRef.current = true;
+      
+      // 初始化存储服务
+      await unifiedStorageService.initialize();
+      
+      // 立即加载本地数据（不等待认证）
+      loadBaseData();
+      fetchTickets(true);
+    };
+    
+    initAndLoad();
+  }, []); // 只在挂载时执行一次
+
+  // 加载基础数据（标签、合集）
+  const loadBaseData = useCallback(async () => {
+    try {
+      const [tagsData, collectionsData] = await Promise.all([
+        unifiedStorageService.getTags(),
+        unifiedStorageService.getCollections(),
+      ]);
+
+      setTags(tagsData.map(t => ({ id: t.id, name: t.name })));
+      setCollections(collectionsData.map(c => ({ id: c.id, name: c.name })));
+    } catch (error) {
+      console.error('加载基础数据失败:', error);
+    }
+  }, []);
+
+  // 加载票据列表（使用统一存储服务）
+  const fetchTickets = useCallback(async (forceRefresh = false) => {
+    const requestId = ++latestTicketRequestRef.current;
+    setIsLoading(true);
+    
+    try {
+      // 使用统一存储服务获取票据索引
+      const ticketItems = await unifiedStorageService.getTickets(
+        {
+          sortBy,
+          tagFilter: selectedTag ?? undefined,
+          collectionFilter: selectedCollection ?? undefined,
+        }
+      );
+
+      // 转换为Ticket格式
+      const ticketsData: Ticket[] = ticketItems.map(item => ({
+        id: item.id,
+        title: item.title,
+        ticketDate: item.ticketDate,
+        createdAt: item.createdAt,
+        isCloudSynced: item.isCloudSynced,
+        cloudId: item.cloudId,
+        thumbnailPath: item.thumbnailPath,
+        imageCount: item.imageCount,
+        isPrivate: item.isPrivate || false,
+        images: item.thumbnailPath ? [{
+          id: '0',
+          url: item.thumbnailPath,
+          thumbnailUrl: item.thumbnailPath,
+          sortOrder: 0,
+        }] : [],
+        tags: [],
+        ocrText: null,
+        collectionId: null,
+        location: null,
+        notes: null,
+      }));
+
+      if (requestId === latestTicketRequestRef.current) {
+        setTickets(ticketsData);
+      }
+    } catch (error) {
+      console.error('获取票据列表失败:', error);
+    } finally {
+      if (requestId === latestTicketRequestRef.current) {
+        setIsLoading(false);
+      }
+    }
+  }, [selectedTag, selectedCollection, sortBy]);
+
+  // 搜索票据
+  const handleSearch = useCallback(async () => {
+    const keyword = searchText.trim();
+    
+    if (!keyword) {
+      // 如果搜索词为空，重新加载全部票据
+      fetchTickets();
+      return;
+    }
+
+    setIsSearching(true);
+    Keyboard.dismiss();
+
+    try {
+      // 使用统一存储服务搜索
+      const results = await unifiedStorageService.searchTickets(keyword);
+      
+      const ticketsData: Ticket[] = results.map(item => ({
+        id: item.id,
+        title: item.title,
+        ticketDate: item.ticketDate,
+        createdAt: item.createdAt,
+        isCloudSynced: item.isCloudSynced,
+        cloudId: item.cloudId,
+        thumbnailPath: item.thumbnailPath,
+        imageCount: item.imageCount,
+        images: item.thumbnailPath ? [{
+          id: '0',
+          url: item.thumbnailPath,
+          thumbnailUrl: item.thumbnailPath,
+          sortOrder: 0,
+        }] : [],
+        tags: [],
+        ocrText: null,
+        collectionId: null,
+        location: null,
+        notes: null,
+        isPrivate: item.isPrivate || false,
+      }));
+
+       setTickets(ticketsData);
+
+      if (ticketsData.length === 0) {
+        Toast.show({ type: 'info', text1: '未找到相关票据', position: 'top' });
+      }
+    } catch (error) {
+      console.error('搜索失败:', error);
+      Toast.show({ type: 'error', text1: '搜索失败', text2: '请检查网络后重试' });
+    } finally {
+      setIsSearching(false);
+    }
+  }, [searchText, selectedTag, selectedCollection, sortBy, fetchTickets]);
+
+  // 清除搜索
+  const clearSearch = () => {
+    setSearchText('');
+    fetchTickets();
+  };
+
+  // 页面返回焦点时刷新数据（用于从其他页面返回的场景）
+  useFocusEffect(
+    useCallback(() => {
+      // 跳过首次获得焦点（初始化时已经加载过数据了）
+      if (isFirstFocusRef.current) {
+        isFirstFocusRef.current = false;
+        return;
+      }
+      
+      // 从其他页面返回，刷新数据
+      loadBaseData();
+      fetchTickets(true);
+    }, [loadBaseData, fetchTickets])
+  );
+
+  // 筛选条件变化时重新加载
+  useEffect(() => {
+    if (hasInitializedRef.current) {
+      fetchTickets(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedTag, selectedCollection, sortBy]);
+
+  // 下拉刷新
+  const handleRefresh = useCallback(async () => {
+    setIsRefreshing(true);
+    try {
+      // 刷新数据
+      await Promise.all([loadBaseData(), fetchTickets()]);
+    } catch (error) {
+      console.error('刷新失败:', error);
+      Toast.show({ type: 'error', text1: '刷新失败', position: 'top' });
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [loadBaseData, fetchTickets]);
+
+  // 跳转到新建票据页面
+  const handleNewTicket = () => {
+    router.push('/ticket-upload');
+  };
+
+  // 跳转到票据详情
+  const handleTicketPress = (ticketId: string) => {
+    router.push('/ticket-detail', { id: ticketId });
+  };
+
+  // 格式化日期
+  const formatDate = (dateStr: string) => {
+    const date = new Date(dateStr);
+    return `${date.getMonth() + 1}月${date.getDate()}日`;
+  };
+
+  // 清除所有筛选
+  const clearFilters = () => {
+    setSelectedTag(null);
+    setSelectedCollection(null);
+    setSortBy('newest');
+    setSearchText('');
+    fetchTickets();
+  };
+
+  // 处理下拉菜单切换
+  const handleDropdownToggle = (dropdown: string) => {
+    setOpenDropdown(openDropdown === dropdown ? null : dropdown);
+  };
+
+  // 处理筛选变更
+  const handleFilterChange = (type: string, value: string | null) => {
+    if (type === 'tag') setSelectedTag(value);
+    else if (type === 'collection') setSelectedCollection(value);
+    else if (type === 'sort') setSortBy(value as 'newest' | 'oldest');
+    setOpenDropdown(null);
+  };
+
+  // 进入选择模式
+  const enterSelectMode = (ticketId: string) => {
+    setSelectMode(true);
+    setSelectedIds(new Set([ticketId]));
+  };
+
+  // 退出选择模式
+  const exitSelectMode = useCallback(() => {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+    setShowActionMenu(false);
+  }, []);
+
+  // 处理返回键 - 使用 useFocusEffect 确保只在首页聚焦时生效
+  useFocusEffect(
+    useCallback(() => {
+      const backHandler = BackHandler.addEventListener('hardwareBackPress', () => {
+        // 如果在选择模式，先退出选择模式
+        if (selectMode) {
+          exitSelectMode();
+          return true;
+        }
+
+        // 双击返回退出应用
+        const now = Date.now();
+        if (now - lastBackPressTime.current < EXIT_TIMEOUT) {
+          // 退出应用
+          BackHandler.exitApp();
+          return true;
+        }
+        
+        // 第一次按返回键，显示提示
+        lastBackPressTime.current = now;
+        Toast.show({
+          type: 'info',
+          text1: '再按一次退出应用',
+          position: 'bottom',
+          visibilityTime: 2000,
+        });
+        return true;
+      });
+
+      return () => backHandler.remove();
+    }, [selectMode, exitSelectMode])
+  );
+
+  // 切换选择状态
+  const toggleSelection = (ticketId: string) => {
+    const newSet = new Set(selectedIds);
+    if (newSet.has(ticketId)) {
+      newSet.delete(ticketId);
+    } else {
+      newSet.add(ticketId);
+    }
+    setSelectedIds(newSet);
+  };
+
+  // 全选/取消全选
+  const toggleSelectAll = () => {
+    if (selectedIds.size === tickets.length) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(tickets.map(t => t.id)));
+    }
+  };
+
+  // 批量删除
+  const handleBatchDelete = () => {
+    const count = selectedIds.size;
+    Alert.alert(
+      '确认删除',
+      `确定要删除选中的 ${count} 张票据吗？\n删除后可在回收站中恢复。`,
+      [
+        { text: '取消', style: 'cancel' },
+        { 
+          text: '删除', 
+          style: 'destructive',
+          onPress: async () => {
+            setIsBatchOperating(true);
+            let successCount = 0;
+            try {
+              for (const id of selectedIds) {
+                const success = await unifiedStorageService.deleteTicket(id);
+                if (success) successCount++;
+              }
+              Toast.show({ 
+                type: 'success', 
+                text1: '删除成功', 
+                text2: `${successCount} 张票据已移入回收站`,
+                position: 'top',
+              });
+              exitSelectMode();
+              fetchTickets();
+            } catch (error) {
+              Toast.show({ type: 'error', text1: '删除失败' });
+            } finally {
+              setIsBatchOperating(false);
+            }
+          }
+        },
+      ]
+    );
+  };
+
+  // 批量备份
+  const handleBatchBackup = () => {
+    if (selectedIds.size === 0) return;
+    exitSelectMode();
+    Toast.show({ type: 'info', text1: '请在备份页创建加密备份' });
+    router.push('/backup');
+  };
+
+  const renderTicketItem = ({ item, index }: { item: Ticket; index: number }) => {
+    const isSelected = selectedIds.has(item.id);
+    
+    // 获取图片URI（本地票据需要拼接完整路径）
+    const getThumbnailUri = () => {
+      if (item.thumbnailPath) {
+        // 检查是否是本地路径
+        if (!item.thumbnailPath.startsWith('http')) {
+          return unifiedStorageService.getTicketImageUri(item.id, item.thumbnailPath);
+        }
+        return item.thumbnailPath;
+      }
+      if (item.images[0]?.thumbnailUrl) {
+        if (!item.images[0].thumbnailUrl.startsWith('http')) {
+          return unifiedStorageService.getTicketImageUri(item.id, item.images[0].thumbnailUrl);
+        }
+        return item.images[0].thumbnailUrl;
+      }
+      return null;
+    };
+    
+    const isPrivateTicket = item.isPrivate;
+    // 私密票据的缩略图为加密文件，直接显示锁图标占位，避免加载 .enc 二进制导致空白图
+    const thumbnailUri = isPrivateTicket ? null : getThumbnailUri();
+    const imageCount = item.imageCount || item.images.length;
+
+    return (
+    <TouchableOpacity 
+      style={[
+        styles.ticketCard,
+        isSelected && { backgroundColor: theme.primary + '15', borderColor: theme.primary, borderWidth: 1.5 }
+      ]}
+      onPress={() => selectMode ? toggleSelection(item.id) : handleTicketPress(item.id)}
+      onLongPress={() => !selectMode && enterSelectMode(item.id)}
+      activeOpacity={0.8}
+      delayLongPress={500}
+    >
+      {/* 选择模式下显示复选框 */}
+      {selectMode && (
+        <View style={styles.checkboxContainer}>
+          <View style={[
+            styles.checkbox,
+            isSelected && { backgroundColor: theme.primary, borderColor: theme.primary }
+          ]}>
+            {isSelected && (
+              <FontAwesome6 name="check" size={12} color="#FFFFFF" />
+            )}
+          </View>
+        </View>
+      )}
+      
+      {/* 缩略图 */}
+      <View style={styles.thumbnailContainer}>
+        {thumbnailUri ? (
+          <Image
+            source={{ uri: thumbnailUri }}
+            style={styles.thumbnail}
+            contentFit="cover"
+            cachePolicy="memory-disk"
+          />
+        ) : (
+          <View style={[styles.thumbnail, styles.thumbnailPlaceholder]}>
+            <FontAwesome6 name={isPrivateTicket ? 'lock' : 'image'} size={20} color={theme.textMuted} />
+          </View>
+        )}
+        {imageCount > 1 && (
+          <View style={styles.imageCount}>
+            <FontAwesome6 name="images" size={10} color="#FFFFFF" />
+            <ThemedText variant="caption" color="#FFFFFF" style={{ marginLeft: 2 }}>
+              {imageCount}
+            </ThemedText>
+          </View>
+        )}
+        {/* 云端同步标识 */}
+        {item.isCloudSynced && (
+          <View style={styles.syncBadge}>
+            <FontAwesome6 name="cloud" size={8} color="#FFFFFF" />
+          </View>
+        )}
+        {/* 私密票据锁标识已移除，保留右侧标题旁的锁图标 */}
+      </View>
+
+      {/* 内容 */}
+      <View style={styles.ticketContent}>
+        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+          <ThemedText variant="bodyMedium" color={theme.textPrimary} numberOfLines={1} style={{ flex: 1 }}>
+            {item.title}
+          </ThemedText>
+          {/* 私密票据标题旁的锁图标 */}
+          {item.isPrivate && (
+            <FontAwesome6 name="lock" size={10} color={theme.textMuted} style={{ marginLeft: Spacing.xs }} />
+          )}
+        </View>
+        
+        {/* 标签 */}
+        {item.tags.length > 0 && (
+          <View style={styles.tagRow}>
+            {item.tags.slice(0, 2).map((tag, tagIndex) => (
+              <View key={`${tag.id}-${tagIndex}`} style={styles.miniTag}>
+                <ThemedText variant="caption" color={theme.primary}>
+                  {tag.name}
+                </ThemedText>
+              </View>
+            ))}
+            {item.tags.length > 2 && (
+              <ThemedText variant="caption" color={theme.textMuted}>
+                +{item.tags.length - 2}
+              </ThemedText>
+            )}
+          </View>
+        )}
+
+        {/* 底部信息 */}
+        <View style={styles.ticketMeta}>
+          {item.ticketDate && (
+            <View style={styles.metaItem}>
+              <FontAwesome6 name="calendar" size={10} color={theme.textMuted} />
+              <ThemedText variant="caption" color={theme.textMuted} style={{ marginLeft: 4 }}>
+                {formatDate(item.ticketDate)}
+              </ThemedText>
+            </View>
+          )}
+        </View>
+      </View>
+
+      {/* 箭头（非选择模式） */}
+      {!selectMode && <FontAwesome6 name="chevron-right" size={12} color={theme.textMuted} />}
+    </TouchableOpacity>
+  );
+  };
+
+  return (
+    <Screen
+      backgroundColor={theme.backgroundRoot}
+      statusBarStyle={isDark ? 'light' : 'dark'}
+      safeAreaEdges={['top']}
+    >
+      <AppHeader />
+
+      <ScrollView 
+        contentContainerStyle={styles.scrollContent} 
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefreshing}
+            onRefresh={handleRefresh}
+            colors={[theme.primary]}
+            tintColor={theme.primary}
+            title="下拉刷新"
+            titleColor={theme.textMuted}
+          />
+        }
+      >
+        {/* 搜索框 - 可直接输入搜索 */}
+        <View style={styles.searchBar}>
+          <FontAwesome6 name="magnifying-glass" size={14} color={theme.textMuted} />
+          <TextInput
+            style={styles.searchInput}
+            placeholder="搜索票据..."
+            placeholderTextColor={theme.textMuted}
+            value={searchText}
+            onChangeText={setSearchText}
+            onSubmitEditing={handleSearch}
+            returnKeyType="search"
+          />
+          {searchText.length > 0 && (
+            <TouchableOpacity onPress={clearSearch} style={styles.clearSearchBtn}>
+              <FontAwesome6 name="xmark" size={14} color={theme.textMuted} />
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity style={styles.searchBtn} onPress={handleSearch}>
+            {isSearching ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <ThemedText variant="smallMedium" color="#FFFFFF">搜索</ThemedText>
+            )}
+          </TouchableOpacity>
+        </View>
+
+        {/* 新建票据按钮 */}
+        <TouchableOpacity style={styles.newTicketBtn} onPress={handleNewTicket}>
+          <View style={styles.newTicketIcon}>
+            <FontAwesome6 name="plus" size={18} color="#FFFFFF" />
+          </View>
+          <ThemedText variant="bodyMedium" color="#FFFFFF">新建票据</ThemedText>
+        </TouchableOpacity>
+
+        {/* 筛选区域 */}
+        <View style={styles.filterSection}>
+          <View style={styles.filterRow}>
+            {/* 标签筛选 */}
+            <FilterDropdown
+              value={selectedTag}
+              options={tags.map(t => ({ id: t.id, name: t.name }))}
+              placeholder="标签"
+              onChange={(v) => handleFilterChange('tag', v)}
+              theme={theme}
+            />
+
+            {/* 合集筛选 */}
+            <FilterDropdown
+              value={selectedCollection}
+              options={collections.map(c => ({ id: c.id, name: c.name }))}
+              placeholder="合集"
+              onChange={(v) => handleFilterChange('collection', v)}
+              theme={theme}
+            />
+
+            {/* 排序 */}
+            <FilterDropdown
+              value={sortBy === 'newest' ? 'newest' : 'oldest'}
+              options={[
+                { id: 'newest', name: '最新' },
+                { id: 'oldest', name: '最早' },
+              ]}
+              placeholder="排序"
+              onChange={(v) => handleFilterChange('sort', v)}
+              theme={theme}
+            />
+
+            {/* 清除筛选 */}
+            {(selectedTag || selectedCollection || searchText) && (
+              <TouchableOpacity style={styles.clearBtn} onPress={clearFilters}>
+                <FontAwesome6 name="xmark" size={12} color={theme.textMuted} />
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+
+        {/* 票据列表 */}
+        <View style={styles.ticketSection}>
+          <View style={styles.sectionHeader}>
+            <ThemedText variant="bodyMedium" color={theme.textPrimary}>
+              {searchText ? '搜索结果' : '我的票据'}
+            </ThemedText>
+            <ThemedText variant="small" color={theme.textMuted}>
+              共 {tickets.length} 张
+            </ThemedText>
+          </View>
+
+          {isLoading ? (
+            <View style={styles.loadingContainer}>
+              <ActivityIndicator size="large" color={theme.primary} />
+            </View>
+          ) : tickets.length === 0 ? (
+            <View style={styles.emptyContainer}>
+              <FontAwesome6 name="ticket" size={48} color={theme.textMuted} />
+              <ThemedText variant="body" color={theme.textMuted} style={{ marginTop: Spacing.md }}>
+                {searchText ? '未找到相关票据' : '暂无票据'}
+              </ThemedText>
+              <ThemedText variant="small" color={theme.textMuted}>
+                {searchText ? '尝试其他关键词' : '点击上方按钮开始添加'}
+              </ThemedText>
+            </View>
+          ) : (
+            <FlatList
+              data={tickets}
+              renderItem={renderTicketItem}
+              keyExtractor={(item, index) => `${item.id}-${index}`}
+              scrollEnabled={false}
+              contentContainerStyle={styles.ticketList}
+            />
+          )}
+        </View>
+      </ScrollView>
+
+      {/* 选择模式顶部栏 */}
+      {selectMode && (
+        <View style={[styles.selectModeBar, { backgroundColor: theme.primary }]}>
+          <TouchableOpacity onPress={exitSelectMode} style={styles.selectModeCancel}>
+            <FontAwesome6 name="xmark" size={18} color="#FFFFFF" />
+          </TouchableOpacity>
+          <ThemedText variant="bodyMedium" color="#FFFFFF">
+            已选择 {selectedIds.size} 项
+          </ThemedText>
+          <TouchableOpacity onPress={toggleSelectAll}>
+            <ThemedText variant="smallMedium" color="#FFFFFF">
+              {selectedIds.size === tickets.length ? '取消全选' : '全选'}
+            </ThemedText>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {/* 选择模式底部操作菜单 */}
+      {selectMode && (
+        <View style={[styles.bottomActionBar, { backgroundColor: theme.backgroundDefault }]}>
+          <TouchableOpacity 
+            style={styles.actionItem}
+            onPress={handleBatchBackup}
+            disabled={selectedIds.size === 0 || isBatchOperating}
+          >
+            <View style={[styles.actionIconBg, { backgroundColor: theme.primary + '20' }]}>
+              {isBatchOperating ? (
+                <ActivityIndicator size="small" color={theme.primary} />
+              ) : (
+                <FontAwesome6 name="file-export" size={18} color={theme.primary} />
+              )}
+            </View>
+            <ThemedText variant="small" color={selectedIds.size === 0 ? theme.textMuted : theme.textPrimary}>
+              备份
+            </ThemedText>
+          </TouchableOpacity>
+
+          <TouchableOpacity 
+            style={styles.actionItem}
+            onPress={handleBatchDelete}
+            disabled={selectedIds.size === 0 || isBatchOperating}
+          >
+            <View style={[styles.actionIconBg, { backgroundColor: theme.error + '20' }]}>
+              <FontAwesome6 name="trash" size={18} color={theme.error} />
+            </View>
+            <ThemedText variant="small" color={selectedIds.size === 0 ? theme.textMuted : theme.textPrimary}>
+              删除
+            </ThemedText>
+          </TouchableOpacity>
+
+          <TouchableOpacity 
+            style={styles.actionItem}
+            onPress={() => Toast.show({ type: 'info', text1: '敬请期待', text2: '此功能正在开发中' })}
+            disabled={selectedIds.size === 0 || isBatchOperating}
+          >
+            <View style={[styles.actionIconBg, { backgroundColor: theme.accent + '20' }]}>
+              <FontAwesome6 name="folder" size={18} color={theme.accent} />
+            </View>
+            <ThemedText variant="small" color={selectedIds.size === 0 ? theme.textMuted : theme.textPrimary}>
+              移动
+            </ThemedText>
+          </TouchableOpacity>
+
+          <TouchableOpacity 
+            style={styles.actionItem}
+            onPress={() => Toast.show({ type: 'info', text1: '敬请期待', text2: '此功能正在开发中' })}
+            disabled={selectedIds.size === 0 || isBatchOperating}
+          >
+            <View style={[styles.actionIconBg, { backgroundColor: theme.textSecondary + '20' }]}>
+              <FontAwesome6 name="share" size={18} color={theme.textSecondary} />
+            </View>
+            <ThemedText variant="small" color={selectedIds.size === 0 ? theme.textMuted : theme.textPrimary}>
+              分享
+            </ThemedText>
+          </TouchableOpacity>
+        </View>
+      )}
+    </Screen>
+  );
+}

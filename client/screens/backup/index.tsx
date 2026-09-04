@@ -1,0 +1,1451 @@
+import React, { useState, useMemo, useCallback, useRef } from 'react';
+import { useFocusEffect } from 'expo-router';
+import {
+  ScrollView,
+  TouchableOpacity,
+  View,
+  ActivityIndicator,
+  Modal,
+  Platform,
+  Alert,
+  Pressable,
+  TextInput,
+} from 'react-native';
+import { FontAwesome6 } from '@expo/vector-icons';
+import Toast from 'react-native-toast-message';
+import * as Sharing from 'expo-sharing';
+import * as DocumentPicker from 'expo-document-picker';
+import JSZip from 'jszip';
+import { useTheme } from '@/hooks/useTheme';
+import { Screen } from '@/components/Screen';
+import { ThemedText } from '@/components/ThemedText';
+import AppHeader from '@/components/AppHeader';
+import { Spacing, BorderRadius } from '@/constants/theme';
+import { 
+  unifiedStorageService, 
+  LocalTicket,
+  LocalCollection,
+  LocalTag,
+} from '@/services/local-storage';
+import { localTicketService } from '@/services/local-storage/LocalTicketService';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as Crypto from 'expo-crypto';
+import { decryptBackupPayload, encryptBackupPayload, wrapPlainBackupPayload, isEncryptedBackupEnvelope, isPlainBackupEnvelope, MIN_BACKUP_PASSWORD_LENGTH, type EncryptedBackupEnvelope } from '@/services/backup/BackupCryptoService';
+import { encryptFile } from '@/services/security/PrivateStorageCryptoService';
+import {
+  validateBackupExportSourceSize,
+  validateBackupArchiveSize,
+  validateBackupImportFileSize,
+} from '@/services/backup/BackupRestoreValidation';
+import {
+  shouldAttemptAutoBackup,
+  uploadWebDavBackup,
+} from '@/services/backup/WebDavBackupService';
+import { createStyles } from './styles';
+
+// 从 legacy 模块获取常量
+// @ts-ignore - 这些属性存在于 legacy 模块中
+const EncodingType = FileSystem.EncodingType;
+// @ts-ignore
+const cacheDirectory = FileSystem.cacheDirectory;
+
+// 备份文件版本（升级版本号以支持备份范围标识）
+const BACKUP_VERSION = 2;
+const BACKUP_FILE_EXTENSION = '.ticketbackup';
+
+type BackupSource = 'local';
+
+// 备份时间范围类型
+type BackupTimeRange = 'all' | 'week' | 'month' | 'quarter' | 'halfyear';
+
+// 时间范围配置
+const TIME_RANGE_OPTIONS: { key: BackupTimeRange; name: string; days: number }[] = [
+  { key: 'all', name: '全部', days: 0 },
+  { key: 'week', name: '最近1周', days: 7 },
+  { key: 'month', name: '最近1个月', days: 30 },
+  { key: 'quarter', name: '最近3个月', days: 90 },
+  { key: 'halfyear', name: '最近半年', days: 180 },
+];
+
+interface BackupManifest {
+  version: number;
+  appName: string;
+  exportedAt: string;
+  ticketCount: number;
+  imageCount: number;
+  platform: string;
+  backupSource: BackupSource;
+  backupTimeRange: BackupTimeRange;
+}
+
+interface BackupData {
+  tickets: LocalTicket[];
+  collections: LocalCollection[];
+  tags: LocalTag[];
+}
+
+interface PendingWebDavUpload {
+  fileName: string;
+  payload: string;
+  ticketCount: number;
+  imageCount: number;
+}
+
+interface PendingImportFile {
+  uri: string;
+  name?: string;
+  size?: number | null;
+}
+
+const BACKUP_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const MAX_BACKUP_TICKETS = 10_000;
+const MAX_BACKUP_IMAGES = 50_000;
+
+const yieldToUi = () => new Promise<void>(resolve => {
+  setTimeout(resolve, 0);
+});
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function getExpectedImagePath(ticket: LocalTicket, imageIndex: number): string {
+  return `images/local/${ticket.id}/${imageIndex}.jpg`;
+}
+
+function validateBackup(manifest: unknown, data: unknown): asserts manifest is BackupManifest & { version: number } & Record<string, unknown> {
+  if (!manifest || typeof manifest !== 'object' || !data || typeof data !== 'object') {
+    throw new Error('备份文件内容无效');
+  }
+
+  const typedManifest = manifest as Record<string, unknown>;
+  const typedData = data as Partial<BackupData>;
+  if (typedManifest.version !== BACKUP_VERSION || typedManifest.backupSource !== 'local') {
+    throw new Error('备份版本或来源不受支持');
+  }
+  if (!Array.isArray(typedData.tickets) || !Array.isArray(typedData.collections) || !Array.isArray(typedData.tags)) {
+    throw new Error('备份数据结构无效');
+  }
+  if (typedData.tickets.length > MAX_BACKUP_TICKETS || !Number.isInteger(typedManifest.imageCount) || Number(typedManifest.imageCount) > MAX_BACKUP_IMAGES) {
+    throw new Error('备份文件超出容量限制');
+  }
+  if (typedData.tickets.length !== typedManifest.ticketCount) {
+    throw new Error('备份票据数量与清单不一致');
+  }
+  if (typedData.tickets.some(ticket => !ticket || !BACKUP_ID_PATTERN.test(ticket.id) || typeof ticket.title !== 'string' || ticket.title.length > 500 || !Array.isArray(ticket.images) || !Array.isArray(ticket.tags))) {
+    throw new Error('备份包含无效票据');
+  }
+  const imageCount = typedData.tickets.reduce((total, ticket) => total + ticket.images.length, 0);
+  if (imageCount !== typedManifest.imageCount) {
+    throw new Error('备份图片数量与清单不一致');
+  }
+}
+
+function validateBackupArchive(zip: JSZip, data: BackupData): void {
+  const expectedPaths = new Set(['manifest.json', 'data.json']);
+  for (const ticket of data.tickets) {
+    ticket.images.forEach((_, imageIndex) => expectedPaths.add(getExpectedImagePath(ticket, imageIndex)));
+  }
+  for (const [path, entry] of Object.entries(zip.files)) {
+    if (entry.dir) continue;
+    if (!expectedPaths.has(path) || path.includes('..') || path.startsWith('/')) {
+      throw new Error('备份包含未声明的文件');
+    }
+  }
+  validateBackupArchiveSize(zip.files);
+  for (const path of expectedPaths) {
+    if (!zip.file(path)) throw new Error('备份缺少声明的图片文件');
+  }
+}
+
+export default function BackupScreen() {
+  const { theme, isDark } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+  const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [backupPassword, setBackupPassword] = useState('');
+  const autoBackupPromptedRef = useRef(false);
+  
+  // 统计数据
+  const [stats, setStats] = useState({
+    ticketCount: 0,
+    imageCount: 0,
+  });
+  
+  // 备份范围选择弹窗
+  const [showScopeModal, setShowScopeModal] = useState(false);
+  const selectedSource: BackupSource = 'local';
+  const [selectedTimeRange, setSelectedTimeRange] = useState<BackupTimeRange>('all');
+  const [showImportPasswordModal, setShowImportPasswordModal] = useState(false);
+  const [pendingImportFile, setPendingImportFile] = useState<PendingImportFile | null>(null);
+  const [importPassword, setImportPassword] = useState('');
+  const [pendingWebDavUpload, setPendingWebDavUpload] = useState<PendingWebDavUpload | null>(null);
+  
+  // 备份进度
+  const [progress, setProgress] = useState({ current: 0, total: 0, stage: '' });
+  
+  // 备份结果弹窗
+  const [showResult, setShowResult] = useState(false);
+  const [resultData, setResultData] = useState<{
+    success: boolean;
+    title: string;
+    message: string;
+    details?: string;
+  } | null>(null);
+
+  // 加载统计数据
+  const loadStats = useCallback(async () => {
+    try {
+      setLoading(true);
+      
+      // 获取本地统计
+      const storageStats = await unifiedStorageService.getStorageStats();
+      const localTicketCount = storageStats.ticketCount;
+      const localImageCount = storageStats.totalImages;
+      
+      setStats({
+        ticketCount: localTicketCount,
+        imageCount: localImageCount,
+      });
+    } catch (error) {
+      console.error('加载统计数据失败:', error);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadStats();
+      void (async () => {
+        if (autoBackupPromptedRef.current) return;
+        const settings = await unifiedStorageService.getSettings();
+        if (settings.webdav && shouldAttemptAutoBackup(settings.webdav)) {
+          autoBackupPromptedRef.current = true;
+          Alert.alert(
+            'WebDAV 备份待执行',
+            settings.webdav.uploadAfterLocalBackup
+              ? '已达到设置的备份间隔。完成本地备份后，应用会自动上传同一份加密备份到 WebDAV。'
+              : '已达到设置的备份间隔。完成本地备份后，您可以在结果弹窗中选择是否上传到 WebDAV。',
+          );
+        }
+      })().catch(() => undefined);
+    }, [loadStats])
+  );
+
+  /**
+   * 处理备份按钮点击 - 显示范围选择弹窗
+   */
+  const handleExportPress = () => {
+    if (exporting) return;
+    
+    const totalTickets = stats.ticketCount;
+    if (totalTickets === 0) {
+      Toast.show({ type: 'info', text1: '暂无数据', text2: '没有票据可以备份' });
+      return;
+    }
+    
+    setShowScopeModal(true);
+  };
+
+  const updateWebDavSyncStatus = useCallback(async (
+    lastError?: string,
+    lastSuccessAt?: string,
+    lastAttemptAt: string = new Date().toISOString(),
+  ) => {
+    const settings = await unifiedStorageService.getSettings();
+    if (!settings.webdav) return;
+    await unifiedStorageService.updateSettings({
+      webdav: {
+        ...settings.webdav,
+        lastAttemptAt,
+        lastSuccessAt,
+        lastError,
+      },
+    });
+  }, []);
+
+  const uploadBackupToWebDav = useCallback(async (upload: PendingWebDavUpload) => {
+    const settings = await unifiedStorageService.getSettings();
+    const webdav = settings.webdav;
+    if (!webdav?.enabled) {
+      throw new Error('请先在设置中启用并配置 WebDAV 备份');
+    }
+    const attemptAt = new Date().toISOString();
+    try {
+      setProgress({ current: 0, total: 0, stage: '上传加密备份...' });
+      await yieldToUi();
+      await uploadWebDavBackup(webdav, {
+        fileName: upload.fileName,
+        payload: upload.payload,
+      });
+      await updateWebDavSyncStatus(undefined, new Date().toISOString(), attemptAt);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '上传失败，请检查连接与 WebDAV 配置';
+      await updateWebDavSyncStatus(message, webdav.lastSuccessAt, attemptAt);
+      throw new Error(message);
+    }
+  }, [updateWebDavSyncStatus]);
+
+  /**
+   * 根据选择的范围执行备份
+   */
+  const handleExportWithScope = async (
+    _source: BackupSource,
+    timeRange: BackupTimeRange,
+  ) => {
+    setShowScopeModal(false);
+    
+    if (exporting) return;
+    if (backupPassword.length > 0 && backupPassword.length < MIN_BACKUP_PASSWORD_LENGTH) {
+      Toast.show({ type: 'error', text1: '备份密码长度不足', text2: `加密密码至少需要 ${MIN_BACKUP_PASSWORD_LENGTH} 个字符，留空则不加密` });
+      return;
+    }
+
+    setExporting(true);
+    setPendingWebDavUpload(null);
+    setProgress({ current: 0, total: 0, stage: '准备数据...' });
+
+    try {
+      const settings = await unifiedStorageService.getSettings();
+      const webdav = settings.webdav;
+      const shouldAutoUpload = Boolean(webdav?.enabled && webdav.uploadAfterLocalBackup);
+      // 1. 获取数据
+      const { tickets, collections, tags } = await gatherBackupData(timeRange);
+      
+      const totalTickets = tickets.length;
+      const totalImages = tickets.reduce((sum, t) => sum + t.images.length, 0);
+      
+      if (totalTickets === 0) {
+        Toast.show({ type: 'info', text1: '暂无数据', text2: '所选范围内没有票据' });
+        setExporting(false);
+        return;
+      }
+
+      setProgress({ current: 0, total: totalImages, stage: '打包票据数据...' });
+
+      // 2. 创建 Zip 文件
+      const zip = new JSZip();
+
+      // 3. 添加 manifest
+      const manifest: BackupManifest = {
+        version: BACKUP_VERSION,
+        appName: '票夹管家',
+        exportedAt: new Date().toISOString(),
+        ticketCount: totalTickets,
+        imageCount: totalImages,
+        platform: Platform.OS,
+        backupSource: 'local',
+        backupTimeRange: timeRange,
+      };
+      zip.file('manifest.json', JSON.stringify(manifest, null, 2), { compression: 'DEFLATE' });
+
+      // 4. 添加票据数据
+      const backupData: BackupData = {
+        tickets: tickets.map(t => ({
+          ...t,
+          localPath: undefined,
+        })),
+        collections,
+        tags,
+      };
+      zip.file('data.json', JSON.stringify(backupData, null, 2), { compression: 'DEFLATE' });
+
+      // 5. 添加本地图片
+      const imagesFolder = zip.folder('images');
+      let processedImages = 0;
+      let sourceImageBytes = 0;
+      
+      // 本地票据图片
+      for (const ticket of tickets) {
+        if (ticket.images.length === 0) continue;
+        
+        const ticketFolder = imagesFolder?.folder(`local/${ticket.id}`);
+        for (let i = 0; i < ticket.images.length; i++) {
+          const image = ticket.images[i];
+          try {
+            setProgress({ 
+              current: processedImages + 1, 
+              total: totalImages, 
+              stage: `读取图片 ${processedImages + 1}/${totalImages}`
+            });
+            await yieldToUi();
+            
+            const imageUri = await withTimeout(
+              localTicketService.resolveTicketImageUri(ticket.id, image.localPath, 'active', true),
+              30000,
+              `读取图片路径超时 ${ticket.id}/${image.localPath}`,
+            );
+
+            setProgress({
+              current: processedImages + 1,
+              total: totalImages,
+              stage: `检查图片 ${processedImages + 1}/${totalImages}`
+            });
+            await yieldToUi();
+
+            const imageInfo = await withTimeout(
+              FileSystem.getInfoAsync(imageUri),
+              30000,
+              `检查图片信息超时 ${ticket.id}/${image.localPath}`,
+            );
+            if (!imageInfo.exists || typeof imageInfo.size !== 'number') {
+              throw new Error('备份图片不存在或大小未知');
+            }
+            sourceImageBytes += imageInfo.size;
+            validateBackupExportSourceSize(sourceImageBytes);
+            setProgress({
+              current: processedImages + 1,
+              total: totalImages,
+              stage: `打包图片 ${processedImages + 1}/${totalImages}`
+            });
+            await yieldToUi();
+
+            const base64 = await withTimeout(
+              FileSystem.readAsStringAsync(imageUri, {
+                encoding: EncodingType.Base64,
+              }),
+              60000,
+              `读取图片内容超时 ${ticket.id}/${image.localPath}`,
+            );
+            ticketFolder?.file(`${i}.jpg`, base64, { base64: true, compression: 'STORE' });
+            processedImages++;
+            await yieldToUi();
+          } catch (error) {
+            throw new Error(error instanceof Error ? error.message : `无法读取备份图片 ${ticket.id}/${image.localPath}`);
+          }
+        }
+      }
+
+      setProgress({ current: 0, total: totalImages, stage: '生成备份文件...' });
+      await yieldToUi();
+
+      // 7. 生成 zip 文件 — JPEG 图片已用 STORE 逐文件标记，这里整体默认 KEEP_STORE 跳过无意义的 DEFLATE 重压缩。
+      const zipContent = await zip.generateAsync({
+        type: 'base64',
+        compression: 'STORE',
+      }, metadata => {
+        const percent = Math.max(0, Math.min(100, Math.round(metadata.percent || 0)));
+        setProgress({
+          current: Math.min(totalImages, Math.round((percent / 100) * totalImages)),
+          total: totalImages,
+          stage: `生成备份文件 ${percent}%`,
+        });
+      });
+
+       // 8. 加密整个备份包：设置了密码则加密，留空则生成明文信封。PBKDF2 10_000 次迭代 + ChaCha20-Poly1305，移动端约 0.5-1.5 秒，提前设置进度避免视觉假死。
+       setProgress({ current: 0, total: 0, stage: backupPassword.length > 0 ? '正在加密备份...' : '正在生成备份文件...' });
+       await yieldToUi();
+       const envelopePayload = backupPassword.length > 0
+         ? JSON.stringify(await encryptBackupPayload(zipContent, backupPassword))
+         : JSON.stringify(wrapPlainBackupPayload(zipContent));
+
+       // 9. 生成版本化文件名，并按用户确认的目标保存或上传。
+       const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+       const fileName = `ticket-backup-${timestamp}${BACKUP_FILE_EXTENSION}`;
+
+       // 10. 保存到临时文件
+       const tempPath = `${cacheDirectory}${fileName}`;
+
+       await FileSystem.writeAsStringAsync(tempPath, envelopePayload, {
+         encoding: EncodingType.UTF8,
+       });
+
+       // 11. 分享文件
+      if (await Sharing.isAvailableAsync()) {
+        setProgress({ current: 0, total: 0, stage: '准备本地备份文件...' });
+        await yieldToUi();
+        await Sharing.shareAsync(tempPath, {
+          mimeType: 'application/octet-stream',
+          dialogTitle: '保存备份文件',
+          UTI: 'public.data',
+        });
+
+        const upload = {
+          fileName,
+          payload: envelopePayload,
+          ticketCount: totalTickets,
+          imageCount: processedImages,
+        } satisfies PendingWebDavUpload;
+
+        if (shouldAutoUpload) {
+          try {
+            await uploadBackupToWebDav(upload);
+            setResultData({
+              success: true,
+              title: '备份并上传成功',
+              message: `已备份 ${totalTickets} 张票据，${processedImages} 张图片`,
+              details: `本地文件和 WebDAV 远端文件均已生成：${fileName}`,
+            });
+          } catch (error) {
+            setPendingWebDavUpload(upload);
+            setResultData({
+              success: true,
+              title: '本地备份成功',
+              message: `已导出 ${totalTickets} 张票据，${processedImages} 张图片`,
+              details: `${error instanceof Error ? error.message : 'WebDAV 上传失败'}。您可以稍后重试上传。`,
+            });
+          }
+        } else {
+          if (webdav?.enabled) {
+            setPendingWebDavUpload(upload);
+          }
+          setResultData({
+            success: true,
+            title: '备份成功',
+            message: `已导出 ${totalTickets} 张票据，${processedImages} 张图片`,
+            details: webdav?.enabled
+              ? `备份文件: ${fileName}。如需远端冗余保存，可继续上传到 WebDAV。`
+              : `备份文件: ${fileName}`,
+          });
+        }
+        setShowResult(true);
+      } else {
+        Toast.show({ 
+          type: 'error', 
+          text1: '分享功能不可用', 
+          text2: '请检查设备设置' 
+        });
+      }
+    } catch (error) {
+      console.error('导出备份失败:', error);
+      Toast.show({ 
+        type: 'error', 
+        text1: '备份失败', 
+        text2: error instanceof Error ? error.message : '未知错误' 
+      });
+    } finally {
+      setBackupPassword('');
+      setExporting(false);
+      setProgress({ current: 0, total: 0, stage: '' });
+      await localTicketService.clearPrivateImageCache();
+    }
+  };
+
+  /**
+   * 根据范围收集备份数据
+   */
+  const gatherBackupData = async (timeRange: BackupTimeRange): Promise<{
+    tickets: LocalTicket[];
+    collections: LocalCollection[];
+    tags: LocalTag[];
+  }> => {
+    const tickets: LocalTicket[] = [];
+    
+    // 获取合集和标签
+    const collections = await unifiedStorageService.getCollections();
+    const tags = await unifiedStorageService.getTags();
+    
+    // 计算时间范围过滤的开始时间
+    const getStartTime = (range: BackupTimeRange): Date | null => {
+      const now = new Date();
+      switch (range) {
+        case 'week':
+          return new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+        case 'month':
+          return new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+        case 'quarter':
+          return new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
+        case 'halfyear':
+          return new Date(now.getTime() - 180 * 24 * 60 * 60 * 1000);
+        default:
+          return null;
+      }
+    };
+    
+    const startTime = getStartTime(timeRange);
+    
+    // 过滤票据的时间范围
+    const filterByTime = <T extends { createdAt: string }>(items: T[]): T[] => {
+      if (!startTime) return items;
+      return items.filter(item => new Date(item.createdAt) >= startTime);
+    };
+    
+    const index = await localTicketService.getTicketIndex();
+    for (const item of index.tickets) {
+      // 备份过程中读取私密票据时传递 forBackup: true 参数
+      const ticket = await localTicketService.getTicket(item.id, index, true);
+      if (ticket) tickets.push(ticket);
+    }
+    
+    // 应用时间范围过滤
+    const filteredTickets = filterByTime(tickets);
+    return { tickets: filteredTickets, collections, tags };
+  };
+
+  const handleUploadPendingWebDav = async () => {
+    if (!pendingWebDavUpload || exporting) return;
+    setShowResult(false);
+    setExporting(true);
+    try {
+      await uploadBackupToWebDav(pendingWebDavUpload);
+      setPendingWebDavUpload(null);
+      setResultData({
+        success: true,
+        title: 'WebDAV 上传成功',
+        message: `已上传 ${pendingWebDavUpload.ticketCount} 张票据，${pendingWebDavUpload.imageCount} 张图片`,
+        details: `远端备份文件: ${pendingWebDavUpload.fileName}`,
+      });
+      setShowResult(true);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '未知错误';
+      setResultData({
+        success: false,
+        title: 'WebDAV 上传失败',
+        message,
+        details: `远端备份文件: ${pendingWebDavUpload.fileName}。可稍后重试上传。`,
+      });
+      Toast.show({
+        type: 'error',
+        text1: 'WebDAV 上传失败',
+        text2: message,
+      });
+      setShowResult(true);
+    } finally {
+      setExporting(false);
+      setProgress({ current: 0, total: 0, stage: '' });
+    }
+  };
+
+  /**
+   * 从 base64 的 zip 内容解析并确认恢复（加密与明文备份共用）
+   */
+  const restoreFromBase64Content = async (base64Content: string, isPlain: boolean) => {
+    try {
+      setImporting(true);
+      Toast.show({ type: 'info', text1: '正在读取备份文件...', position: 'top' });
+
+      const zip = await JSZip.loadAsync(base64Content, { base64: true });
+      validateBackupArchiveSize(zip.files);
+
+      // 读取 manifest
+      const manifestFile = zip.file('manifest.json');
+      if (!manifestFile) {
+        throw new Error('无效的备份文件：缺少 manifest.json');
+      }
+
+      const manifestContent = await manifestFile.async('string');
+      const manifest: BackupManifest = JSON.parse(manifestContent);
+
+      // 读取数据
+      const dataFile = zip.file('data.json');
+      if (!dataFile) {
+        throw new Error('无效的备份文件：缺少 data.json');
+      }
+
+      const dataContent = await dataFile.async('string');
+      const backupData: BackupData = JSON.parse(dataContent);
+
+      validateBackup(manifest, backupData);
+      validateBackupArchive(zip, backupData);
+
+      // 确认导入
+      const securityNote = isPlain ? '\n\n注意：此备份未加密，请确认来源可信后再恢复。' : '';
+      const confirmMessage = `检测到 ${backupData.tickets.length} 张票据和 ${manifest.imageCount} 张图片。\n\n将进行增量恢复：新增缺失数据，更新较旧数据，保留现有数据。是否继续？${securityNote}`;
+
+      Alert.alert(
+        '增量恢复确认',
+        confirmMessage,
+        [
+          { text: '取消', style: 'cancel', onPress: () => setImporting(false) },
+          { 
+            text: '确认恢复', 
+            style: 'default',
+            onPress: () => performRestore(backupData, zip, manifest) 
+          },
+        ]
+      );
+    } catch (error) {
+      setImporting(false);
+      throw error;
+    }
+  };
+
+  /**
+   * 导入备份
+   */
+  const handleImport = async () => {
+    if (Platform.OS === 'web') {
+      Toast.show({ type: 'info', text1: '请在移动端恢复', text2: 'Web 端没有持久化本地票据仓库' });
+      return;
+    }
+    if (importing) return;
+
+    let cacheUri = '';
+    try {
+      // 1. 选择文件
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ['application/zip', 'application/octet-stream', '*/*'],
+        copyToCacheDirectory: true,
+      });
+
+      if (result.canceled || !result.assets || result.assets.length === 0) {
+        return;
+      }
+
+       const file = result.assets[0];
+       cacheUri = file.uri;
+
+       // 检查文件扩展名
+       if (!file.name?.endsWith(BACKUP_FILE_EXTENSION)) {
+        Toast.show({
+          type: 'error',
+          text1: '文件格式错误',
+          text2: '请选择 .ticketbackup 文件'
+        });
+         return;
+       }
+       validateBackupImportFileSize(file.size);
+
+      // 2. 读取内容并识别备份类型
+      const content = await FileSystem.readAsStringAsync(file.uri, {
+        encoding: EncodingType.UTF8,
+      });
+      validateBackupImportFileSize(new TextEncoder().encode(content).length);
+      const envelope: unknown = JSON.parse(content);
+
+      if (isEncryptedBackupEnvelope(envelope)) {
+        setPendingImportFile({ uri: file.uri, name: file.name, size: file.size });
+        setShowImportPasswordModal(true);
+      } else if (isPlainBackupEnvelope(envelope)) {
+        setPendingImportFile(null);
+        await restoreFromBase64Content(envelope.payload, true);
+      } else {
+        Toast.show({
+          type: 'error',
+          text1: '文件格式错误',
+          text2: '该文件不是有效的备份文件'
+        });
+      }
+    } catch (error) {
+      console.error('选择备份文件失败:', error);
+      Toast.show({
+        type: 'error',
+        text1: '选择文件失败',
+        text2: error instanceof Error ? error.message : '未知错误'
+      });
+    } finally {
+      // 清理 DocumentPicker 复制到 cache 的备份文件副本，避免 cache 泄漏
+      await FileSystem.deleteAsync(cacheUri, { idempotent: true }).catch(() => undefined);
+    }
+  };
+
+  const handleConfirmImportPassword = async () => {
+    if (!pendingImportFile) return;
+    if (importPassword.length < MIN_BACKUP_PASSWORD_LENGTH) {
+      Toast.show({ type: 'error', text1: '请输入备份密码', text2: `恢复加密备份需要至少 ${MIN_BACKUP_PASSWORD_LENGTH} 个字符的密码` });
+      return;
+    }
+
+    const cacheUri = pendingImportFile.uri;
+    try {
+      setShowImportPasswordModal(false);
+      setImporting(true);
+      Toast.show({ type: 'info', text1: '正在读取备份文件...', position: 'top' });
+
+      const encryptedContent = await FileSystem.readAsStringAsync(cacheUri, {
+          encoding: EncodingType.UTF8,
+        });
+       validateBackupImportFileSize(new TextEncoder().encode(encryptedContent).length);
+       const encryptedEnvelope = JSON.parse(encryptedContent) as EncryptedBackupEnvelope;
+       const base64Content = await decryptBackupPayload(encryptedEnvelope, importPassword);
+       setImportPassword('');
+       setPendingImportFile(null);
+
+       await restoreFromBase64Content(base64Content, false);
+    } catch (error) {
+      setImportPassword('');
+      setPendingImportFile(null);
+      console.error('导入备份失败:', error);
+      Toast.show({ 
+        type: 'error', 
+        text1: '导入失败', 
+        text2: error instanceof Error ? error.message : '未知错误' 
+      });
+      setImporting(false);
+    } finally {
+      // 清理 DocumentPicker 复制到 cache 的备份文件副本，避免 cache 泄漏
+      await FileSystem.deleteAsync(cacheUri, { idempotent: true }).catch(() => undefined);
+    }
+  };
+
+  /**
+   * 执行增量恢复操作
+   */
+  const performRestore = async (backupData: BackupData, zip: JSZip, manifest: BackupManifest) => {
+    const createdCollectionIds: string[] = [];
+    const createdTagIds: string[] = [];
+    let published = false;
+
+    try {
+      Toast.show({ type: 'info', text1: '正在分析数据...', position: 'top' });
+
+      // 统计恢复结果
+      let addedTickets = 0;
+      let updatedTickets = 0;
+      let skippedTickets = 0;
+      let addedImages = 0;
+      let addedCollections = 0;
+      let addedTags = 0;
+      const stagingRoot = `${localTicketService.getBaseDir()}/import-staging/${Crypto.randomUUID()}`;
+      const stagedTicketIds: string[] = [];
+
+      // 1. 获取现有票据的更新时间映射
+      const existingIndex = await localTicketService.getTicketIndex();
+      const existingTicketMap = new Map<string, { updatedAt: string }>();
+      for (const item of existingIndex.tickets) {
+        existingTicketMap.set(item.id, { updatedAt: item.updatedAt || item.createdAt });
+      }
+
+      // 2. 获取现有合集和标签
+      const existingCollections = await unifiedStorageService.getCollections();
+      const existingTags = await unifiedStorageService.getTags();
+      const existingCollectionsByName = new Map(existingCollections.map(c => [c.name, c]));
+      const existingTagNames = new Set(existingTags.map(t => t.name));
+      const collectionIdMap = new Map<string, string>();
+
+      try {
+        // 3. 增量恢复合集
+        for (const collection of backupData.collections) {
+          const existingCollection = existingCollectionsByName.get(collection.name);
+          if (existingCollection) {
+            collectionIdMap.set(collection.id, existingCollection.id);
+          } else {
+            const createdCollection = await localTicketService.createCollection(collection.name);
+            existingCollectionsByName.set(createdCollection.name, createdCollection);
+            collectionIdMap.set(collection.id, createdCollection.id);
+            createdCollectionIds.push(createdCollection.id);
+            addedCollections++;
+          }
+        }
+
+        // 4. 创建暂存目录
+        await FileSystem.makeDirectoryAsync(stagingRoot, { intermediates: true });
+
+        // 5. 增量恢复票据，解压到暂存目录，验证完成后再统一发布
+        for (const ticket of backupData.tickets) {
+          const backupUpdatedAt = new Date(ticket.updatedAt || ticket.createdAt).getTime();
+          const existing = existingTicketMap.get(ticket.id);
+          const ticketDirectory = `${localTicketService.getBaseDir()}/tickets/${ticket.id}`;
+          const ticketDirectoryInfo = await FileSystem.getInfoAsync(ticketDirectory);
+
+          const restoredTicket = ticket.collectionId
+            ? {
+                ...ticket,
+                collectionId: collectionIdMap.get(ticket.collectionId),
+                collectionName: existingCollectionsByName.get(backupData.collections.find(c => c.id === ticket.collectionId)?.name || '')?.name,
+              }
+            : ticket;
+          if (ticket.collectionId && !restoredTicket.collectionId) {
+            throw new Error(`备份票据合集引用无效: ${ticket.id}`);
+          }
+
+          if (!existing) {
+            if (ticketDirectoryInfo.exists) throw new Error(`本地票据目录冲突: ${ticket.id}`);
+            await restoreTicket(restoredTicket, zip, stagingRoot);
+            stagedTicketIds.push(ticket.id);
+            addedTickets++;
+            addedImages += ticket.images.length;
+          } else {
+            const existingUpdatedAt = new Date(existing.updatedAt).getTime();
+            if (backupUpdatedAt > existingUpdatedAt) {
+              if (!ticketDirectoryInfo.exists) throw new Error(`本地票据目录缺失: ${ticket.id}`);
+              await restoreTicket(restoredTicket, zip, stagingRoot);
+              stagedTicketIds.push(ticket.id);
+              updatedTickets++;
+              addedImages += ticket.images.length;
+            } else {
+              skippedTickets++;
+            }
+          }
+        }
+
+        // 6. 增量恢复标签
+        for (const tag of backupData.tags) {
+          if (!existingTagNames.has(tag.name)) {
+            const createdTag = await localTicketService.createTag(tag.name);
+            createdTagIds.push(createdTag.id);
+            existingTagNames.add(tag.name);
+            addedTags++;
+          }
+        }
+
+        // 7. 发布暂存的票据
+        await localTicketService.publishStagedRestores(stagingRoot, stagedTicketIds);
+        published = true;
+      } finally {
+        await FileSystem.deleteAsync(stagingRoot, { idempotent: true });
+      }
+
+      // 8. 重新加载服务并更新统计
+      await unifiedStorageService.initialize();
+      await loadStats();
+
+      // 9. 显示结果
+      const resultDetails = [];
+      if (addedTickets > 0) resultDetails.push(`新增 ${addedTickets} 张票据`);
+      if (updatedTickets > 0) resultDetails.push(`更新 ${updatedTickets} 张票据`);
+      if (skippedTickets > 0) resultDetails.push(`跳过 ${skippedTickets} 张票据`);
+      if (addedCollections > 0) resultDetails.push(`新增 ${addedCollections} 个合集`);
+      if (addedTags > 0) resultDetails.push(`新增 ${addedTags} 个标签`);
+      if (addedImages > 0) resultDetails.push(`${addedImages} 张图片`);
+
+      setResultData({
+        success: true,
+        title: '增量恢复完成',
+        message: resultDetails.length > 0 ? resultDetails.join('，') : '没有需要恢复的数据',
+        details: '原有数据已保留，仅补充和更新了差异部分',
+      });
+      setShowResult(true);
+    } catch (error) {
+      if (!published) {
+        await Promise.allSettled([
+          ...createdTagIds.map(tagId => localTicketService.deleteTag(tagId)),
+          ...createdCollectionIds.map(collectionId => localTicketService.deleteCollection(collectionId)),
+        ]);
+      }
+      console.error('恢复数据失败:', error);
+      Toast.show({
+        type: 'error',
+        text1: '恢复失败',
+        text2: error instanceof Error ? error.message : '未知错误',
+      });
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  /**
+   * 恢复单个本地票据
+   */
+  const restoreTicket = async (ticket: LocalTicket, zip: JSZip, destinationRoot: string) => {
+    const ticketDir = `${destinationRoot}/${ticket.id}`;
+    const imagesDir = `${ticketDir}/images`;
+    await FileSystem.makeDirectoryAsync(imagesDir, { intermediates: true });
+
+    // 恢复图片
+    for (let idx = 0; idx < ticket.images.length; idx++) {
+      const expectedFileName = `${idx}.jpg`;
+      const expectedPath = getExpectedImagePath(ticket, idx);
+      const imageFile = zip.file(expectedPath);
+      if (!imageFile) throw new Error(`备份缺少声明的图片文件: ${expectedPath}`);
+
+      const base64Data = await imageFile.async('base64');
+      const plainPath = `${imagesDir}/${ticket.isPrivate ? '.' : ''}${expectedFileName}`;
+      await FileSystem.writeAsStringAsync(plainPath, base64Data, {
+        encoding: EncodingType.Base64,
+      });
+      const localPath = ticket.isPrivate ? `${imagesDir}/${expectedFileName}.enc` : `${imagesDir}/${expectedFileName}`;
+      if (ticket.isPrivate) {
+        await encryptFile(plainPath, localPath);
+        await FileSystem.deleteAsync(plainPath, { idempotent: true });
+      }
+      const imageInfo = await FileSystem.getInfoAsync(localPath);
+      if (!imageInfo.exists) throw new Error(`恢复图片写入失败: ${expectedPath}`);
+    }
+
+    // 保存票据元数据
+    const ticketData = {
+      ...ticket,
+      images: ticket.images.map((img, idx) => ({
+        ...img,
+        id: img.id || `img_${idx}`,
+        fileName: `${idx}.jpg`,
+        localPath: ticket.isPrivate ? `images/${idx}.jpg.enc` : `images/${idx}.jpg`,
+      })),
+      localPath: ticketDir,
+    };
+    await localTicketService.writeRestoredTicketMetadata(ticketDir, ticketData);
+  };
+
+  // 计算总数据量
+  const totalTickets = stats.ticketCount;
+  const totalImages = stats.imageCount;
+
+  if (loading) {
+    return (
+      <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
+        <AppHeader title="数据备份" />
+        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
+          <ActivityIndicator size="large" color={theme.primary} />
+        </View>
+      </Screen>
+    );
+  }
+
+  return (
+    <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
+      <AppHeader title="数据备份" />
+
+      <ScrollView contentContainerStyle={styles.scrollContent}>
+        {/* 功能说明 */}
+        <View style={styles.section}>
+          <ThemedText variant="smallMedium" color={theme.textSecondary} style={styles.sectionTitle}>
+            数据备份
+          </ThemedText>
+          <View style={[styles.card, { paddingVertical: Spacing.md }]}>
+            <ThemedText variant="small" color={theme.textMuted} style={{ lineHeight: 20 }}>
+               将本机票据数据和图片打包导出为备份文件，可保存到手机或个人云盘中并在需要时恢复。
+            </ThemedText>
+          </View>
+        </View>
+
+        {/* 数据统计 */}
+        <View style={styles.section}>
+          <ThemedText variant="smallMedium" color={theme.textSecondary} style={styles.sectionTitle}>
+            当前数据
+          </ThemedText>
+          <View style={styles.card}>
+            <View style={styles.infoRow}>
+              <ThemedText variant="body" color={theme.textSecondary}>
+                本地票据
+              </ThemedText>
+              <ThemedText variant="bodyMedium" color={theme.textPrimary}>
+                {stats.ticketCount} 张 ({stats.imageCount} 张图片)
+              </ThemedText>
+            </View>
+            <View style={[styles.infoRow, styles.infoRowLast]}>
+              <ThemedText variant="bodyMedium" color={theme.textPrimary}>
+                合计
+              </ThemedText>
+              <ThemedText variant="bodyMedium" color={theme.primary}>
+                {totalTickets} 张票据 ({totalImages} 张图片)
+              </ThemedText>
+            </View>
+          </View>
+        </View>
+
+        <View style={styles.section}>
+          <ThemedText variant="smallMedium" color={theme.textSecondary} style={styles.sectionTitle}>
+            备份密码
+          </ThemedText>
+          <View style={styles.card}>
+            <TextInput
+              value={backupPassword}
+              onChangeText={setBackupPassword}
+              placeholder={backupPassword.length === 0 ? `留空则不加密（不推荐）` : `至少 ${MIN_BACKUP_PASSWORD_LENGTH} 个字符`}
+              placeholderTextColor={theme.textMuted}
+              secureTextEntry
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={{ color: theme.textPrimary, fontSize: 15, paddingVertical: Spacing.sm }}
+            />
+            <ThemedText variant="small" color={theme.textMuted} style={{ marginTop: Spacing.xs }}>
+              设置密码可加密备份，密码无法找回，请妥善保管；留空则不加密，拿到文件即可查看内容。
+            </ThemedText>
+          </View>
+        </View>
+
+        {/* 操作按钮 */}
+        <View style={styles.section}>
+          <TouchableOpacity
+            style={[styles.actionButton, exporting && styles.actionButtonDisabled]}
+            onPress={handleExportPress}
+            disabled={exporting || totalTickets === 0}
+          >
+            {exporting ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                <ActivityIndicator size="small" color={theme.buttonPrimaryText} />
+                <ThemedText variant="bodyMedium" style={[styles.actionButtonText, { marginLeft: Spacing.sm }]}>
+                  {progress.stage || '备份中...'}
+                </ThemedText>
+              </View>
+            ) : (
+              <>
+                <FontAwesome6 name="file-export" size={18} color={theme.buttonPrimaryText} />
+                <ThemedText variant="bodyMedium" style={styles.actionButtonText}>
+                  立即备份
+                </ThemedText>
+              </>
+            )}
+          </TouchableOpacity>
+
+          {Platform.OS !== 'web' && <TouchableOpacity
+            style={[styles.actionButton, styles.secondaryButton, importing && styles.actionButtonDisabled]}
+            onPress={handleImport}
+            disabled={importing}
+          >
+            {importing ? (
+              <ActivityIndicator size="small" color={theme.textPrimary} />
+            ) : (
+              <>
+                <FontAwesome6 name="file-import" size={18} color={theme.textPrimary} />
+                <ThemedText
+                  variant="bodyMedium"
+                  style={[styles.actionButtonText, styles.secondaryButtonText]}
+                >
+                  恢复备份
+                </ThemedText>
+              </>
+            )}
+          </TouchableOpacity>}
+        </View>
+
+        {/* 注意事项 */}
+        <View style={styles.section}>
+          <ThemedText variant="smallMedium" color={theme.textSecondary} style={styles.sectionTitle}>
+            注意事项
+          </ThemedText>
+          <View style={[styles.card, styles.warningCard]}>
+            <View style={styles.warningItem}>
+              <FontAwesome6 name="circle-info" size={14} color={theme.textMuted} />
+              <ThemedText variant="small" color={theme.textMuted} style={styles.warningText}>
+                恢复备份将覆盖现有本地数据
+              </ThemedText>
+            </View>
+            <View style={styles.warningItem}>
+              <FontAwesome6 name="circle-info" size={14} color={theme.textMuted} />
+              <ThemedText variant="small" color={theme.textMuted} style={styles.warningText}>
+                 备份文件包含当前设备中的票据和图片
+              </ThemedText>
+            </View>
+            <View style={styles.warningItem}>
+              <FontAwesome6 name="circle-info" size={14} color={theme.textMuted} />
+              <ThemedText variant="small" color={theme.textMuted} style={styles.warningText}>
+                数据较多时备份时间会较长，请耐心等待
+              </ThemedText>
+            </View>
+            <View style={[styles.warningItem, { borderBottomWidth: 0 }]}>
+              <FontAwesome6 name="circle-info" size={14} color={theme.textMuted} />
+              <ThemedText variant="small" color={theme.textMuted} style={styles.warningText}>
+                建议定期备份并保存到多个位置
+              </ThemedText>
+            </View>
+          </View>
+        </View>
+
+        {/* Web端提示 */}
+        {Platform.OS === 'web' && (
+          <View style={[styles.card, { backgroundColor: theme.primary + '10' }]}>
+            <ThemedText variant="small" color={theme.textSecondary}>
+              Web端备份文件将下载到浏览器默认下载目录
+            </ThemedText>
+          </View>
+        )}
+      </ScrollView>
+
+      {/* 备份范围选择弹窗 */}
+      <Modal
+        visible={showScopeModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowScopeModal(false)}
+      >
+        <Pressable
+          style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center' }}
+          onPress={() => setShowScopeModal(false)}
+        >
+          <Pressable
+            style={{
+              width: '85%',
+              backgroundColor: theme.backgroundDefault,
+              borderRadius: BorderRadius.xl,
+              overflow: 'hidden',
+              maxHeight: '80%',
+            }}
+            onPress={() => {}}
+          >
+            {/* 弹窗标题 */}
+            <View style={{
+              paddingVertical: Spacing.lg,
+              paddingHorizontal: Spacing.xl,
+              borderBottomWidth: 1,
+              borderBottomColor: theme.borderLight,
+            }}>
+              <ThemedText variant="h4" color={theme.textPrimary} style={{ textAlign: 'center' }}>
+                选择备份范围
+              </ThemedText>
+            </View>
+
+            <ScrollView style={{ maxHeight: 400 }}>
+              <View style={{ padding: Spacing.lg }}>
+                {/* 时间范围选择 */}
+                <ThemedText variant="smallMedium" color={theme.textSecondary} style={{ marginBottom: Spacing.sm }}>
+                  时间范围
+                </ThemedText>
+                
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm }}>
+                  {TIME_RANGE_OPTIONS.map((option) => (
+                    <TouchableOpacity
+                      key={option.key}
+                      style={{
+                        paddingHorizontal: Spacing.md,
+                        paddingVertical: Spacing.sm,
+                        borderRadius: BorderRadius.lg,
+                        backgroundColor: selectedTimeRange === option.key 
+                          ? theme.primary 
+                          : theme.backgroundTertiary,
+                        borderWidth: selectedTimeRange === option.key ? 0 : 1,
+                        borderColor: theme.border,
+                      }}
+                      onPress={() => setSelectedTimeRange(option.key)}
+                    >
+                      <ThemedText 
+                        variant="smallMedium" 
+                        color={selectedTimeRange === option.key 
+                          ? theme.buttonPrimaryText 
+                          : theme.textSecondary}
+                      >
+                        {option.name}
+                      </ThemedText>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                <View style={{ marginTop: Spacing.lg }}>
+                  <ThemedText variant="smallMedium" color={theme.textSecondary} style={{ marginBottom: Spacing.sm }}>
+                    备份方式
+                  </ThemedText>
+                  <ThemedText variant="small" color={theme.textMuted}>
+                    当前流程会先生成本地备份文件。若已启用 WebDAV，可在完成后手动上传，或在设置中开启“本地备份后自动上传”。未设置备份密码时文件不加密。
+                  </ThemedText>
+                </View>
+              </View>
+            </ScrollView>
+
+            {/* 提示信息 */}
+            <View style={{
+              paddingHorizontal: Spacing.lg,
+              paddingBottom: Spacing.md,
+            }}>
+              <View style={{
+                flexDirection: 'row',
+                alignItems: 'flex-start',
+                backgroundColor: theme.primary + '10',
+                padding: Spacing.md,
+                borderRadius: BorderRadius.md,
+              }}>
+                <FontAwesome6 name="lightbulb" size={14} color={theme.primary} style={{ marginRight: Spacing.sm, marginTop: 2 }} />
+                <ThemedText variant="small" color={theme.textSecondary} style={{ flex: 1 }}>
+                  {selectedTimeRange !== 'all' 
+                    ? `仅备份${TIME_RANGE_OPTIONS.find(o => o.key === selectedTimeRange)?.name}内创建的票据`
+                    : totalImages > 50 
+                      ? '图片数量较多，备份可能需要较长时间'
+                      : '选择"全部"可确保所有票据完整备份'}
+                </ThemedText>
+              </View>
+
+              <View style={{
+                flexDirection: 'row',
+                alignItems: 'flex-start',
+                marginTop: Spacing.sm,
+                padding: Spacing.md,
+                borderRadius: BorderRadius.md,
+                backgroundColor: theme.textMuted + '10',
+              }}>
+                <FontAwesome6 name="circle-info" size={14} color={theme.textMuted} style={{ marginRight: Spacing.sm, marginTop: 2 }} />
+                <ThemedText variant="small" color={theme.textMuted} style={{ flex: 1 }}>
+                  回收站中的票据不包含在备份范围内，请先恢复需要保留的票据后再备份。
+                </ThemedText>
+              </View>
+            </View>
+
+            {/* 操作按钮 */}
+            <View style={{ 
+              flexDirection: 'row', 
+              borderTopWidth: 1, 
+              borderTopColor: theme.borderLight 
+            }}>
+              <TouchableOpacity
+                style={{
+                  flex: 1,
+                  paddingVertical: Spacing.md,
+                  alignItems: 'center',
+                  borderRightWidth: 1,
+                  borderRightColor: theme.borderLight,
+                }}
+                onPress={() => setShowScopeModal(false)}
+              >
+                <ThemedText variant="body" color={theme.textMuted}>
+                  取消
+                </ThemedText>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={{
+                  flex: 1,
+                  paddingVertical: Spacing.md,
+                  alignItems: 'center',
+                  backgroundColor: theme.primary,
+                }}
+                onPress={() => handleExportWithScope(selectedSource, selectedTimeRange)}
+              >
+                <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>
+                  开始备份
+                </ThemedText>
+              </TouchableOpacity>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* 结果弹窗 */}
+      <Modal
+        visible={showResult}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowResult(false)}
+      >
+        <TouchableOpacity
+          style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center' }}
+          activeOpacity={1}
+          onPress={() => setShowResult(false)}
+        >
+          <View style={{
+            width: '85%',
+            backgroundColor: theme.backgroundDefault,
+            borderRadius: BorderRadius.xl,
+            overflow: 'hidden',
+          }}>
+            {/* 弹窗标题 */}
+            <View style={{
+              paddingVertical: Spacing.lg,
+              paddingHorizontal: Spacing.xl,
+              borderBottomWidth: 1,
+              borderBottomColor: theme.borderLight,
+              alignItems: 'center',
+            }}>
+              <View style={{
+                width: 48,
+                height: 48,
+                borderRadius: 24,
+                backgroundColor: resultData?.success ? theme.success + '20' : theme.error + '20',
+                justifyContent: 'center',
+                alignItems: 'center',
+                marginBottom: Spacing.sm,
+              }}>
+                <FontAwesome6 
+                  name={resultData?.success ? 'check' : 'xmark'} 
+                  size={24} 
+                  color={resultData?.success ? theme.success : theme.error} 
+                />
+              </View>
+              <ThemedText variant="h4" color={theme.textPrimary}>
+                {resultData?.title}
+              </ThemedText>
+            </View>
+
+            {/* 结果详情 */}
+            <View style={{ padding: Spacing.lg }}>
+              <ThemedText variant="body" color={theme.textPrimary} style={{ textAlign: 'center' }}>
+                {resultData?.message}
+              </ThemedText>
+              {resultData?.details && (
+                <ThemedText variant="small" color={theme.textMuted} style={{ textAlign: 'center', marginTop: Spacing.sm }}>
+                  {resultData.details}
+                </ThemedText>
+              )}
+            </View>
+
+            {/* 确认按钮 */}
+            <View style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: theme.borderLight }}>
+              {pendingWebDavUpload ? (
+                <TouchableOpacity
+                  style={{
+                    flex: 1,
+                    paddingVertical: Spacing.lg,
+                    alignItems: 'center',
+                    borderRightWidth: 1,
+                    borderRightColor: theme.borderLight,
+                  }}
+                  onPress={handleUploadPendingWebDav}
+                >
+                  <ThemedText variant="bodyMedium" color={theme.primary}>
+                    上传到 WebDAV
+                  </ThemedText>
+                </TouchableOpacity>
+              ) : null}
+              <TouchableOpacity
+                style={{
+                  flex: 1,
+                  paddingVertical: Spacing.lg,
+                  alignItems: 'center',
+                  backgroundColor: theme.primary,
+                }}
+                onPress={() => setShowResult(false)}
+              >
+                <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>
+                  我知道了
+                </ThemedText>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </TouchableOpacity>
+      </Modal>
+
+      <Modal
+        visible={showImportPasswordModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          setShowImportPasswordModal(false);
+          setPendingImportFile(null);
+          setImportPassword('');
+        }}
+      >
+        <Pressable
+          style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center' }}
+          onPress={() => {
+            setShowImportPasswordModal(false);
+            setPendingImportFile(null);
+            setImportPassword('');
+          }}
+        >
+          <Pressable
+            style={{ width: '85%', backgroundColor: theme.backgroundDefault, borderRadius: BorderRadius.xl, overflow: 'hidden' }}
+            onPress={() => {}}
+          >
+            <View style={{ paddingVertical: Spacing.lg, paddingHorizontal: Spacing.xl, borderBottomWidth: 1, borderBottomColor: theme.borderLight }}>
+              <ThemedText variant="h4" color={theme.textPrimary} style={{ textAlign: 'center' }}>
+                输入备份密码
+              </ThemedText>
+            </View>
+            <View style={{ padding: Spacing.lg, gap: Spacing.sm }}>
+              <ThemedText variant="small" color={theme.textMuted}>
+                已选择文件：{pendingImportFile?.name || '未命名备份文件'}
+              </ThemedText>
+              <TextInput
+                value={importPassword}
+                onChangeText={setImportPassword}
+                placeholder={`至少 ${MIN_BACKUP_PASSWORD_LENGTH} 个字符`}
+                placeholderTextColor={theme.textMuted}
+                secureTextEntry
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={{ color: theme.textPrimary, fontSize: 15, paddingVertical: Spacing.sm }}
+              />
+            </View>
+            <View style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: theme.borderLight }}>
+              <TouchableOpacity
+                style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', borderRightWidth: 1, borderRightColor: theme.borderLight }}
+                onPress={() => {
+                  setShowImportPasswordModal(false);
+                  setPendingImportFile(null);
+                  setImportPassword('');
+                }}
+              >
+                <ThemedText variant="body" color={theme.textMuted}>取消</ThemedText>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', backgroundColor: theme.primary }}
+                onPress={() => void handleConfirmImportPassword()}
+              >
+                <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>开始恢复</ThemedText>
+              </TouchableOpacity>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+    </Screen>
+  );
+}
