@@ -67,7 +67,9 @@ export default function PrivacyBoxScreen() {
     setLoadingTickets(true);
     try {
       const index = await unifiedStorageService.getTickets();
-      const tickets = await Promise.all(index.map((item) => unifiedStorageService.getTicket(item.id)));
+      // 先按索引 isPrivate 过滤，避免为非私密票据读取/解密元数据
+      const privateItems = index.filter((item) => item.isPrivate);
+      const tickets = await Promise.all(privateItems.map((item) => unifiedStorageService.getTicket(item.id)));
       setPrivateTickets(
         (await Promise.all(tickets
           .filter((ticket): ticket is LocalTicket => Boolean(ticket?.isPrivate && 'localPath' in ticket))

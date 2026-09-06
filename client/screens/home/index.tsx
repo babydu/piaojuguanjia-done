@@ -1,13 +1,13 @@
 import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import {
-  ScrollView,
-  TouchableOpacity,
   View,
-  ActivityIndicator,
+  Text,
+  TouchableOpacity,
   FlatList,
   TextInput,
-  Keyboard,
+  ActivityIndicator,
   RefreshControl,
+  Keyboard,
   Modal,
   Alert,
   BackHandler,
@@ -583,8 +583,11 @@ export default function HomeScreen() {
     >
       <AppHeader />
 
-      <ScrollView 
-        contentContainerStyle={styles.scrollContent} 
+      <FlatList
+        data={tickets}
+        renderItem={renderTicketItem}
+        keyExtractor={(item) => item.id}
+        contentContainerStyle={[styles.scrollContent, styles.ticketList]}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
@@ -596,99 +599,103 @@ export default function HomeScreen() {
             titleColor={theme.textMuted}
           />
         }
-      >
-        {/* 搜索框 - 可直接输入搜索 */}
-        <View style={styles.searchBar}>
-          <FontAwesome6 name="magnifying-glass" size={14} color={theme.textMuted} />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="搜索票据..."
-            placeholderTextColor={theme.textMuted}
-            value={searchText}
-            onChangeText={setSearchText}
-            onSubmitEditing={handleSearch}
-            returnKeyType="search"
-          />
-          {searchText.length > 0 && (
-            <TouchableOpacity onPress={clearSearch} style={styles.clearSearchBtn}>
-              <FontAwesome6 name="xmark" size={14} color={theme.textMuted} />
-            </TouchableOpacity>
-          )}
-          <TouchableOpacity style={styles.searchBtn} onPress={handleSearch}>
-            {isSearching ? (
-              <ActivityIndicator size="small" color="#FFFFFF" />
-            ) : (
-              <ThemedText variant="smallMedium" color="#FFFFFF">搜索</ThemedText>
-            )}
-          </TouchableOpacity>
-        </View>
-
-        {/* 新建票据按钮 */}
-        <TouchableOpacity style={styles.newTicketBtn} onPress={handleNewTicket}>
-          <View style={styles.newTicketIcon}>
-            <FontAwesome6 name="plus" size={18} color="#FFFFFF" />
-          </View>
-          <ThemedText variant="bodyMedium" color="#FFFFFF">新建票据</ThemedText>
-        </TouchableOpacity>
-
-        {/* 筛选区域 */}
-        <View style={styles.filterSection}>
-          <View style={styles.filterRow}>
-            {/* 标签筛选 */}
-            <FilterDropdown
-              value={selectedTag}
-              options={tags.map(t => ({ id: t.id, name: t.name }))}
-              placeholder="标签"
-              onChange={(v) => handleFilterChange('tag', v)}
-              theme={theme}
-            />
-
-            {/* 合集筛选 */}
-            <FilterDropdown
-              value={selectedCollection}
-              options={collections.map(c => ({ id: c.id, name: c.name }))}
-              placeholder="合集"
-              onChange={(v) => handleFilterChange('collection', v)}
-              theme={theme}
-            />
-
-            {/* 排序 */}
-            <FilterDropdown
-              value={sortBy === 'newest' ? 'newest' : 'oldest'}
-              options={[
-                { id: 'newest', name: '最新' },
-                { id: 'oldest', name: '最早' },
-              ]}
-              placeholder="排序"
-              onChange={(v) => handleFilterChange('sort', v)}
-              theme={theme}
-            />
-
-            {/* 清除筛选 */}
-            {(selectedTag || selectedCollection || searchText) && (
-              <TouchableOpacity style={styles.clearBtn} onPress={clearFilters}>
-                <FontAwesome6 name="xmark" size={12} color={theme.textMuted} />
+        ListHeaderComponent={
+          <>
+            {/* 搜索框 - 可直接输入搜索 */}
+            <View style={styles.searchBar}>
+              <FontAwesome6 name="magnifying-glass" size={14} color={theme.textMuted} />
+              <TextInput
+                style={styles.searchInput}
+                placeholder="搜索票据..."
+                placeholderTextColor={theme.textMuted}
+                value={searchText}
+                onChangeText={setSearchText}
+                onSubmitEditing={handleSearch}
+                returnKeyType="search"
+              />
+              {searchText.length > 0 && (
+                <TouchableOpacity onPress={clearSearch} style={styles.clearSearchBtn}>
+                  <FontAwesome6 name="xmark" size={14} color={theme.textMuted} />
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity style={styles.searchBtn} onPress={handleSearch}>
+                {isSearching ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <ThemedText variant="smallMedium" color="#FFFFFF">搜索</ThemedText>
+                )}
               </TouchableOpacity>
-            )}
-          </View>
-        </View>
+            </View>
 
-        {/* 票据列表 */}
-        <View style={styles.ticketSection}>
-          <View style={styles.sectionHeader}>
-            <ThemedText variant="bodyMedium" color={theme.textPrimary}>
-              {searchText ? '搜索结果' : '我的票据'}
-            </ThemedText>
-            <ThemedText variant="small" color={theme.textMuted}>
-              共 {tickets.length} 张
-            </ThemedText>
-          </View>
+            {/* 新建票据按钮 */}
+            <TouchableOpacity style={styles.newTicketBtn} onPress={handleNewTicket}>
+              <View style={styles.newTicketIcon}>
+                <FontAwesome6 name="plus" size={18} color="#FFFFFF" />
+              </View>
+              <ThemedText variant="bodyMedium" color="#FFFFFF">新建票据</ThemedText>
+            </TouchableOpacity>
 
-          {isLoading ? (
+            {/* 筛选区域 */}
+            <View style={styles.filterSection}>
+              <View style={styles.filterRow}>
+                {/* 标签筛选 */}
+                <FilterDropdown
+                  value={selectedTag}
+                  options={tags.map(t => ({ id: t.id, name: t.name }))}
+                  placeholder="标签"
+                  onChange={(v) => handleFilterChange('tag', v)}
+                  theme={theme}
+                />
+
+                {/* 合集筛选 */}
+                <FilterDropdown
+                  value={selectedCollection}
+                  options={collections.map(c => ({ id: c.id, name: c.name }))}
+                  placeholder="合集"
+                  onChange={(v) => handleFilterChange('collection', v)}
+                  theme={theme}
+                />
+
+                {/* 排序 */}
+                <FilterDropdown
+                  value={sortBy === 'newest' ? 'newest' : 'oldest'}
+                  options={[
+                    { id: 'newest', name: '最新' },
+                    { id: 'oldest', name: '最早' },
+                  ]}
+                  placeholder="排序"
+                  onChange={(v) => handleFilterChange('sort', v)}
+                  theme={theme}
+                />
+
+                {/* 清除筛选 */}
+                {(selectedTag || selectedCollection || searchText) && (
+                  <TouchableOpacity style={styles.clearBtn} onPress={clearFilters}>
+                    <FontAwesome6 name="xmark" size={12} color={theme.textMuted} />
+                  </TouchableOpacity>
+                )}
+              </View>
+            </View>
+
+            {/* 票据列表标题 */}
+            <View style={styles.ticketSection}>
+              <View style={styles.sectionHeader}>
+                <ThemedText variant="bodyMedium" color={theme.textPrimary}>
+                  {searchText ? '搜索结果' : '我的票据'}
+                </ThemedText>
+                <ThemedText variant="small" color={theme.textMuted}>
+                  共 {tickets.length} 张
+                </ThemedText>
+              </View>
+            </View>
+          </>
+        }
+        ListEmptyComponent={
+          isLoading ? (
             <View style={styles.loadingContainer}>
               <ActivityIndicator size="large" color={theme.primary} />
             </View>
-          ) : tickets.length === 0 ? (
+          ) : (
             <View style={styles.emptyContainer}>
               <FontAwesome6 name="ticket" size={48} color={theme.textMuted} />
               <ThemedText variant="body" color={theme.textMuted} style={{ marginTop: Spacing.md }}>
@@ -698,17 +705,9 @@ export default function HomeScreen() {
                 {searchText ? '尝试其他关键词' : '点击上方按钮开始添加'}
               </ThemedText>
             </View>
-          ) : (
-            <FlatList
-              data={tickets}
-              renderItem={renderTicketItem}
-              keyExtractor={(item, index) => `${item.id}-${index}`}
-              scrollEnabled={false}
-              contentContainerStyle={styles.ticketList}
-            />
-          )}
-        </View>
-      </ScrollView>
+          )
+        }
+      />
 
       {/* 选择模式顶部栏 */}
       {selectMode && (

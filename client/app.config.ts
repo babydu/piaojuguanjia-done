@@ -36,7 +36,6 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.WRITE_EXTERNAL_STORAGE",
         "android.permission.MODIFY_AUDIO_SETTINGS",
-        "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.USE_BIOMETRIC",
         "android.permission.USE_FINGERPRINT",
         "com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE"

@@ -1,6 +1,6 @@
 import { Colors } from '@/constants/theme';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useMemo, useCallback, ReactNode } from 'react';
 import { useColorScheme } from './useColorScheme';
 
 const THEME_STORAGE_KEY = '@ticket_manager_theme';
@@ -60,45 +60,49 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
     }
   };
 
-  const setThemeMode = async (mode: ThemeMode) => {
+  const setThemeMode = useCallback(async (mode: ThemeMode) => {
     try {
       await AsyncStorage.setItem(THEME_STORAGE_KEY + '_mode', mode);
       setThemeModeState(mode);
     } catch (error) {
       console.error('保存主题设置失败:', error);
     }
-  };
+  }, []);
 
-  const setAccentColor = async (color: AccentColor) => {
+  const setAccentColor = useCallback(async (color: AccentColor) => {
     try {
       await AsyncStorage.setItem(THEME_STORAGE_KEY + '_accent', color);
       setAccentColorState(color);
     } catch (error) {
       console.error('保存强调色设置失败:', error);
     }
-  };
+  }, []);
 
   const actualTheme = getActualTheme(themeMode);
   const isDark = actualTheme === 'dark';
   const theme = Colors[actualTheme];
 
-  // 根据强调色调整主题
-  const themeWithAccent = {
-    ...theme,
-    accent: getAccentColorValue(accentColor),
-  };
+  // 根据强调色调整主题（useMemo 稳定引用，避免 Provider 每次渲染都重建 value，
+  // 牵连全部 useTheme 消费者的 createStyles 样式表失效重建）
+  const themeWithAccent = useMemo(
+    () => ({ ...theme, accent: getAccentColorValue(accentColor) }),
+    [theme, accentColor],
+  );
+
+  const contextValue = useMemo(
+    () => ({
+      themeMode,
+      accentColor,
+      setThemeMode,
+      setAccentColor,
+      isDark,
+      theme: themeWithAccent,
+    }),
+    [themeMode, accentColor, setThemeMode, setAccentColor, isDark, themeWithAccent],
+  );
 
   return (
-    <ThemeContext.Provider
-      value={{
-        themeMode,
-        accentColor,
-        setThemeMode,
-        setAccentColor,
-        isDark,
-        theme: themeWithAccent,
-      }}
-    >
+    <ThemeContext.Provider value={contextValue}>
       {children}
     </ThemeContext.Provider>
   );
@@ -122,6 +126,3 @@ export function useTheme() {
   }
   return context;
 }
-
-// 保持向后兼容的导出
-export { useTheme as useThemeHook };

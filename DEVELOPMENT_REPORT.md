@@ -402,6 +402,8 @@ client/android/app/build/outputs/apk/release/app-release.apk
 
 以下为本次审查确认的问题，按优先级分级。修复建议见[第 16 节](#16-后续迭代路线建议)。
 
+**修复执行状态（2026-09-06 批次）**：H1–H5 五项高优先级问题全部修复并通过全量验证（tsc 0 错误，Jest 13 套件 / 78 用例通过，改动文件 ESLint 0 错误）；M8 / M9 同批次修复；M6 完成"回收站占位对象移除非法 `sortOrder` 字段"部分，`null as any` / `@ts-ignore` 卫生项保留。修复明细见 11.4 节。
+
 ### 11.1 高优先级
 
 | # | 问题 | 位置 |
@@ -441,6 +443,19 @@ client/android/app/build/outputs/apk/release/app-release.apk
 - 过时注释：`getTickets` 声称避免 N+1，实际索引读取仍为并发 N+1。
 - `server`：验证码内存态、`cleanupOldSessions` 空实现、`ws`/`opencv.js`/`dayjs` 冗余、`max`→`limit` 过时别名、JWT 默认密钥兜底、根 `tsconfig.json` 为空对象、`client/package-lock.json` 与 pnpm 并存。
 
+### 11.4 修复明细（2026-09-06 批次）
+
+| # | 修复方案 | 位置 |
+|---|---|---|
+| H1 | `setOwnerId` 检测到 owner 变化时同步清除 `cachedSettings` 与 `ticketIndexCache`，杜绝跨用户数据残留 | `LocalTicketService.ts` `setOwnerId` |
+| H2 | `recoverPrivateMigrations` 的 committed 分支改用 `/\.migrating(?:\.enc)?$/` 精确匹配只删临时残留文件，保留有效 `.enc` 密文图片 | `LocalTicketService.ts` `recoverPrivateMigrations` |
+| H3 | `blockedPermissions` 移除 `ACCESS_FINE_LOCATION`，与 `expo-location` 定位能力恢复一致 | `app.config.ts` |
+| H4 | `searchTickets` 始终按索引 `isPrivate` 过滤私密票据（与锁定态一致），锁定态无法再通过标题搜索窥探 | `LocalTicketService.ts` `searchTickets` |
+| H5 | 索引写入串行化（`indexWriteChain` 写队列）+ 单例内存缓存（`ticketIndexCache`）+ 150ms 防抖合并落盘；`updateTicketIndex` 只改缓存入队；读-改-写走缓存引用语义；web 平台维持直接写 | `LocalTicketService.ts` 索引层 |
+| M6（部分） | 回收站占位对象移除非法 `sortOrder: 0` 字段 | `LocalTicketService.ts` |
+| M8 | `restoreTicket` 恢复前校验目标目录存在性，冲突时自动重命名（`原名_1` 序列）落位，`moveAsync` 不再直接抛错 | `LocalTicketService.ts` `restoreTicket` |
+| M9 | 隐私会话改为活动续期：`touchPrivacySession` 在有效期内滚动刷新过期时间（滑动窗口），持续操作不再被登出；前台恢复时校准 TTL | `PrivacySession.ts` |
+
 ---
 
 ## 12. 性能审查
@@ -453,7 +468,7 @@ client/android/app/build/outputs/apk/release/app-release.apk
 | P2 | 高 | 列表虚拟化失效：FlatList 嵌套于 ScrollView 且 `scrollEnabled={false}`，VirtualizedList 视所有 item 为可见；renderItem 内联未 memo，key 混入 index；全项目 0 处 `React.memo` | `home/index.tsx:702-708,447,705`、`search/index.tsx:299-305` |
 | P3 | 高 | 索引写放大：每次增删改全量读 + `JSON.stringify(data, null, 2)` 缩进全量写；批量删除为 O(N²)（N 次"全量读+全量写"）；标签/合集批量操作每命中一张即全量写一次索引 | `LocalTicketService.ts:597,623,396,1420-1433,1279-1288`、`home/index.tsx:416-419` |
 | P4 | 高 | 备份导出/恢复全量驻留内存：峰值同时持有全部图片 Base64 + zip 整包 + 明文/密文/信封多份拷贝（约原数据 4–6 倍），恢复侧对称；大数据量为确定性 OOM 点 | `backup/index.tsx:415-480,629,712-716` |
-| P5 | 高 | 启动链重复全库扫描：`getSettings()` 触发第一遍 `initialize()`，随后 `setCurrentUser('guest')` 重置 `initialized` 再完整扫一遍（自愈扫描串行执行两遍），冷启动时间无谓翻倍 | `AuthContext.tsx:70-84`、`UnifiedStorageService.ts:60-62`、`LocalTicketService.ts:260-276,333-335` |
+| P5 | 高（复核降级） | 原判"启动链重复全库扫描、冷启动翻倍"经复核不成立：`setOwnerId` 的同 owner 短路（`LocalTicketService.ts:261`）挡住了二次 `initialize`，`getSettings()` 与 `setCurrentUser('guest')` 实际只触发一遍全库扫描。保留的真实问题为自愈扫描（recover/cleanup）串行执行，已并行化 | `AuthContext.tsx:70-84`、`UnifiedStorageService.ts:60-62`、`LocalTicketService.ts:260-276,333-335` |
 | P6 | 高 | 私密加解密全在 JS 主线程：整文件 Base64 双重编解码 + AEAD 同步运算、无分块，几 MB 图片约数百 ms 至秒级 UI 冻结；每次加解密都读 Keychain 无内存缓存，多图场景放大为 N 次 IPC | `PrivateStorageCryptoService.ts:49-75,21-27` |
 | P7 | 中 | 自愈写放大：只要历史数据存在 `isPrivate` 缺失项，每次 `getTickets` 都重读元数据并全量重写索引，无持久化完成标记 | `LocalTicketService.ts:857-875` |
 | P8 | 中 | 隐私箱解锁即全库读元数据：不按索引 `isPrivate` 过滤，读全部票据并解密原图当缩略图（叠加 P1 使解密对象为全尺寸原图） | `privacy-box/index.tsx:69-82` |
@@ -462,7 +477,22 @@ client/android/app/build/outputs/apk/release/app-release.apk
 | P11 | 中 | OCR 超长文本（>100,000 字符）整单抛错：原生识别完成后在 JS 侧整体丢弃，白耗整次 CPU 与内存 | `LocalOcrService.ts:10,28-30`、`ticket-upload/index.tsx:447-448` |
 | P12 | 低 | 备份 PBKDF2 10k 轮同步阻塞主线程约 0.5–1.5s（仅一次 yield）；多图 OCR 串行为控制原生位图内存的有意取舍 | `BackupCryptoService.ts:76-78`、`ticket-upload/index.tsx:436-450` |
 
-**总体评价**：首页与保存路径的性能随数据量线性劣化，源头集中在 P1/P2/P3 三项叠加；私密票据详情与批量操作卡顿来自 P6；备份在数据量增长后必然触碰 P4 的内存天花板。优化主线为两条：减少重复 IO（索引内存缓存 + 批量合并写 + 缩略图落盘），以及把 CPU 密集工作移出主线程（原生 crypto / worker / 流式 zip）。启动链去重（P5）是成本最低、收益直接的一项。
+**总体评价**：首页与保存路径的性能随数据量线性劣化，源头集中在 P1/P2/P3 三项叠加；私密票据详情与批量操作卡顿来自 P6；备份在数据量增长后必然触碰 P4 的内存天花板。优化主线为两条：减少重复 IO（索引内存缓存 + 批量合并写 + 缩略图落盘），以及把 CPU 密集工作移出主线程（原生 crypto / worker / 流式 zip）。
+
+### 12.1 修复执行状态（2026-09-06 批次）
+
+| # | 状态 | 说明 |
+|---|---|---|
+| P1 / P8 | 已修复 | 公开票据保存时生成 ≤400px JPEG 缩略图（`thumb_*.jpg`）落盘，索引与列表消费缩略图；隐私箱先按索引 `isPrivate` 过滤再读票据。私密票据维持密文原图 + 解锁解密链路（加密缩略图复杂度高，暂不生成） |
+| P2 | 已修复 | home / search 两页 FlatList 改为自身滚动（头部与空态移入 `ListHeaderComponent` / `ListEmptyComponent`），key 改为 `item.id`；`TicketCard` 的 React.memo 抽取随 Q1 屏拆解执行 |
+| P3 | 已修复 | 索引单例内存缓存 + 150ms 防抖合并写 + 串行写队列；全量写改紧凑 JSON；`deleteTicket` / `restoreTicket` / 恢复暂存等批量尾部强制落盘 |
+| P5 | 已复核 | 原判"重复全库扫描"不成立（见上表修正）；自愈扫描 recover / cleanup 已并行化 |
+| P6 | 部分修复 | Keychain 密钥已会话内缓存（批量加解密消除重复 IPC，`PrivateStorageCryptoService` 导出 `resetKeyCacheForTest` 供测试隔离）；Base64 双编解码 + 主线程同步 AEAD 的结构性问题保留，中期迁移原生 streaming crypto 或 worker |
+| P7 | 已修复 | `isPrivate` 自愈加会话内完成标记，成功后置位不再重复读元数据；写盘失败保持未置位，下次查询自动重试 |
+| P9 | 已修复 | 关键词小写提前计算，与 H4 锁定态私密过滤同批次完成 |
+| P10 | 部分修复 | `useTheme` value 已 `useMemo` + setter `useCallback`（全树最大消费面，消除下游 createStyles 级联重建）；`AuthContext` 属死代码链（见 11.3），随清理移除而非改造 |
+| P4 | 保留 | 完整流式化需改造 zip / 上传架构（见 16.4），保守优化收益过小，未做表面改动 |
+| P11 / P12 | 保留 | 未在本批次处理 |
 
 ## 13. 代码质量审查
 
@@ -543,17 +573,13 @@ client/android/app/build/outputs/apk/release/app-release.apk
 ### 16.1 第一优先级（发布前）
 
 1. 处理[第 15 节](#15-github-发布前必办事项)全部事项（凭据历史清理为最高优先）。
-2. 修复 H1–H5 五项正确性问题；H5 可先以模块级写队列（串行化 `updateTicketIndex`）最小成本落地。
+2. ~~修复 H1–H5 五项正确性问题~~（已于 2026-09-06 完成，含 M8 / M9，见 11.4）。
 3. 清理死代码链（login / LoginPrompt / SmartDateInput / utils 遗留）与 vim swap 文件。
 4. 用 `depcheck` 复核并裁剪未用依赖。
 
 ### 16.2 第二优先级（性能，短期收益最大）
 
-1. **缩略图体系（P1）**：`createTicket` 时用 ImageManipulator 生成 ≤400px 缩略图落盘，索引指向缩略图；这是全 App 最大单项性能税，需同步修复 P8（隐私箱改用缩略图）。
-2. **列表渲染（P2）**：FlatList 改为自身滚动（`ListHeaderComponent` 承载搜索/筛选区），抽出 `TicketCard = React.memo`，key 直接用 `item.id`。
-3. **索引内存缓存（P3）**：index 单例缓存 + 脏标记 + 防抖落盘，批量操作合并为一次写，去除 JSON 缩进；与 H5 写队列一并设计。
-4. **启动链去重（P5）**：先确定 ownerId（guest）再 `initialize`，三个自愈扫描并行化或延迟到首帧后。
-5. **加解密下沉（P6）**：Keychain 密钥会话内缓存；中期迁移原生 streaming crypto 或 worker。
+> P1 / P2 / P3 / P5 / P6（密钥缓存部分）/ P7 / P9 / P10 已于 2026-09-06 批次完成，见 12.1；P6 的原生 streaming crypto / worker 迁移、P4 流式化（见 16.4）与 P11 / P12 保留。
 
 ### 16.3 第三优先级（工程化与一致性）
 

@@ -200,110 +200,110 @@ export default function SearchScreen() {
     <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
       <AppHeader showBack title="搜索票据" />
 
-      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-        {/* 搜索框 */}
-        <View style={styles.searchSection}>
-          <View style={styles.searchRow}>
-            <View style={styles.searchInputContainer}>
-              <FontAwesome6 name="magnifying-glass" size={14} color={theme.textMuted} />
-              <TextInput
-                style={styles.searchInput}
-                placeholder="搜索票据标题、内容..."
-                placeholderTextColor={theme.textMuted}
-                value={searchText}
-                onChangeText={setSearchText}
-                onSubmitEditing={handleSearch}
-                returnKeyType="search"
-              />
-              {searchText.length > 0 && (
-                <TouchableOpacity onPress={() => setSearchText('')}>
-                  <FontAwesome6 name="xmark" size={14} color={theme.textMuted} />
+      <FlatList
+        data={searchResults}
+        renderItem={renderResultItem}
+        keyExtractor={item => item.id}
+        contentContainerStyle={[styles.scrollContent, styles.resultList]}
+        showsVerticalScrollIndicator={false}
+        ListHeaderComponent={
+          <>
+            {/* 搜索框 */}
+            <View style={styles.searchSection}>
+              <View style={styles.searchRow}>
+                <View style={styles.searchInputContainer}>
+                  <FontAwesome6 name="magnifying-glass" size={14} color={theme.textMuted} />
+                  <TextInput
+                    style={styles.searchInput}
+                    placeholder="搜索票据标题、内容..."
+                    placeholderTextColor={theme.textMuted}
+                    value={searchText}
+                    onChangeText={setSearchText}
+                    onSubmitEditing={handleSearch}
+                    returnKeyType="search"
+                  />
+                  {searchText.length > 0 && (
+                    <TouchableOpacity onPress={() => setSearchText('')}>
+                      <FontAwesome6 name="xmark" size={14} color={theme.textMuted} />
+                    </TouchableOpacity>
+                  )}
+                </View>
+                <TouchableOpacity style={styles.searchBtn} onPress={handleSearch}>
+                  <ThemedText variant="smallMedium" color={theme.buttonPrimaryText}>搜索</ThemedText>
                 </TouchableOpacity>
-              )}
+              </View>
             </View>
-            <TouchableOpacity style={styles.searchBtn} onPress={handleSearch}>
-              <ThemedText variant="smallMedium" color={theme.buttonPrimaryText}>搜索</ThemedText>
-            </TouchableOpacity>
-          </View>
-        </View>
 
-        {/* 筛选区域 */}
-        <View style={styles.filterSection}>
-          <View style={styles.filterRow}>
-            <TouchableOpacity 
-              style={[styles.filterBtn, selectedTagId && styles.filterBtnActive]}
-              onPress={() => setShowTagModal(true)}
-            >
-              <FontAwesome6 name="tag" size={12} color={selectedTagId ? theme.buttonPrimaryText : theme.textSecondary} />
-              <ThemedText variant="small" color={selectedTagId ? theme.buttonPrimaryText : theme.textSecondary} style={{ marginLeft: 4 }}>
-                {selectedTagId ? tags.find(t => t.id === selectedTagId)?.name : '标签'}
-              </ThemedText>
-            </TouchableOpacity>
+            {/* 筛选区域 */}
+            <View style={styles.filterSection}>
+              <View style={styles.filterRow}>
+                <TouchableOpacity
+                  style={[styles.filterBtn, selectedTagId && styles.filterBtnActive]}
+                  onPress={() => setShowTagModal(true)}
+                >
+                  <FontAwesome6 name="tag" size={12} color={selectedTagId ? theme.buttonPrimaryText : theme.textSecondary} />
+                  <ThemedText variant="small" color={selectedTagId ? theme.buttonPrimaryText : theme.textSecondary} style={{ marginLeft: 4 }}>
+                    {selectedTagId ? tags.find(t => t.id === selectedTagId)?.name : '标签'}
+                  </ThemedText>
+                </TouchableOpacity>
 
-            <TouchableOpacity 
-              style={[styles.filterBtn, selectedCollectionId && styles.filterBtnActive]}
-              onPress={() => setShowCollectionModal(true)}
-            >
-              <FontAwesome6 name="folder" size={12} color={selectedCollectionId ? theme.buttonPrimaryText : theme.textSecondary} />
-              <ThemedText variant="small" color={selectedCollectionId ? theme.buttonPrimaryText : theme.textSecondary} style={{ marginLeft: 4 }}>
-                {selectedCollectionId ? collections.find(c => c.id === selectedCollectionId)?.name : '合集'}
-              </ThemedText>
-            </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.filterBtn, selectedCollectionId && styles.filterBtnActive]}
+                  onPress={() => setShowCollectionModal(true)}
+                >
+                  <FontAwesome6 name="folder" size={12} color={selectedCollectionId ? theme.buttonPrimaryText : theme.textSecondary} />
+                  <ThemedText variant="small" color={selectedCollectionId ? theme.buttonPrimaryText : theme.textSecondary} style={{ marginLeft: 4 }}>
+                    {selectedCollectionId ? collections.find(c => c.id === selectedCollectionId)?.name : '合集'}
+                  </ThemedText>
+                </TouchableOpacity>
 
-            <TouchableOpacity style={styles.filterBtn} onPress={() => setShowSortModal(true)}>
-              <FontAwesome6 name="arrow-down-short-wide" size={12} color={theme.textSecondary} />
-              <ThemedText variant="small" color={theme.textSecondary} style={{ marginLeft: 4 }}>
-                {sortBy === 'relevance' ? '相关度' : sortBy === 'newest' ? '最新' : '最早'}
-              </ThemedText>
-            </TouchableOpacity>
+                <TouchableOpacity style={styles.filterBtn} onPress={() => setShowSortModal(true)}>
+                  <FontAwesome6 name="arrow-down-short-wide" size={12} color={theme.textSecondary} />
+                  <ThemedText variant="small" color={theme.textSecondary} style={{ marginLeft: 4 }}>
+                    {sortBy === 'relevance' ? '相关度' : sortBy === 'newest' ? '最新' : '最早'}
+                  </ThemedText>
+                </TouchableOpacity>
 
-            {(selectedTagId || selectedCollectionId || searchText) && (
-              <TouchableOpacity style={styles.clearBtn} onPress={clearFilters}>
-                <FontAwesome6 name="rotate-left" size={12} color={theme.textMuted} />
-              </TouchableOpacity>
+                {(selectedTagId || selectedCollectionId || searchText) && (
+                  <TouchableOpacity style={styles.clearBtn} onPress={clearFilters}>
+                    <FontAwesome6 name="rotate-left" size={12} color={theme.textMuted} />
+                  </TouchableOpacity>
+                )}
+              </View>
+            </View>
+
+            {/* 搜索结果标题 */}
+            {hasSearched && (
+              <View style={styles.resultsSection}>
+                <View style={styles.resultsHeader}>
+                  <ThemedText variant="bodyMedium" color={theme.textPrimary}>搜索结果</ThemedText>
+                  <ThemedText variant="small" color={theme.textMuted}>共 {searchResults.length} 张</ThemedText>
+                </View>
+              </View>
             )}
-          </View>
-        </View>
-
-        {/* 搜索结果 */}
-        <View style={styles.resultsSection}>
-          {hasSearched && (
-            <View style={styles.resultsHeader}>
-              <ThemedText variant="bodyMedium" color={theme.textPrimary}>搜索结果</ThemedText>
-              <ThemedText variant="small" color={theme.textMuted}>共 {searchResults.length} 张</ThemedText>
-            </View>
-          )}
-
-          {isSearching ? (
+          </>
+        }
+        ListEmptyComponent={
+          isSearching ? (
             <View style={styles.loadingContainer}>
               <ActivityIndicator size="large" color={theme.primary} />
             </View>
           ) : hasSearched ? (
-            searchResults.length === 0 ? (
-              <View style={styles.emptyContainer}>
-                <FontAwesome6 name="magnifying-glass" size={48} color={theme.textMuted} />
-                <ThemedText variant="body" color={theme.textMuted} style={{ marginTop: Spacing.md }}>
-                  未找到匹配的票据
-                </ThemedText>
-                <ThemedText variant="small" color={theme.textMuted}>请尝试其他关键词或筛选条件</ThemedText>
-                {(searchText || selectedTagId || selectedCollectionId) && (
-                  <TouchableOpacity 
-                    style={styles.emptyClearBtn} 
-                    onPress={clearFilters}
-                  >
-                    <ThemedText variant="small" color={theme.primary}>清除筛选</ThemedText>
-                  </TouchableOpacity>
-                )}
-              </View>
-            ) : (
-              <FlatList
-                data={searchResults}
-                renderItem={renderResultItem}
-                keyExtractor={item => item.id}
-                scrollEnabled={false}
-                contentContainerStyle={styles.resultList}
-              />
-            )
+            <View style={styles.emptyContainer}>
+              <FontAwesome6 name="magnifying-glass" size={48} color={theme.textMuted} />
+              <ThemedText variant="body" color={theme.textMuted} style={{ marginTop: Spacing.md }}>
+                未找到匹配的票据
+              </ThemedText>
+              <ThemedText variant="small" color={theme.textMuted}>请尝试其他关键词或筛选条件</ThemedText>
+              {(searchText || selectedTagId || selectedCollectionId) && (
+                <TouchableOpacity
+                  style={styles.emptyClearBtn}
+                  onPress={clearFilters}
+                >
+                  <ThemedText variant="small" color={theme.primary}>清除筛选</ThemedText>
+                </TouchableOpacity>
+              )}
+            </View>
           ) : (
             <View style={styles.emptyContainer}>
               <FontAwesome6 name="magnifying-glass" size={48} color={theme.textMuted} />
@@ -312,9 +312,9 @@ export default function SearchScreen() {
               </ThemedText>
               <ThemedText variant="small" color={theme.textMuted}>可搜索票据标题、OCR识别内容</ThemedText>
             </View>
-          )}
-        </View>
-      </ScrollView>
+          )
+        }
+      />
 
       {/* 标签筛选弹窗 */}
       <Modal visible={showTagModal} transparent animationType="fade" onRequestClose={() => setShowTagModal(false)}>

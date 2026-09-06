@@ -14,7 +14,7 @@ jest.mock('@noble/ciphers/aes.js', () => ({
   })),
 }));
 
-import { decryptFile, encryptFile } from './PrivateStorageCryptoService';
+import { decryptFile, encryptFile, resetKeyCacheForTest } from './PrivateStorageCryptoService';
 
 const mockFileSystem = jest.requireMock('expo-file-system/legacy');
 const mockCredentialStore = jest.requireMock('./SecureCredentialStore');
@@ -22,6 +22,7 @@ const mockCredentialStore = jest.requireMock('./SecureCredentialStore');
 describe('PrivateStorageCryptoService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    resetKeyCacheForTest();
   });
 
   it('解密时缺少密钥不会生成替代密钥', async () => {

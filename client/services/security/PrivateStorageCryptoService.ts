@@ -18,11 +18,22 @@ interface EncryptedFileEnvelope {
   ciphertext: string;
 }
 
+// 会话内密钥缓存：避免每次加解密都读一遍 Keychain（多图/批量场景放大为 N 次 IPC）。
+// 密钥本身常驻 Keychain，缓存不改变安全边界；进程结束自然失效。
+let cachedKey: Uint8Array | null = null;
+
+/** 仅供测试重置会话缓存。 */
+export function resetKeyCacheForTest(): void {
+  cachedKey = null;
+}
+
 async function getExistingKey(): Promise<Uint8Array> {
+  if (cachedKey) return cachedKey;
   const existing = await getCredential(KEY_NAME);
   if (!existing) throw new Error('私密票据密钥不可用');
   const key = Base64.toUint8Array(existing);
   if (key.length !== 32) throw new Error('私密票据密钥无效');
+  cachedKey = key;
   return key;
 }
 

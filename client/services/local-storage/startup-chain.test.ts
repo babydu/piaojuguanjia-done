@@ -38,6 +38,9 @@ const mockEncode = (content: string, encoding?: string): string => {
   return content;
 };
 
+jest.mock('expo-image-manipulator', () => ({
+  manipulateAsync: jest.fn(async () => ({ uri: 'file:///cache/manipulated.jpg' })),
+}), { virtual: true });
 jest.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///docs/',
   cacheDirectory: 'file:///cache/',
