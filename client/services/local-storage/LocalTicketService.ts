@@ -205,23 +205,41 @@ export class LocalTicketService {
     }
   }
 
+  private isSafeRelativeImagePath(imagePath: string): boolean {
+    return /^images\/[\w.-]+$/.test(imagePath) && !imagePath.includes('..');
+  }
+
   private async migratePrivateTicket(directory: string, ticket: LocalTicket): Promise<{ ticket: LocalTicket; migration: PrivateMigration }> {
     const images: LocalImage[] = [];
-    const sourcePaths = ticket.images
-      .filter(image => !image.localPath.endsWith('.enc'))
-      .map(image => `${directory}/${image.localPath}`);
+    const sourcePaths: string[] = [];
+    for (const image of ticket.images) {
+      if (!image.localPath.endsWith('.enc') && this.isSafeRelativeImagePath(image.localPath)) {
+        sourcePaths.push(`${directory}/${image.localPath}`);
+      }
+      if (image.thumbnailPath && this.isSafeRelativeImagePath(image.thumbnailPath) && !image.thumbnailPath.endsWith('.enc')) {
+        sourcePaths.push(`${directory}/${image.thumbnailPath}`);
+      }
+    }
     const preparedPaths = sourcePaths.flatMap(path => [`${path}.migrating.enc`, `${path}.enc`]);
     const migration: PrivateMigration = { targetPrivate: true, sourcePaths, preparedPaths };
     await this.writePrivateMigration(directory, migration);
     for (const image of ticket.images) {
-      if (image.localPath.endsWith('.enc')) {
-        images.push(image);
-        continue;
+      let nextImage = { ...image };
+      if (!image.localPath.endsWith('.enc') && this.isSafeRelativeImagePath(image.localPath)) {
+        const sourcePath = `${directory}/${image.localPath}`;
+        const temporaryPath = `${sourcePath}.migrating.enc`;
+        await encryptFile(sourcePath, temporaryPath);
+        nextImage.localPath = `${image.localPath}.enc`;
       }
-      const sourcePath = `${directory}/${image.localPath}`;
-      const temporaryPath = `${sourcePath}.migrating.enc`;
-      await encryptFile(sourcePath, temporaryPath);
-      images.push({ ...image, localPath: `${image.localPath}.enc` });
+      if (image.thumbnailPath && this.isSafeRelativeImagePath(image.thumbnailPath) && !image.thumbnailPath.endsWith('.enc')) {
+        const thumbSource = `${directory}/${image.thumbnailPath}`;
+        const thumbTemp = `${thumbSource}.migrating.enc`;
+        await encryptFile(thumbSource, thumbTemp);
+        nextImage.thumbnailPath = `${image.thumbnailPath}.enc`;
+      } else if (image.thumbnailPath && !this.isSafeRelativeImagePath(image.thumbnailPath)) {
+        nextImage.thumbnailPath = undefined;
+      }
+      images.push(nextImage);
     }
     for (const sourcePath of sourcePaths) {
       const temporaryPath = `${sourcePath}.migrating.enc`;
@@ -232,31 +250,43 @@ export class LocalTicketService {
 
   private async migratePublicTicket(directory: string, ticket: LocalTicket): Promise<{ ticket: LocalTicket; migration: PrivateMigration }> {
     const images: LocalImage[] = [];
-    const sourcePaths = ticket.images
-      .filter(image => image.localPath.endsWith('.enc'))
-      .map(image => `${directory}/${image.localPath}`);
-    const preparedPaths = sourcePaths.flatMap(path => {
-      const target = path.replace(/\.enc$/, '');
-      return [`${target}.migrating`];
-    });
+    const sourcePaths: string[] = [];
+    for (const image of ticket.images) {
+      if (image.localPath.endsWith('.enc') && this.isSafeRelativeImagePath(image.localPath)) {
+        sourcePaths.push(`${directory}/${image.localPath}`);
+      }
+      if (image.thumbnailPath?.endsWith('.enc') && this.isSafeRelativeImagePath(image.thumbnailPath)) {
+        sourcePaths.push(`${directory}/${image.thumbnailPath}`);
+      }
+    }
+    const preparedPaths = sourcePaths.map(path => `${path.replace(/\.enc$/, '')}.migrating`);
     const migration: PrivateMigration = { targetPrivate: false, sourcePaths, preparedPaths };
     await this.writePrivateMigration(directory, migration);
     for (const image of ticket.images) {
-      if (!image.localPath.endsWith('.enc')) {
-        images.push(image);
-        continue;
+      let nextImage = { ...image };
+      if (image.localPath.endsWith('.enc') && this.isSafeRelativeImagePath(image.localPath)) {
+        const sourcePath = `${directory}/${image.localPath}`;
+        const targetPath = `${directory}/${image.localPath.replace(/\.enc$/, '')}`;
+        const temporaryPath = `${targetPath}.migrating`;
+        await decryptFile(sourcePath, temporaryPath);
+        nextImage.localPath = image.localPath.replace(/\.enc$/, '');
       }
-      const sourcePath = `${directory}/${image.localPath}`;
-      const targetPath = `${directory}/${image.localPath.replace(/\.enc$/, '')}`;
-      const temporaryPath = `${targetPath}.migrating`;
-      await decryptFile(sourcePath, temporaryPath);
-        images.push({ ...image, localPath: image.localPath.replace(/\.enc$/, '') });
+      if (image.thumbnailPath?.endsWith('.enc') && this.isSafeRelativeImagePath(image.thumbnailPath)) {
+        const thumbSource = `${directory}/${image.thumbnailPath}`;
+        const thumbTarget = `${directory}/${image.thumbnailPath.replace(/\.enc$/, '')}`;
+        const thumbTemp = `${thumbTarget}.migrating`;
+        await decryptFile(thumbSource, thumbTemp);
+        nextImage.thumbnailPath = image.thumbnailPath.replace(/\.enc$/, '');
+      } else if (image.thumbnailPath && !this.isSafeRelativeImagePath(image.thumbnailPath.replace(/\.enc$/, ''))) {
+        nextImage.thumbnailPath = undefined;
+      }
+      images.push(nextImage);
     }
-      for (const sourcePath of sourcePaths) {
-        const temporaryPath = `${sourcePath.replace(/\.enc$/, '')}.migrating`;
-        await FileSystem.moveAsync({ from: temporaryPath, to: temporaryPath.replace(/\.migrating$/, '') });
-      }
-      return { ticket: { ...ticket, images }, migration };
+    for (const sourcePath of sourcePaths) {
+      const temporaryPath = `${sourcePath.replace(/\.enc$/, '')}.migrating`;
+      await FileSystem.moveAsync({ from: temporaryPath, to: temporaryPath.replace(/\.migrating$/, '') });
+    }
+    return { ticket: { ...ticket, images }, migration };
   }
 
   constructor() {
@@ -278,11 +308,13 @@ export class LocalTicketService {
     
     console.log('[LocalStorage] 切换用户:', this.currentOwnerId, '->', ownerId);
     lockPrivacySession();
+    await this.flushTicketIndex();
     await this.clearPrivateImageCache();
     this.currentOwnerId = ownerId;
     // 用户切换后设置与索引缓存必须失效，否则会读到上一用户的数据
     this.cachedSettings = null;
     this.ticketIndexCache = null;
+    this.privateFlagRepairDone = false;
     this.initialized = false;
     
     // 更新基础目录路径：TicketManager/{ownerId}/
@@ -352,6 +384,7 @@ export class LocalTicketService {
         this.cleanupOrphanTemporaryFiles(),
       ]);
       await this.reconcileTicketIndex();
+      await this.flushTicketIndex();
 
       this.initialized = true;
     } catch (error) {
@@ -623,7 +656,9 @@ export class LocalTicketService {
           updatedAt: ticket.updatedAt,
           isCloudSynced: false,
           isPrivate: ticket.isPrivate,
-          thumbnailPath: ticket.images[0]?.thumbnailPath || ticket.images[0]?.localPath,
+          thumbnailPath: (ticket.images[0]?.thumbnailPath && this.isSafeRelativeImagePath(ticket.images[0].thumbnailPath)
+            ? ticket.images[0].thumbnailPath
+            : undefined) || ticket.images[0]?.localPath,
           imageCount: ticket.images.length,
         };
         const existingIndex = nextIndex.tickets.findIndex(item => item.id === ticketId);
@@ -659,8 +694,10 @@ export class LocalTicketService {
   private async addToIndex(ticket: LocalTicket): Promise<void> {
     const index = await this.readTicketIndexRaw();
     
-    // 缩略图路径：优先使用 thumbnailPath，否则使用 localPath
-    const thumbnailPath = ticket.images[0]?.thumbnailPath || ticket.images[0]?.localPath;
+    // 缩略图路径：优先使用合法 thumbnailPath，否则使用 localPath
+    const rawThumb = ticket.images[0]?.thumbnailPath;
+    const thumbnailPath = (rawThumb && this.isSafeRelativeImagePath(rawThumb) ? rawThumb : undefined)
+      || ticket.images[0]?.localPath;
     
     const indexItem: TicketIndexItem = {
       id: ticket.id,
@@ -823,6 +860,7 @@ export class LocalTicketService {
     const index = await this.getTicketIndex();
     index.tickets.unshift(indexItem);
     await this.updateTicketIndex(index);
+    await this.flushTicketIndex();
 
     // 更新标签计数
     if (ticket.tags.length > 0) {
@@ -1017,6 +1055,7 @@ export class LocalTicketService {
 
     // 更新索引
     await this.addToIndex(updatedTicket);
+    await this.flushTicketIndex();
 
     if (data.tags) {
       await this.decrementTagCounts(ticket.tags);
@@ -1047,6 +1086,10 @@ export class LocalTicketService {
     // 将票据目录移动到回收站，保留图片和元数据以支持恢复。
     const ticketDir = `${this.baseDir}/${TICKETS_DIR}/${ticketId}`;
     const trashDir = `${this.baseDir}/${TRASH_DIR}/${ticketId}`;
+    const existingTrash = await FileSystem.getInfoAsync(trashDir);
+    if (existingTrash.exists) {
+      await FileSystem.deleteAsync(trashDir, { idempotent: true });
+    }
     await FileSystem.moveAsync({ from: ticketDir, to: trashDir });
 
     // 从索引中移除
@@ -1109,13 +1152,28 @@ export class LocalTicketService {
 
     delete ticket.trashedAt;
     ticket.updatedAt = new Date().toISOString();
-    const ticketDir = `${this.baseDir}/${TICKETS_DIR}/${ticketId}`;
+    const ticketDir = await this.allocateUniqueDir(`${this.baseDir}/${TICKETS_DIR}`, ticketId);
+    const restoredId = ticketDir.split('/').pop() || ticketId;
+    if (restoredId !== ticket.id) {
+      ticket.id = restoredId;
+    }
     await FileSystem.moveAsync({ from: trashDir, to: ticketDir });
     await this.writeTicketMetadata(ticketDir, ticket);
     await this.addToIndex(ticket);
     await this.incrementTagCounts(ticket.tags);
     await this.flushTicketIndex();
     return true;
+  }
+
+  private async allocateUniqueDir(parentDir: string, baseName: string): Promise<string> {
+    let candidate = `${parentDir}/${baseName}`;
+    let suffix = 0;
+    while (true) {
+      const info = await FileSystem.getInfoAsync(candidate);
+      if (!info.exists) return candidate;
+      suffix += 1;
+      candidate = `${parentDir}/${baseName}_${suffix}`;
+    }
   }
 
   /** 永久删除回收站中的票据及其附件。 */
@@ -1150,7 +1208,7 @@ export class LocalTicketService {
   getTicketImageUri(ticketId: string, imagePath: string, location: 'active' | 'trash' = 'active'): string {
     // imagePath 格式: images/original_0.jpg
     // 完整路径: baseDir/tickets/ticketId/images/original_0.jpg
-    if (!/^images\/[\w.-]+$/.test(imagePath) || imagePath.includes('..')) {
+    if (!this.isSafeRelativeImagePath(imagePath)) {
       throw new Error('图片路径无效');
     }
     const directory = location === 'trash' ? TRASH_DIR : TICKETS_DIR;
@@ -1250,6 +1308,7 @@ export class LocalTicketService {
 
     // 更新索引
     await this.addToIndex(ticket);
+    await this.flushTicketIndex();
 
     return newImage;
   }
@@ -1279,14 +1338,16 @@ export class LocalTicketService {
     const image = ticket.images[imageIndex];
     
     // 删除图片文件
-    const imagePath = `${this.baseDir}/${TICKETS_DIR}/${ticketId}/${image.localPath}`;
-    const fileInfo = await FileSystem.getInfoAsync(imagePath);
-    if (fileInfo.exists) {
-      await FileSystem.deleteAsync(imagePath, { idempotent: true });
+    if (this.isSafeRelativeImagePath(image.localPath)) {
+      const imagePath = `${this.baseDir}/${TICKETS_DIR}/${ticketId}/${image.localPath}`;
+      const fileInfo = await FileSystem.getInfoAsync(imagePath);
+      if (fileInfo.exists) {
+        await FileSystem.deleteAsync(imagePath, { idempotent: true });
+      }
     }
 
     // 删除缩略图（如果有）
-    if (image.thumbnailPath) {
+    if (image.thumbnailPath && this.isSafeRelativeImagePath(image.thumbnailPath)) {
       const thumbPath = `${this.baseDir}/${TICKETS_DIR}/${ticketId}/${image.thumbnailPath}`;
       const thumbInfo = await FileSystem.getInfoAsync(thumbPath);
       if (thumbInfo.exists) {
@@ -1305,6 +1366,7 @@ export class LocalTicketService {
 
     // 更新索引
     await this.addToIndex(ticket);
+    await this.flushTicketIndex();
 
     return true;
   }
@@ -1383,6 +1445,7 @@ export class LocalTicketService {
         await this.addToIndex(ticket);
       }
     }
+    await this.flushTicketIndex();
 
     return true;
   }
@@ -1437,6 +1500,7 @@ export class LocalTicketService {
       await this.writeTicketMetadata(`${this.baseDir}/${TICKETS_DIR}/${ticket.id}`, ticket);
       await this.addToIndex(ticket);
     }
+    await this.flushTicketIndex();
 
     return true;
   }
@@ -1527,6 +1591,7 @@ export class LocalTicketService {
         await this.addToIndex(updated);
       }
     }
+    await this.flushTicketIndex();
   }
 
   private async rebuildTagCounts(): Promise<void> {
@@ -1689,6 +1754,7 @@ export class LocalTicketService {
     ticket.isCloudSynced = false;
     await this.writeTicketMetadata(`${this.baseDir}/${TICKETS_DIR}/${ticketId}`, ticket);
     await this.addToIndex(ticket);
+    await this.flushTicketIndex();
     await this.addToPendingUpload(ticketId);
   }
 

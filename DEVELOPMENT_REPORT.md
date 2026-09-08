@@ -1,8 +1,8 @@
 # 票夹管家（TicketKeeper）开发报告
 
 > 版本：1.0.1
-> 报告日期：2026-09-02
-> 仓库状态：master，单提交历史（Initial commit），本地优先改造未提交
+> 报告日期：2026-09-08（复盘修复批次）
+> 仓库状态：`main`，跟踪 `origin/main`
 
 本文档基于对仓库全量代码的只读审查、验证基线实测与产物盘点编写，面向 GitHub 公开后接续开发维护的开发者。所有事实均来自对代码与配置的核实，凡属推测之处已显式标注。
 
@@ -62,8 +62,11 @@
 | 2026-08-25 | 包名切换 | Android 包名由 `com.anonymous.x0` 改为 `com.ticketkeeper.app`，label「票据管家」，内测签名 APK 产出 |
 | 2026-08-28 | 发布合规加固 | 多 ABI（`arm64-v8a,armeabi-v7a,x86_64`；当前 `client/android/gradle.properties` 已回退为单 ABI `arm64-v8a`）、Manifest 权限精简、私有票据批量操作与启动自愈 |
 | 2026-09-02/03 | 文档与专项审查 | 全套文档重写（README/DEVELOPMENT/USER_GUIDE/DEPLOY 与内部文档对齐）；全量审查扩至 16 章：新增性能审查（P1–P12）、代码质量审查（Q1–Q12），正确性问题扩至 H5/M9 |
+| 2026-09-06 | H/P 修复批次 | 提交 `44e6cb9`：H1–H5、P1–P3/P5–P10（部分）落地；commit 文案含 M8/M9，**代码未实现**（见 11.4 纠错） |
+| 2026-09-07 | 全面审查复盘 | 对照代码核实已修项；纠正 11.4 M8/M9 虚报；新增 H10–H13 / M10–M15（见 11.5） |
+| 2026-09-08 | 复盘修复批次 | 落地 H10–H13、M8/M9/M10/M11/M15、L16、H3 Manifest；tsc 0 错误，Jest 13 套件 / 79 用例通过 |
 
-工作区同步状态：上述本地优先改造的大部分代码**尚未提交**（详见[第 15 节](#15-github-发布前必办事项)）。
+工作区同步状态：本地优先改造、09-06 修复批次与 09-08 复盘修复均已提交。
 
 ---
 
@@ -152,8 +155,8 @@ publish/                 应用商店上架用隐私政策/用户协议静态页
 | iOS 原生构建 / iOS ML Kit | 未纳入验收范围 |
 | 会员页 | 已收敛为本地功能静态说明，无付费能力（有意为之） |
 | 备份导出/恢复内存方案 | 全量驻留内存（约原数据 4–6 倍峰值，见 P4），票据与图片总量大时有 OOM 风险 |
-| 索引并发 | 单线程操作流下正确；无写锁（见 H5），并发写路径交叉时存在丢失更新窗口 |
-| 隐私会话 | 解锁后固定 5 分钟到期（见 M9），无活动续期 |
+| 索引并发 | H5 写队列 + 内存缓存已落地；写路径与切后台 / 切用户强制 flush（H10/H11 已修） |
+| 隐私会话 | 有效期内活动续期（`isPrivacySessionUnlocked` 调用即滚动 TTL）；切后台仍立即 lock |
 
 ---
 
@@ -161,15 +164,16 @@ publish/                 应用商店上架用隐私政策/用户协议静态页
 
 ### 5.1 本地存储层（`client/services/local-storage/`）
 
-**`LocalTicketService`**（1812 行，单例）——本地票据仓库：
+**`LocalTicketService`**（1984 行，单例）——本地票据仓库：
 
 - 目录布局：`TicketManager/`（个人版 guest 即根目录；多用户时 `TicketManager/{ownerId}/`）下 `tickets/index.json`、`tickets/{id}/meta.json | meta.enc`、`trash/`、`collections.json`、`tags.json`、`settings.json`、`sync_status.json`。
-- **启动自愈链** `initialize()`：`recoverPrivateMigrations()` → `cleanupOrphanTemporaryFiles()`（清理 `.plain` / `.migrating` / `.migrating.enc` 残留）→ `reconcileTicketIndex()`（索引与目录对账自愈）。
-- **私密迁移状态机**：明文图片经 `.migrating.enc` 中间态转 `.enc`，先写迁移日志再执行，崩溃可恢复。
-- **回收站状态机**：删除 = 移动目录到 `trash/` 并记 `trashedAt`；恢复 = 移回 + 重建索引与标签计数；过期清理默认 30 天，失败项保留重试。
+- **启动自愈链** `initialize()`：`recoverPrivateMigrations()` 与 `cleanupOrphanTemporaryFiles()` **并行**，随后串行 `reconcileTicketIndex()`（索引与目录对账自愈）。
+- **索引层（H5/P3/H10）**：`ticketIndexCache` 单例 + `indexWriteChain` 串行写 + 150ms 防抖 `scheduleIndexFlush`；`createTicket` / `updateTicket` / `addToIndex` / `deleteTicket` / `restoreTicket` / `publishStagedRestores` 写路径强制 `flushTicketIndex`；切后台 `_layout` 亦 flush。公开票据首图经 `generateStagedThumbnail` 生成 `thumb_*.jpg`（宽 400、JPEG 0.7）。
+- **私密迁移状态机**：明文图片经 `.migrating.enc` 中间态转 `.enc`，先写迁移日志再执行，崩溃可恢复（committed 分支只删 `.migrating*` 临时文件）。
+- **回收站状态机**：删除 = 移动目录到 `trash/` 并记 `trashedAt`（同 id 已在回收站则先删旧条目再 move，保持 id）；恢复 = 移回 + 重建索引与标签计数；活动目录同 id 冲突时 `allocateUniqueDir` 生成 `原名_N`（M8/M15）。过期清理默认 30 天，失败项保留重试。
 - **恢复事务**：`publishStagedRestores()` 先写暂存目录、校验通过后原子发布，失败回滚目录与索引快照。
 - **设置迁移**：`getSettings()` 强制收敛本地模式，检测历史云端值写回并打日志。
-- 已知问题：`setOwnerId` 未清除 `cachedSettings`，切换用户时可能读到上一用户设置（个人版单机单用户影响有限，仍建议修复）。
+- 已知问题：H10/H11 已于 2026-09-08 修复（写路径 / 切后台 / `setOwnerId` 先 flush）。M12 标签改名仍用 `forBackup: true` 绕过隐私会话；M14 备份恢复仍不生成缩略图。
 
 **`UnifiedStorageService`**（261 行）——页面数据访问门面：票据/合集/标签操作全部委托本地服务；Web 平台设置走 AsyncStorage；`initialize` 时后台异步清理过期回收站。
 
@@ -197,7 +201,7 @@ publish/                 应用商店上架用隐私政策/用户协议静态页
 
 ### 5.3 安全层（`client/services/security/`）
 
-**`PrivateStorageCryptoService`**：私密票据元数据与图片用 AES-256-GCM（AAD `ticketkeeper-private-storage:v1`），设备密钥为 32 字节随机数存 SecureStore（`private-storage-key.v1`），密钥缺失时解密直接报错、绝不生成替代钥。整文件 Base64 读入内存加解密（大图内存峰值约为原图 2.4 倍）。
+**`PrivateStorageCryptoService`**：私密票据元数据与图片用 AES-256-GCM（AAD `ticketkeeper-private-storage:v1`），设备密钥为 32 字节随机数存 SecureStore（`private-storage-key.v1`），密钥缺失时解密直接报错、绝不生成替代钥。会话内缓存密钥（P6），`lockPrivacySession` / `setOwnerId` 不清缓存（见 M13）。整文件 Base64 读入内存加解密（大图内存峰值约为原图 2.4 倍）。
 
 **`PrivacyPasswordService`**：隐私箱密码验证器为加盐 SHA-256（盐为 UUID），记录存 SecureStore（`privacy-password.v1`）；防爆破状态机为内存态——5 次失败锁 30 秒，重启即重置；密码长度 12–128，提示语 ≤100。
 
@@ -364,13 +368,15 @@ client/android/app/build/outputs/apk/release/app-release.apk
 
 ## 10. 测试与质量基线
 
-### 10.1 本次实测基线（2026-09-02）
+### 10.1 实测基线
 
-| 检查 | 结果 |
-|---|---|
-| `npx tsc --noEmit` | 通过，0 错误 |
-| `npm test -- --runInBand`（jest-expo） | 13 套件 / 78 用例全部通过 |
-| `npm run lint`（ESLint 9 flat config） | 0 错误 / 3 警告（home/index.tsx `exhaustive-deps`，可接受） |
+| 检查 | 2026-09-02 | 2026-09-06 | 2026-09-08 |
+|---|---|---|---|
+| `npx tsc --noEmit` | 通过，0 错误 | 通过，0 错误 | 通过，0 错误 |
+| jest-expo `--runInBand` | 13 套件 / 78 用例 | 13 套件 / 78 用例 | 13 套件 / 79 用例（补隐私会话续期用例） |
+| ESLint | 0 错误 / 3 警告 | 改动文件 0 错误 | 未全仓重跑；改动文件 tsc 通过 |
+
+2026-09-08 复盘修复批次后实测：tsc 0 错误，Jest 13 套件 / 79 用例全部通过。
 
 ### 10.2 测试覆盖
 
@@ -402,17 +408,17 @@ client/android/app/build/outputs/apk/release/app-release.apk
 
 以下为本次审查确认的问题，按优先级分级。修复建议见[第 16 节](#16-后续迭代路线建议)。
 
-**修复执行状态（2026-09-06 批次）**：H1–H5 五项高优先级问题全部修复并通过全量验证（tsc 0 错误，Jest 13 套件 / 78 用例通过，改动文件 ESLint 0 错误）；M8 / M9 同批次修复；M6 完成"回收站占位对象移除非法 `sortOrder` 字段"部分，`null as any` / `@ts-ignore` 卫生项保留。修复明细见 11.4 节。
+**修复执行状态（2026-09-08）**：H1–H5、H10–H13、M8/M9/M10/M11/M15、L16 已落地。H3 Manifest 已去掉 `tools:node="remove"`。M12/M13/M14、L17 保留。详见 11.4 / 11.5 / 11.6。
 
 ### 11.1 高优先级
 
 | # | 问题 | 位置 |
 |---|---|---|
-| H1 | `setOwnerId` 未清 `cachedSettings`，切换用户读到上一用户设置 | `LocalTicketService.ts:260-276` |
-| H2 | `recoverPrivateMigrations` committed 分支删除 `preparedPaths`，可能删掉有效密文图片（需在 writeMetadata 与 finalize 之间崩溃才能触发） | `LocalTicketService.ts:186-189` |
-| H3 | Android `blockedPermissions` 含 `ACCESS_FINE_LOCATION`，与 `expo-location` 定位功能矛盾，精确定位可能被阻断 | `app.config.ts` + `ticket-upload` |
-| H4 | 私密票据标题在锁定态仍可被搜索命中（索引标题未过滤） | `LocalTicketService.ts:1669-1674` |
-| H5 | 索引读-改-写无并发保护：`readTicketIndexRaw` → 修改 → `updateTicketIndex` 为裸序列，全文件无锁无写队列；写路径间并发交叉（如保存票据与图片增删、标签批量操作）时丢失更新 | `LocalTicketService.ts:473,596-623` |
+| H1 | ~~`setOwnerId` 未清 `cachedSettings`~~ **已修**（见 11.4） | `LocalTicketService.ts` `setOwnerId` |
+| H2 | ~~committed 分支误删有效密文~~ **已修**（见 11.4） | `LocalTicketService.ts` `recoverPrivateMigrations` |
+| H3 | ~~`blockedPermissions` 含 `ACCESS_FINE_LOCATION`~~ **配置与 Manifest 均已修** | `app.config.ts` + `AndroidManifest.xml` |
+| H4 | ~~锁定态私密标题可搜~~ **服务层已修**；搜索页 M10 已于 09-08 去掉无条件过滤 | `LocalTicketService.ts` `searchTickets`、`search/index.tsx` |
+| H5 | ~~索引无写队列~~ **已修**；H10/H11 丢写窗口已于 09-08 闭合 | `LocalTicketService.ts` 索引层 |
 
 ### 11.2 中优先级
 
@@ -425,8 +431,8 @@ client/android/app/build/outputs/apk/release/app-release.apk
 | M5 | `createTicket` 的 `.creating` 暂存目录崩溃残留无法自愈（前导点被自愈链跳过） |
 | M6 | 回收站占位对象含非法字段 `sortOrder`；多处 `null as any` / `@ts-ignore` |
 | M7 | 合集页 `ticketCount` 硬编码 0，UI 却渲染计数 |
-| M8 | `restoreTicket` 无目标冲突防护：`moveAsync` 目标目录已存在时失败或覆盖风险，回收站 UI 无预检 | `LocalTicketService.ts:1006-1022`、`recycle-bin/index.tsx:72` |
-| M9 | 隐私会话 TTL 语义为「解锁后固定 5 分钟」，无活动续期、前台恢复不重算；持续操作也会被登出 | `PrivacySession.ts:1-14` |
+| M8 | ~~`restoreTicket` 无目标冲突防护~~ **已修**（09-08）：活动目录冲突时 `allocateUniqueDir` 生成 `原名_N`；删除进回收站若同 id 已存在则覆盖旧回收站条目 | `LocalTicketService.ts` `restoreTicket` / `deleteTicket` |
+| M9 | ~~固定 5 分钟 TTL~~ **已修**（09-08）：`isPrivacySessionUnlocked` 在有效期内滚动续期；切后台仍立即 lock | `PrivacySession.ts` |
 
 ### 11.3 低优先级 / 卫生
 
@@ -438,8 +444,8 @@ client/android/app/build/outputs/apk/release/app-release.apk
 - `client/.env.example` 为云端遗留：仅含 `EXPO_PUBLIC_BACKEND_BASE_URL`（指向扣子平台后端），本地优先版不使用项目 API 基址，易误导，应删除或改写为 `USER_LLM_BASE_URL` 等实际在用的变量说明。
 - `.npmrc` 将 registry 固定为 npmmirror（中国镜像）：作为开源仓库发布时海外协作者会被强制走镜像，建议删除该文件或改用可覆盖配置。
 - `patches/expo@54.0.33.patch`（经 `patchedDependencies` 强制应用）为扣子平台 Web 端 HMR 等待逻辑，依赖 `EXPO_PUBLIC_COZE_PROJECT_ID`；本地优先版未设置该变量时逻辑跳过、无害，但属平台遗留，可评估移除以减负。
-- `client/services/local-storage/.UnifiedStorageService.ts.swp`（vim 交换文件）被 git 跟踪，应删除。
-- `LocalTicketService.ts` 1812 行，建议按职责拆分（索引/隐私/回收站/迁移/恢复）。
+- vim 交换文件已移出仓库（原 `.UnifiedStorageService.ts.swp` 不再被跟踪）。
+- `LocalTicketService.ts` 1984 行，建议按职责拆分（索引/隐私/回收站/迁移/恢复）。
 - 过时注释：`getTickets` 声称避免 N+1，实际索引读取仍为并发 N+1。
 - `server`：验证码内存态、`cleanupOldSessions` 空实现、`ws`/`opencv.js`/`dayjs` 冗余、`max`→`limit` 过时别名、JWT 默认密钥兜底、根 `tsconfig.json` 为空对象、`client/package-lock.json` 与 pnpm 并存。
 
@@ -450,11 +456,45 @@ client/android/app/build/outputs/apk/release/app-release.apk
 | H1 | `setOwnerId` 检测到 owner 变化时同步清除 `cachedSettings` 与 `ticketIndexCache`，杜绝跨用户数据残留 | `LocalTicketService.ts` `setOwnerId` |
 | H2 | `recoverPrivateMigrations` 的 committed 分支改用 `/\.migrating(?:\.enc)?$/` 精确匹配只删临时残留文件，保留有效 `.enc` 密文图片 | `LocalTicketService.ts` `recoverPrivateMigrations` |
 | H3 | `blockedPermissions` 移除 `ACCESS_FINE_LOCATION`，与 `expo-location` 定位能力恢复一致 | `app.config.ts` |
-| H4 | `searchTickets` 始终按索引 `isPrivate` 过滤私密票据（与锁定态一致），锁定态无法再通过标题搜索窥探 | `LocalTicketService.ts` `searchTickets` |
+| H4 | `searchTickets` **锁定态**按索引 `isPrivate` 过滤（解锁后可搜）；「始终过滤」为过满措辞 | `LocalTicketService.ts` `searchTickets` |
 | H5 | 索引写入串行化（`indexWriteChain` 写队列）+ 单例内存缓存（`ticketIndexCache`）+ 150ms 防抖合并落盘；`updateTicketIndex` 只改缓存入队；读-改-写走缓存引用语义；web 平台维持直接写 | `LocalTicketService.ts` 索引层 |
 | M6（部分） | 回收站占位对象移除非法 `sortOrder: 0` 字段 | `LocalTicketService.ts` |
-| M8 | `restoreTicket` 恢复前校验目标目录存在性，冲突时自动重命名（`原名_1` 序列）落位，`moveAsync` 不再直接抛错 | `LocalTicketService.ts` `restoreTicket` |
-| M9 | 隐私会话改为活动续期：`touchPrivacySession` 在有效期内滚动刷新过期时间（滑动窗口），持续操作不再被登出；前台恢复时校准 TTL | `PrivacySession.ts` |
+| M8 | 09-06 批次**未落地**（commit 文案虚报）。09-08 已落地：恢复时活动目录冲突自动 `原名_N`；删除进回收站覆盖同 id 旧条目 | `LocalTicketService.ts` `restoreTicket` / `allocateUniqueDir` |
+| M9 | 09-06 批次**未落地**。09-08 已落地：`touchPrivacySession` + `isPrivacySessionUnlocked` 有效期内滚动 TTL | `PrivacySession.ts` |
+
+### 11.5 2026-09-07 复盘新发现
+
+对照当时源码（`44e6cb9`）的增量问题。09-08 批次落地状态见 11.6。
+
+| # | 级别 | 问题 | 位置 |
+|---|---|---|---|
+| H10 | 高 | ~~索引 150ms 防抖丢写~~ **已修**（见 11.6） | `LocalTicketService.ts`、`app/_layout.tsx` |
+| H11 | 高 | ~~`setOwnerId` 未先 flush~~ **已修**（见 11.6） | `LocalTicketService.ts` `setOwnerId` |
+| H12 | 高 | ~~加密备份恢复先删 cache~~ **已修**（见 11.6） | `backup/index.tsx` |
+| H13 | 高 | ~~`thumbnailPath` 路径穿越~~ **已修**（见 11.6）；恢复侧清空外来 `thumbnailPath` | `LocalTicketService.ts` `isSafeRelativeImagePath`、`backup/index.tsx` |
+| M10 | 中 | ~~搜索页丢掉全部私密票~~ **已修**（见 11.6） | `search/index.tsx` |
+| M11 | 中 | ~~公开→私密明文 thumb 残留~~ **已修**（迁移加密明文 thumb 并清 `thumbnailPath`）；反向迁回公开仍不重新生成缩略图 | `LocalTicketService.ts` 私密迁移 |
+| M12 | 中 | 标签改名/合并用 `getTicket(..., forBackup: true)` 绕过隐私会话，锁定态也会解密全部私密 meta 到 cache 再写回 | `LocalTicketService.ts` |
+| M13 | 中 | 加密信封几乎不校验 nonce 长度/类型；`cachedKey` 锁屏后仍在堆里；隐私密码单次 SHA256、失败计数进程重启清零 | `PrivateStorageCryptoService.ts` |
+| M14 | 中 | 备份恢复不生成缩略图，索引回退 `images/0.jpg`，P1 对恢复数据回潮（恢复侧已强制 `thumbnailPath: undefined`，公开票仍无自动生成） | `LocalTicketService.ts`、`backup/index.tsx` |
+| M15 | 中 | ~~同 M8 无冲突处理~~ **已修**（见 11.6） | `LocalTicketService.ts` `restoreTicket` / `deleteTicket` |
+| L16 | 低 | ~~已解锁仍标「待验证」~~ **已修**（见 11.6） | `ticket-detail/index.tsx` |
+| L17 | 低 | 云端遗留仍可编译：`markTicketSynced`、首页 `isCloudSynced` 云标、`AuthContext.login` 实为 `skipLogin`、help FAQ「会员权益」文案 | 见 11.3 死代码链 |
+
+### 11.6 修复明细（2026-09-08 批次）
+
+| # | 修复方案 | 位置 |
+|---|---|---|
+| H10 | `createTicket` / `updateTicket` / `addToIndex` 等写路径强制 `flushTicketIndex`；切后台 `_layout` 在 lock 隐私会话前 flush 索引 | `LocalTicketService.ts`、`app/_layout.tsx` |
+| H11 | `setOwnerId` 先 `await flushTicketIndex()` 再清 cache / 改 `baseDir`，并复位 `privateFlagRepairDone` | `LocalTicketService.ts` `setOwnerId` |
+| H12 | `handleImport` 选文件时把加密包读入内存信封 `encryptedContent`；`finally` 可删 cache；确认密码走内存 | `backup/index.tsx` |
+| H13 | `isSafeRelativeImagePath` = `/^images\/[\w.-]+$/` 且无 `..`；删除 / 索引 / 恢复发布共用。备份恢复清空外来 `thumbnailPath` | `LocalTicketService.ts`、`backup/index.tsx` |
+| H3 | Manifest 去掉 `ACCESS_FINE_LOCATION tools:node="remove"`，与 `app.config.ts` 一致 | `AndroidManifest.xml` |
+| M8 / M15 | 恢复时活动目录冲突走 `allocateUniqueDir`（`原名_N`）；删除进回收站若同 id 已存在则先删旧 trash 再 move，保持 id | `LocalTicketService.ts` |
+| M9 | `touchPrivacySession`；`isPrivacySessionUnlocked` 成功时滚动 TTL；切后台仍立即 lock | `PrivacySession.ts` + 测试 |
+| M10 | 搜索页去掉 `ticket.isPrivate` 无条件过滤，已解锁私密票可搜 | `search/index.tsx` |
+| M11 | 公开→私密迁移同时加密明文 `thumb_*.jpg` 并清 `thumbnailPath` | `LocalTicketService.ts` |
+| L16 | 详情页已解锁私密票不再强制「待验证」 | `ticket-detail/index.tsx` |
 
 ---
 
@@ -464,16 +504,16 @@ client/android/app/build/outputs/apk/release/app-release.apk
 
 | # | 级别 | 问题 | 位置 |
 |---|---|---|---|
-| P1 | 高 | 缩略图体系缺失：索引 `thumbnailPath` 直接指向原图（`original_0.jpg`），列表每张卡片解码 3–8MB 原图；`types.ts` 定义了字段但全库无生成缩略图的代码 | `LocalTicketService.ts:748`、`home/index.tsx:502` |
-| P2 | 高 | 列表虚拟化失效：FlatList 嵌套于 ScrollView 且 `scrollEnabled={false}`，VirtualizedList 视所有 item 为可见；renderItem 内联未 memo，key 混入 index；全项目 0 处 `React.memo` | `home/index.tsx:702-708,447,705`、`search/index.tsx:299-305` |
-| P3 | 高 | 索引写放大：每次增删改全量读 + `JSON.stringify(data, null, 2)` 缩进全量写；批量删除为 O(N²)（N 次"全量读+全量写"）；标签/合集批量操作每命中一张即全量写一次索引 | `LocalTicketService.ts:597,623,396,1420-1433,1279-1288`、`home/index.tsx:416-419` |
+| P1 | 高 | ~~缩略图体系缺失~~ **已修（公开票首图）**：`generateStagedThumbnail` 宽 400 JPEG 0.7 落盘 `thumb_*.jpg`；恢复/迁回公开/加图不生成（见 M11/M14） | `LocalTicketService.ts:765-770,839-848` |
+| P2 | 高 | ~~FlatList 嵌套 ScrollView~~ **已修**（自身滚动 + `item.id` key）；`TicketCard` memo 未抽，全项目 0 处 `React.memo` | `home/index.tsx`、`search/index.tsx` |
+| P3 | 高 | ~~索引写放大~~ **已修**（缓存 + 防抖 + compact）；H10 写路径 / 切后台强制 flush 已闭合丢写窗口 | `LocalTicketService.ts` |
 | P4 | 高 | 备份导出/恢复全量驻留内存：峰值同时持有全部图片 Base64 + zip 整包 + 明文/密文/信封多份拷贝（约原数据 4–6 倍），恢复侧对称；大数据量为确定性 OOM 点 | `backup/index.tsx:415-480,629,712-716` |
 | P5 | 高（复核降级） | 原判"启动链重复全库扫描、冷启动翻倍"经复核不成立：`setOwnerId` 的同 owner 短路（`LocalTicketService.ts:261`）挡住了二次 `initialize`，`getSettings()` 与 `setCurrentUser('guest')` 实际只触发一遍全库扫描。保留的真实问题为自愈扫描（recover/cleanup）串行执行，已并行化 | `AuthContext.tsx:70-84`、`UnifiedStorageService.ts:60-62`、`LocalTicketService.ts:260-276,333-335` |
-| P6 | 高 | 私密加解密全在 JS 主线程：整文件 Base64 双重编解码 + AEAD 同步运算、无分块，几 MB 图片约数百 ms 至秒级 UI 冻结；每次加解密都读 Keychain 无内存缓存，多图场景放大为 N 次 IPC | `PrivateStorageCryptoService.ts:49-75,21-27` |
-| P7 | 中 | 自愈写放大：只要历史数据存在 `isPrivate` 缺失项，每次 `getTickets` 都重读元数据并全量重写索引，无持久化完成标记 | `LocalTicketService.ts:857-875` |
-| P8 | 中 | 隐私箱解锁即全库读元数据：不按索引 `isPrivate` 过滤，读全部票据并解密原图当缩略图（叠加 P1 使解密对象为全尺寸原图） | `privacy-box/index.tsx:69-82` |
-| P9 | 中 | 搜索串行全库读元数据：标题未命中即逐张串行 `getTicket`，`keyword.toLowerCase()` 循环内重复计算 | `LocalTicketService.ts:1669-1693` |
-| P10 | 中 | Context value 每渲染重建：`useTheme` 与 `AuthContext` 的 value 无 useMemo，牵连全部 `createStyles(theme)` 消费者重建样式表 | `useTheme.tsx:86-100`、`AuthContext.tsx:126-138` |
+| P6 | 高 | 主线程 AEAD + Base64 **结构性问题保留**；Keychain 密钥 **已会话缓存**；锁屏不清缓存（M13） | `PrivateStorageCryptoService.ts:21-85` |
+| P7 | 中 | ~~每次 getTickets 重读元数据~~ **已修**（会话标记 `privateFlagRepairDone`）；换 owner 不复位 | `LocalTicketService.ts:87-88,950-971` |
+| P8 | 中 | ~~隐私箱全库读~~ **已修**（先按索引 `isPrivate` 过滤）；解锁后仍解密全尺寸原图 | `privacy-box/index.tsx:69-72` |
+| P9 | 中 | ~~循环内重复 toLowerCase~~ **小写已提前**；标题未命中仍串行 `getTicket` | `LocalTicketService.ts:1763-1777` |
+| P10 | 中 | ~~useTheme 每渲染重建~~ **已 useMemo + useCallback**；`AuthContext` 仍每次新建（死代码链，不改造） | `useTheme.tsx:63-102` |
 | P11 | 中 | OCR 超长文本（>100,000 字符）整单抛错：原生识别完成后在 JS 侧整体丢弃，白耗整次 CPU 与内存 | `LocalOcrService.ts:10,28-30`、`ticket-upload/index.tsx:447-448` |
 | P12 | 低 | 备份 PBKDF2 10k 轮同步阻塞主线程约 0.5–1.5s（仅一次 yield）；多图 OCR 串行为控制原生位图内存的有意取舍 | `BackupCryptoService.ts:76-78`、`ticket-upload/index.tsx:436-450` |
 
@@ -485,7 +525,7 @@ client/android/app/build/outputs/apk/release/app-release.apk
 |---|---|---|
 | P1 / P8 | 已修复 | 公开票据保存时生成 ≤400px JPEG 缩略图（`thumb_*.jpg`）落盘，索引与列表消费缩略图；隐私箱先按索引 `isPrivate` 过滤再读票据。私密票据维持密文原图 + 解锁解密链路（加密缩略图复杂度高，暂不生成） |
 | P2 | 已修复 | home / search 两页 FlatList 改为自身滚动（头部与空态移入 `ListHeaderComponent` / `ListEmptyComponent`），key 改为 `item.id`；`TicketCard` 的 React.memo 抽取随 Q1 屏拆解执行 |
-| P3 | 已修复 | 索引单例内存缓存 + 150ms 防抖合并写 + 串行写队列；全量写改紧凑 JSON；`deleteTicket` / `restoreTicket` / 恢复暂存等批量尾部强制落盘 |
+| P3 | 已修复 | 索引单例内存缓存 + 150ms 防抖合并写 + 串行写队列；全量写改紧凑 JSON。09-08 起写路径与切后台 / 切用户强制 flush（H10/H11） |
 | P5 | 已复核 | 原判"重复全库扫描"不成立（见上表修正）；自愈扫描 recover / cleanup 已并行化 |
 | P6 | 部分修复 | Keychain 密钥已会话内缓存（批量加解密消除重复 IPC，`PrivateStorageCryptoService` 导出 `resetKeyCacheForTest` 供测试隔离）；Base64 双编解码 + 主线程同步 AEAD 的结构性问题保留，中期迁移原生 streaming crypto 或 worker |
 | P7 | 已修复 | `isPrivate` 自愈加会话内完成标记，成功后置位不再重复读元数据；写盘失败保持未置位，下次查询自动重试 |
@@ -510,7 +550,7 @@ client/android/app/build/outputs/apk/release/app-release.apk
 | Q8 | 中 | i18n 缺位：全部 UI 文案直写中文（backup 屏 1855 个中文字符、ticket-upload 1410），无统一出口常量，后续国际化需全量改造 | 全部 screens |
 | Q9 | 中 | 硬编码：`#FFFFFF` 直写 23 处未走 theme 色板；魔法数字散布屏层（图片 15/20MB 双档、`extraHeight: 100`、`setTimeout 1000`）；对照 services 层常量化标准明显更好 | `home/index.tsx` 等、`ticket-upload/index.tsx:293,302` |
 | Q10 | 中 | 数组索引作 key：图片列表（存在删除/重排）等 4 处，复用定位失真 | `ticket-upload/index.tsx:815,1053,1078`、`ticket-detail/index.tsx:566` |
-| Q11 | 低 | 命名与遗留：`useThemeHook` 兼容导出全仓零引用；`clearTimeout_` 下划线命名；`console.log('invalid utcDateStr:')` 残留 | `useTheme.tsx:127`、`ticket-upload/index.tsx:426`、`utils/index.ts:44` |
+| Q11 | 低 | ~~`useThemeHook` 零引用导出~~ **已删**；`clearTimeout_` 下划线命名与 `console.log('invalid utcDateStr:')` 残留仍在 | `ticket-upload/index.tsx:426`、`utils/index.ts:44` |
 | Q12 | 低 | 模块边界：深路径与 barrel import 并存（4 屏深路径、10 处 barrel）；settings 屏直持 `SecureCredentialStore` 原语，与 `UserAiService` 分居两端共享键名 | `backup/index.tsx:30` 等、`settings/index.tsx:13` |
 
 **总体评价**：services 层（backup/security/ai）是项目质量高地——限值常量化、输入校验完整、响应解析逐字段收窄；质量债集中在 screens 层，千行单函数组件直接催生了 Q2/Q3/Q6/Q10 的规模。一致性是最大短板：错误处理三姿势、日期格式化五套、URL 校验两套、Alert/Toast 双轨，均属"多人多次各自解决同一问题"的典型痕迹。类型健康度可控——27 处逃逸约半数集中在 `Screen.tsx` 反射包装器与 legacy FileSystem 边界，属可收口的局部问题。优先路径：抽 `useBackupExport`/`useOcrRecognize` 等 hook 拆解千行屏 → 统一 `toastError` 与 Error 判型 → 建立日期/权限/样式三个共享工具模块，即可消除本表约七成条目。
@@ -522,7 +562,7 @@ client/android/app/build/outputs/apk/release/app-release.apk
 | Web 预览受限 | Web 无持久化图片仓库，仅预览；ML Kit OCR 不适用于 Web |
 | iOS 未验收 | iOS 原生构建与 iOS OCR 未纳入发布门禁 |
 | 单机单用户 | 本地仓库按 ownerId 分目录，但个人版无多用户切换入口，多用户逻辑为历史遗留 |
-| 搜索覆盖有限 | 锁定态私密票据仅标题可命中（正文不检索），且为索引级全文匹配，无倒排/模糊匹配 |
+| 搜索覆盖有限 | 服务层锁定态过滤私密票；解锁后搜索页与首页均可命中。无倒排/模糊匹配 |
 | 无图表统计 | `react-native-chart-kit` 已装但未使用 |
 | 无自动化发布 | versionCode 手动递增，APK 构建无 CI |
 
@@ -532,31 +572,31 @@ client/android/app/build/outputs/apk/release/app-release.apk
 
 > 优先级最高。下列问题会影响公开仓库的安全性，务必逐项处理后再推送。
 
-> **执行状态（2026-09-04 更新）**：第 15.1 步骤 2/3（历史重写）与 15.2 全部项**已完成**——git 历史已重建为单提交（原泄露历史已物理清除）；`server/.env` 全部真实凭据已脱敏为 `xx` 占位符并附轮换注释；`client/screens/help` 反馈邮箱与两处迁移 SQL 的个人存储桶名同步脱敏；`.gitignore` 已补 `node_modules`（无斜杠）、`*.swp`、`client/package-lock.json`、`.monkeycode/`；3 张未引用的云端版截图已移出仓库（备份于本地 /tmp）。**剩余必办：15.1 步骤 1（凭据轮换，仅用户可执行）与推送前修改提交作者身份**。脱敏占位不等于凭据作废，泄露过的旧值必须轮换。
+> **执行状态（2026-09-08）**：历史重写与工作区脱敏**已完成**——`git log --all -- server/.env` 为空；磁盘 `server/.env` 为 `xx` 占位且已 ignore；作者为 `TicketKeeper <ticketkeeper@users.noreply.github.com>`。`.gitignore` 已含无斜杠 `node_modules`、`*.swp`、`client/package-lock.json`、`.monkeycode/`。**剩余仅用户可执行：线上凭据轮换**（脱敏 ≠ 作废）。`debug.keystore` 仍被跟踪（Expo 标准公开调试密钥，有意保留）。
 
 ### 15.1 凭据泄露（必须处理）
 
-仓库历史中 `server/.env` 被提交过，包含**真实凭据**：阿里云 AccessKey/Secret、SMTP 账号密码、PostgreSQL 密码、反馈接收邮箱等。当前工作区虽已执行 `git rm`（staged deletion），但 **git 历史仍完整保留这些明文凭据**。
+仓库历史中 `server/.env` **曾**被提交过真实凭据。**当前 git 历史已重建，明文凭据已从全部提交中清除**；工作区 `server/.env` 为占位符。
 
 处理步骤：
 
-1. **立即轮换所有已泄露的凭据**（阿里云 AK/SK、SMTP 密码、数据库密码、涉及的服务账号）。
-2. **重写 git 历史**：使用 `git filter-repo`（或 BFG）从全部历史移除 `server/.env`；单提交历史可用 `git rebase -i --root` + 改写 commit 或直接重建仓库（`rm -rf .git && git init` 后单次提交，最简单且完全消除泄露）。
-3. 若选择保留完整历史，改用「重建单提交」方案，并保留本地含敏感文件的副本供恢复。
+1. **立即轮换所有已泄露的凭据**（阿里云 AK/SK、SMTP 密码、数据库密码、涉及的服务账号）。**此项仍待用户在服务商处执行。**
+2. ~~重写 git 历史~~ **已完成**（现 2 提交，历史中无 `server/.env`）。
+3. ~~重建单提交~~ **已完成**（后续修复分批提交）。
 
 ### 15.2 文件纳入控制（必须处理）
 
 | 项 | 现状 | 建议 |
 |---|---|---|
-| `server/.env` | 历史含真实凭据 | 见 13.1；同时新增到 `.gitignore`（`server/.env.*` 已有，但历史要清） |
-| `client/node_modules` | 指向全局依赖的符号链接，**未被忽略**（`node_modules/` 尾斜杠不匹配 symlink） | 在根 `.gitignore` 增加 `node_modules`（无斜杠）或明确不添加该路径 |
-| `client/dist/` | 已被根 `.gitignore` 的 `dist/` 规则覆盖（`git check-ignore` 已确认） | 无需处理 |
-| `client/android/keystore/` | 已被 `client/android/.gitignore` 与根 .gitignore 双保险忽略 | 保留；上传前确认 `git check-ignore` 生效 |
-| `.UnifiedStorageService.ts.swp` | **已被 git 跟踪** | `git rm` 移除 |
-| `.monkeycode/` | 未跟踪（内部文档目录） | 按需决定是否公开；含历史 specs 与 MEMORY，公开前建议审阅 |
-| `publish/` | 未跟踪（上架法律页） | 建议提交 |
-| `client/android/` | 未跟踪（prebuild 产物 + 原生模块） | 建议提交（排除 keystore/build，已由该目录 .gitignore 覆盖） |
-| `client/package-lock.json` | 与 pnpm 并存 | 统一包管理器后删除其一 |
+| `server/.env` | 历史已清；工作区为 `xx` 占位且已 ignore | 剩余：线上轮换旧值 |
+| `client/node_modules` | 根 `.gitignore` 已有无斜杠 `node_modules` | 完成 |
+| `client/dist/` | 已被根 `.gitignore` 的 `dist/` 规则覆盖 | 无需处理 |
+| `client/android/keystore/` | 已被 `client/android/.gitignore` 与根 .gitignore 双保险忽略 | 保留 |
+| vim swap | 不再被跟踪 | 完成 |
+| `.monkeycode/` | 未跟踪（内部文档目录） | 按需决定是否公开 |
+| `publish/` | 已跟踪 | 完成 |
+| `client/android/` | 已跟踪（含 `debug.keystore`） | 完成；生产签名仍排除 |
+| `client/package-lock.json` | 与 pnpm 并存，已 ignore | 统一包管理器后删除其一 |
 
 ### 15.3 发布内容核对
 
@@ -564,7 +604,7 @@ client/android/app/build/outputs/apk/release/app-release.apk
 - `USER_GUIDE.md` 已于 2026-09-02 重写为本地优先版本（原文档描述已移除的云端功能），纳入发布文档。
 - `DEPLOY.md` 开头已标注「仅适用于历史云端兼容模式」适用范围声明。
 - `.npmrc`（npmmirror 固定镜像）与 `patches/expo@54.0.33.patch`（扣子平台遗留）发布前需决定去留，见 11.3。
-- 确认仓库不包含任何 `credentials.txt`、`*.keystore`、`.jks`、`.pem` 等私钥文件。
+- 仓库含 `client/android/app/debug.keystore`（Expo 标准公开调试密钥，有意保留）；不含生产 `.jks` / `.pem`。
 
 ---
 
@@ -573,8 +613,8 @@ client/android/app/build/outputs/apk/release/app-release.apk
 ### 16.1 第一优先级（发布前）
 
 1. 处理[第 15 节](#15-github-发布前必办事项)全部事项（凭据历史清理为最高优先）。
-2. ~~修复 H1–H5 五项正确性问题~~（已于 2026-09-06 完成，含 M8 / M9，见 11.4）。
-3. 清理死代码链（login / LoginPrompt / SmartDateInput / utils 遗留）与 vim swap 文件。
+2. ~~修复 H1–H5~~（09-06，见 11.4）。~~H10–H13、M8/M9/M10/M11/M15、L16~~（09-08，见 11.6）。下一优先：M12 标签改名绕过会话、M13 信封校验、M14 恢复后生成缩略图。
+3. 清理死代码链（login / LoginPrompt / SmartDateInput / utils 遗留）。vim swap 已移出。
 4. 用 `depcheck` 复核并裁剪未用依赖。
 
 ### 16.2 第二优先级（性能，短期收益最大）
@@ -586,7 +626,7 @@ client/android/app/build/outputs/apk/release/app-release.apk
 1. **千行屏拆解（Q1/Q4）**：抽 `useBackupExport`/`useOcrRecognize` 等 hook，备份屏的打包/加密/上传下沉为 `services/backup` 门面（`createBackup/restoreBackup`），屏内只剩进度态。
 2. **统一工具模块（Q2/Q6/Q7）**：日期格式化收敛到 `utils/dateParser`（补测试）；权限请求抽 `useMediaPermission`；URL 校验共享；凭据键名常量化。
 3. **错误处理规范（Q3/Q5）**：定义 `AppError(code, userMessage)` 基类替代字符串判型；加载失败必须 Toast 降级、消灭纯 console 吞错；`JSON.parse` 后统一走结构校验。
-4. **M 系列修复**：M1–M9（含恢复冲突预检、隐私会话续期策略决策、WebDAV MKCOL 超时）。
+4. **M 系列修复**：M1–M7、M12（标签改名绕过会话）、M13（信封校验）、M14（恢复后生成缩略图）。M8/M9/M10/M11/M15 已于 09-08 落地。
 5. 依赖管理与 CI（同原路线）：统一包管理器、根 `tsconfig.json` 补全、GitHub Actions（tsc + jest + eslint + `export:web` + `assembleRelease`）。
 
 ### 16.4 第四优先级（产品与远期）

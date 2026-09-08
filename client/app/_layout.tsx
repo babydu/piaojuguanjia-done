@@ -37,6 +37,7 @@ export default function RootLayout() {
     const subscription = AppState.addEventListener('change', state => {
       if (state !== 'active') {
         lockPrivacySession();
+        void localTicketService.flushTicketIndex();
         void localTicketService.clearPrivateImageCache();
       }
     });

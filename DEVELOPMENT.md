@@ -1,7 +1,7 @@
 # 票夹管家 - 开发说明
 
 > 版本：1.0.1
-> 更新：2026-09-02（本地优先个人版）
+> 更新：2026-09-08（复盘修复批次）
 
 本文档面向接续开发的开发者，说明如何搭建环境、运行、验证、构建与发布。项目整体报告见 [DEVELOPMENT_REPORT.md](./DEVELOPMENT_REPORT.md)。
 
@@ -130,11 +130,11 @@ ANDROID_HOME=/usr/lib/android-sdk \
 
 最终 Manifest 保留：CAMERA、INTERNET、READ_EXTERNAL_STORAGE、ACCESS_COARSE_LOCATION、VIBRATE。敏感权限通过 `app.config.ts` 的 `blockedPermissions` + Manifest `tools:node="remove"` 双保险移除。新增第三方库后请复核 Manifest merge 结果。
 
-> 提示：`blockedPermissions` 含 `ACCESS_FINE_LOCATION`，当前定位仅能得到粗略位置（报告 H3）。若需精确定位，应从该列表移除对应项并重新 prebuild。
+> 提示：`app.config.ts` 的 `blockedPermissions` 与 `AndroidManifest.xml` 均已去掉 `ACCESS_FINE_LOCATION` 的 `tools:node="remove"`（H3）。
 
 ## 测试
 
-Jest（preset `jest-expo`）。当前基线：13 套件 / 78 用例。关键覆盖：
+Jest（preset `jest-expo`）。当前基线：13 套件 / 79 用例。关键覆盖：
 
 - 加密备份 v1/v2 与参数绑定、WebDAV 校验、恢复限额
 - 本地存储门面（只走本地、不触发网络）、启动自愈链、设置规范化、标签规范化
@@ -145,12 +145,12 @@ Jest（preset `jest-expo`）。当前基线：13 套件 / 78 用例。关键覆�
 
 ## 已知问题速览
 
-详见 `DEVELOPMENT_REPORT.md` 第 11–13 节（正确性问题 H/M 系列、性能 P 系列、代码质量 Q 系列）。提交代码前重点确认：
+详见 `DEVELOPMENT_REPORT.md` 第 11–13 节。H1–H5、H10–H13、M8/M9/M10/M11/M15、L16 已落地。仍开放：
 
-- `setOwnerId` 设置缓存泄漏（H1）
-- 私密迁移 committed 分支潜在误删（H2）
-- `ACCESS_FINE_LOCATION` 与定位功能矛盾（H3）
-- 锁定态私密票据标题可搜（H4）
+- M12 标签改名/合并绕过隐私会话
+- M13 信封 nonce 校验与锁屏密钥缓存
+- M14 备份恢复不生成缩略图
+- P4 备份全量驻留内存（流式化见报告 16.4）
 
 ## 历史云端兼容层维护提示
 

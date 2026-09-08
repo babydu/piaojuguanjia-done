@@ -275,7 +275,7 @@ export default function TicketDetailScreen() {
               isCloudSynced: localData.isCloudSynced,
             };
             
-            if (ticketData.isPrivate) {
+            if (ticketData.isPrivate && !privacyUnlocked && !isPrivacySessionUnlocked()) {
               setTicket(ticketData);
               setNeedPrivacyVerify(true);
             } else {

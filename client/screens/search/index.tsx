@@ -27,6 +27,7 @@ interface Ticket {
   ocrText: string | null;
   location: string | null;
   ticketDate: string | null;
+  isPrivate?: boolean;
   images: Array<{
     id: string;
     url: string;
@@ -107,7 +108,7 @@ export default function SearchScreen() {
       const tagNames = new Map(tags.map(tag => [tag.id, tag.name]));
       const results: Array<Ticket | null> = await Promise.all(candidates.map(async item => {
         const ticket = await unifiedStorageService.getTicket(item.id);
-        if (!ticket || ticket.isPrivate) return null;
+        if (!ticket) return null;
         if (selectedTagId && !ticket.tags.includes(tagNames.get(selectedTagId) || '')) return null;
         if (selectedCollectionId && ticket.collectionId !== selectedCollectionId) return null;
         const collection = ticket.collectionId
@@ -120,7 +121,8 @@ export default function SearchScreen() {
           ocrText: ticket.ocrText || null,
           location: ticket.location || null,
           ticketDate: ticket.ticketDate || null,
-          images: ticket.images.map(image => ({
+          isPrivate: ticket.isPrivate,
+          images: ticket.isPrivate ? [] : ticket.images.map(image => ({
             id: image.id,
             url: unifiedStorageService.getTicketImageUri(ticket.id, image.localPath),
             thumbnailUrl: unifiedStorageService.getTicketImageUri(ticket.id, image.thumbnailPath || image.localPath),
@@ -171,7 +173,7 @@ export default function SearchScreen() {
   // 渲染搜索结果
   const renderResultItem = ({ item }: { item: Ticket }) => (
     <TouchableOpacity style={styles.resultCard} onPress={() => handleTicketPress(item.id)}>
-      {item.images[0] && (
+      {item.images[0] && !item.isPrivate && (
         <Image source={{ uri: item.images[0].thumbnailUrl }} style={styles.resultThumbnail} contentFit="cover" />
       )}
       <View style={styles.resultContent}>

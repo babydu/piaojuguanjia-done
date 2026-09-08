@@ -92,7 +92,7 @@ interface PendingWebDavUpload {
 }
 
 interface PendingImportFile {
-  uri: string;
+  encryptedContent: string;
   name?: string;
   size?: number | null;
 }
@@ -716,7 +716,7 @@ export default function BackupScreen() {
       const envelope: unknown = JSON.parse(content);
 
       if (isEncryptedBackupEnvelope(envelope)) {
-        setPendingImportFile({ uri: file.uri, name: file.name, size: file.size });
+        setPendingImportFile({ encryptedContent: content, name: file.name, size: file.size });
         setShowImportPasswordModal(true);
       } else if (isPlainBackupEnvelope(envelope)) {
         setPendingImportFile(null);
@@ -748,22 +748,19 @@ export default function BackupScreen() {
       return;
     }
 
-    const cacheUri = pendingImportFile.uri;
     try {
       setShowImportPasswordModal(false);
       setImporting(true);
       Toast.show({ type: 'info', text1: '正在读取备份文件...', position: 'top' });
 
-      const encryptedContent = await FileSystem.readAsStringAsync(cacheUri, {
-          encoding: EncodingType.UTF8,
-        });
-       validateBackupImportFileSize(new TextEncoder().encode(encryptedContent).length);
-       const encryptedEnvelope = JSON.parse(encryptedContent) as EncryptedBackupEnvelope;
-       const base64Content = await decryptBackupPayload(encryptedEnvelope, importPassword);
-       setImportPassword('');
-       setPendingImportFile(null);
+      const encryptedContent = pendingImportFile.encryptedContent;
+      validateBackupImportFileSize(new TextEncoder().encode(encryptedContent).length);
+      const encryptedEnvelope = JSON.parse(encryptedContent) as EncryptedBackupEnvelope;
+      const base64Content = await decryptBackupPayload(encryptedEnvelope, importPassword);
+      setImportPassword('');
+      setPendingImportFile(null);
 
-       await restoreFromBase64Content(base64Content, false);
+      await restoreFromBase64Content(base64Content, false);
     } catch (error) {
       setImportPassword('');
       setPendingImportFile(null);
@@ -774,9 +771,6 @@ export default function BackupScreen() {
         text2: error instanceof Error ? error.message : '未知错误' 
       });
       setImporting(false);
-    } finally {
-      // 清理 DocumentPicker 复制到 cache 的备份文件副本，避免 cache 泄漏
-      await FileSystem.deleteAsync(cacheUri, { idempotent: true }).catch(() => undefined);
     }
   };
 
@@ -963,6 +957,7 @@ export default function BackupScreen() {
         id: img.id || `img_${idx}`,
         fileName: `${idx}.jpg`,
         localPath: ticket.isPrivate ? `images/${idx}.jpg.enc` : `images/${idx}.jpg`,
+        thumbnailPath: undefined,
       })),
       localPath: ticketDir,
     };

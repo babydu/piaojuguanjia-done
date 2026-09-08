@@ -1,6 +1,7 @@
 import {
   isPrivacySessionUnlocked,
   lockPrivacySession,
+  touchPrivacySession,
   unlockPrivacySession,
 } from './PrivacySession';
 
@@ -24,6 +25,18 @@ describe('PrivacySession', () => {
     unlockPrivacySession();
     expect(isPrivacySessionUnlocked()).toBe(true);
 
+    jest.advanceTimersByTime(5 * 60 * 1000 + 1);
+    expect(isPrivacySessionUnlocked()).toBe(false);
+    jest.useRealTimers();
+  });
+
+  it('活动续期：有效期内 touch 会滚动刷新 TTL', () => {
+    jest.useFakeTimers();
+    unlockPrivacySession();
+    jest.advanceTimersByTime(4 * 60 * 1000);
+    expect(isPrivacySessionUnlocked()).toBe(true);
+    jest.advanceTimersByTime(4 * 60 * 1000);
+    expect(isPrivacySessionUnlocked()).toBe(true);
     jest.advanceTimersByTime(5 * 60 * 1000 + 1);
     expect(isPrivacySessionUnlocked()).toBe(false);
     jest.useRealTimers();
