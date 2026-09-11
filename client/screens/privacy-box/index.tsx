@@ -11,6 +11,7 @@ import AppHeader from '@/components/AppHeader';
 import { LocalTicket, unifiedStorageService } from '@/services/local-storage';
 import { getPrivacyPasswordStatus, verifyPrivacyPassword } from '@/services/security/PrivacyPasswordService';
 import { lockPrivacySession, unlockPrivacySession } from '@/services/security/PrivacySession';
+import { clearPrivateStorageKeyCache } from '@/services/security/PrivateStorageCryptoService';
 import { localTicketService } from '@/services/local-storage/LocalTicketService';
 import { createStyles } from './styles';
 
@@ -38,6 +39,7 @@ export default function PrivacyBoxScreen() {
     const subscription = AppState.addEventListener('change', (state) => {
       if (state !== 'active') {
         lockPrivacySession();
+        clearPrivateStorageKeyCache();
         void localTicketService.clearPrivateImageCache();
         setIsUnlocked(false);
         setPrivateTickets([]);
@@ -47,6 +49,7 @@ export default function PrivacyBoxScreen() {
     return () => {
       subscription.remove();
       lockPrivacySession();
+      clearPrivateStorageKeyCache();
       void localTicketService.clearPrivateImageCache();
     };
   }, []);

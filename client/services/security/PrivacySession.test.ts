@@ -1,3 +1,7 @@
+jest.mock('./PrivateStorageCryptoService', () => ({
+  clearPrivateStorageKeyCache: jest.fn(),
+}));
+
 import {
   isPrivacySessionUnlocked,
   lockPrivacySession,

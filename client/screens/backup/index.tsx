@@ -326,6 +326,15 @@ export default function BackupScreen() {
       
       const totalTickets = tickets.length;
       const totalImages = tickets.reduce((sum, t) => sum + t.images.length, 0);
+      if (tickets.some(ticket => ticket.isPrivate) && backupPassword.length < MIN_BACKUP_PASSWORD_LENGTH) {
+        Toast.show({
+          type: 'error',
+          text1: '私密票据必须加密备份',
+          text2: `请设置至少 ${MIN_BACKUP_PASSWORD_LENGTH} 个字符的备份密码`,
+        });
+        setExporting(false);
+        return;
+      }
       
       if (totalTickets === 0) {
         Toast.show({ type: 'info', text1: '暂无数据', text2: '所选范围内没有票据' });
@@ -383,7 +392,7 @@ export default function BackupScreen() {
             await yieldToUi();
             
             const imageUri = await withTimeout(
-              localTicketService.resolveTicketImageUri(ticket.id, image.localPath, 'active', true),
+              localTicketService.resolveTicketImageUri(ticket.id, image.localPath),
               30000,
               `读取图片路径超时 ${ticket.id}/${image.localPath}`,
             );
@@ -574,8 +583,7 @@ export default function BackupScreen() {
     
     const index = await localTicketService.getTicketIndex();
     for (const item of index.tickets) {
-      // 备份过程中读取私密票据时传递 forBackup: true 参数
-      const ticket = await localTicketService.getTicket(item.id, index, true);
+      const ticket = await localTicketService.getTicket(item.id, index);
       if (ticket) tickets.push(ticket);
     }
     
@@ -817,7 +825,7 @@ export default function BackupScreen() {
             collectionIdMap.set(collection.id, existingCollection.id);
           } else {
             const createdCollection = await localTicketService.createCollection(collection.name);
-            existingCollectionsByName.set(createdCollection.name, createdCollection);
+            existingCollectionsByName.set(createdCollection.name, { ...createdCollection, ticketCount: 0 });
             collectionIdMap.set(collection.id, createdCollection.id);
             createdCollectionIds.push(createdCollection.id);
             addedCollections++;
@@ -1029,7 +1037,7 @@ export default function BackupScreen() {
             <TextInput
               value={backupPassword}
               onChangeText={setBackupPassword}
-              placeholder={backupPassword.length === 0 ? `留空则不加密（不推荐）` : `至少 ${MIN_BACKUP_PASSWORD_LENGTH} 个字符`}
+              placeholder={`至少 ${MIN_BACKUP_PASSWORD_LENGTH} 个字符；无私密票时可留空`}
               placeholderTextColor={theme.textMuted}
               secureTextEntry
               autoCapitalize="none"
@@ -1037,7 +1045,7 @@ export default function BackupScreen() {
               style={{ color: theme.textPrimary, fontSize: 15, paddingVertical: Spacing.sm }}
             />
             <ThemedText variant="small" color={theme.textMuted} style={{ marginTop: Spacing.xs }}>
-              设置密码可加密备份，密码无法找回，请妥善保管；留空则不加密，拿到文件即可查看内容。
+              含私密票据时必须加密。密码无法找回，请妥善保管。
             </ThemedText>
           </View>
         </View>

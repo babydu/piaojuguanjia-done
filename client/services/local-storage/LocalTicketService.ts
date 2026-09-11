@@ -8,7 +8,7 @@ import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Crypto from 'expo-crypto';
 import * as ImageManipulator from 'expo-image-manipulator';
-import { decryptFile, encryptFile } from '@/services/security/PrivateStorageCryptoService';
+import { clearPrivateStorageKeyCache, decryptFile, encryptFile } from '@/services/security/PrivateStorageCryptoService';
 import { isPrivacySessionUnlocked, lockPrivacySession } from '@/services/security/PrivacySession';
 
 // documentDirectory 需要从 FileSystem 获取
@@ -160,7 +160,16 @@ export class LocalTicketService {
       if (!dirInfo.exists) continue;
       const ticketIds = await FileSystem.readDirectoryAsync(directory);
       for (const ticketId of ticketIds) {
-        if (ticketId === INDEX_FILE || ticketId.startsWith('.')) continue;
+        if (ticketId === INDEX_FILE) continue;
+        if (ticketId === `${INDEX_FILE}.tmp`) {
+          await FileSystem.deleteAsync(`${directory}/${ticketId}`, { idempotent: true });
+          continue;
+        }
+        if (ticketId.startsWith('.') && ticketId.endsWith('.creating')) {
+          await FileSystem.deleteAsync(`${directory}/${ticketId}`, { idempotent: true });
+          continue;
+        }
+        if (ticketId.startsWith('.')) continue;
         const ticketDir = `${directory}/${ticketId}`;
         const entries = await FileSystem.readDirectoryAsync(ticketDir).catch(() => []);
         for (const entry of entries) {
@@ -209,6 +218,10 @@ export class LocalTicketService {
     return /^images\/[\w.-]+$/.test(imagePath) && !imagePath.includes('..');
   }
 
+  private isSafeTicketId(ticketId: string): boolean {
+    return /^[\w-]+$/.test(ticketId) && !ticketId.includes('..');
+  }
+
   private async migratePrivateTicket(directory: string, ticket: LocalTicket): Promise<{ ticket: LocalTicket; migration: PrivateMigration }> {
     const images: LocalImage[] = [];
     const sourcePaths: string[] = [];
@@ -224,7 +237,7 @@ export class LocalTicketService {
     const migration: PrivateMigration = { targetPrivate: true, sourcePaths, preparedPaths };
     await this.writePrivateMigration(directory, migration);
     for (const image of ticket.images) {
-      let nextImage = { ...image };
+      const nextImage = { ...image };
       if (!image.localPath.endsWith('.enc') && this.isSafeRelativeImagePath(image.localPath)) {
         const sourcePath = `${directory}/${image.localPath}`;
         const temporaryPath = `${sourcePath}.migrating.enc`;
@@ -263,7 +276,7 @@ export class LocalTicketService {
     const migration: PrivateMigration = { targetPrivate: false, sourcePaths, preparedPaths };
     await this.writePrivateMigration(directory, migration);
     for (const image of ticket.images) {
-      let nextImage = { ...image };
+      const nextImage = { ...image };
       if (image.localPath.endsWith('.enc') && this.isSafeRelativeImagePath(image.localPath)) {
         const sourcePath = `${directory}/${image.localPath}`;
         const targetPath = `${directory}/${image.localPath.replace(/\.enc$/, '')}`;
@@ -302,12 +315,17 @@ export class LocalTicketService {
    * 切换用户时会重新初始化目录结构
    */
   async setOwnerId(ownerId: string): Promise<void> {
-    if (this.currentOwnerId === ownerId && this.initialized) {
-      return; // 用户未变化，无需重新初始化
+    const nextBaseDir = ownerId === 'guest'
+      ? `${getBaseDirectory()}/${BASE_DIR}`
+      : `${getBaseDirectory()}/${BASE_DIR}/${ownerId}`;
+    if (this.currentOwnerId === ownerId && this.baseDir === nextBaseDir) {
+      if (!this.initialized) await this.initialize();
+      return;
     }
     
     console.log('[LocalStorage] 切换用户:', this.currentOwnerId, '->', ownerId);
     lockPrivacySession();
+    clearPrivateStorageKeyCache();
     await this.flushTicketIndex();
     await this.clearPrivateImageCache();
     this.currentOwnerId = ownerId;
@@ -317,8 +335,7 @@ export class LocalTicketService {
     this.privateFlagRepairDone = false;
     this.initialized = false;
     
-    // 更新基础目录路径：TicketManager/{ownerId}/
-    this.baseDir = `${getBaseDirectory()}/${BASE_DIR}/${ownerId}`;
+    this.baseDir = nextBaseDir;
     
     // 重新初始化目录结构
     await this.initialize();
@@ -447,6 +464,13 @@ export class LocalTicketService {
     try {
       // 索引文件可能很大，紧凑序列化减少写放大；其余文件保留缩进便于人工查看
       const payload = compact ? JSON.stringify(data) : JSON.stringify(data, null, 2);
+      if (compact) {
+        const temporaryPath = `${filePath}.tmp`;
+        await FileSystem.writeAsStringAsync(temporaryPath, payload);
+        await FileSystem.deleteAsync(filePath, { idempotent: true });
+        await FileSystem.moveAsync({ from: temporaryPath, to: filePath });
+        return;
+      }
       await FileSystem.writeAsStringAsync(filePath, payload);
     } catch (error) {
       console.error(`[LocalStorage] 写入文件失败 ${filePath}:`, error);
@@ -552,9 +576,7 @@ export class LocalTicketService {
     if (this.indexFlushTimer !== null) {
       clearTimeout(this.indexFlushTimer);
       this.indexFlushTimer = null;
-      this.indexWriteChain = this.indexWriteChain
-        .then(() => this.flushTicketIndexNow())
-        .catch(error => console.error('[LocalStorage] 索引落盘失败:', error));
+      this.indexWriteChain = this.indexWriteChain.then(() => this.flushTicketIndexNow());
     }
     await this.indexWriteChain;
   }
@@ -641,13 +663,14 @@ export class LocalTicketService {
         await FileSystem.moveAsync({ from: stagedDir, to: activeDir });
         publishedTicketIds.push(ticketId);
 
-        const ticket = await this.readTicketMetadata(activeDir);
+        let ticket = await this.readTicketMetadata(activeDir);
         if (!ticket) throw new Error(`恢复票据元数据无效: ${ticketId}`);
         const normalizedTags = normalizeTagNames(ticket.tags);
         if (normalizedTags.join('\u0000') !== ticket.tags.join('\u0000')) {
           ticket.tags = normalizedTags;
           await this.writeTicketMetadata(activeDir, ticket);
         }
+        ticket = await this.ensurePublicThumbnail(activeDir, ticket);
         const indexItem: TicketIndexItem = {
           id: ticket.id,
           title: ticket.title,
@@ -656,6 +679,7 @@ export class LocalTicketService {
           updatedAt: ticket.updatedAt,
           isCloudSynced: false,
           isPrivate: ticket.isPrivate,
+          collectionId: ticket.collectionId,
           thumbnailPath: (ticket.images[0]?.thumbnailPath && this.isSafeRelativeImagePath(ticket.images[0].thumbnailPath)
             ? ticket.images[0].thumbnailPath
             : undefined) || ticket.images[0]?.localPath,
@@ -708,6 +732,7 @@ export class LocalTicketService {
       isCloudSynced: ticket.isCloudSynced,
       isPrivate: ticket.isPrivate,
       cloudId: ticket.cloudId,
+      collectionId: ticket.collectionId,
       thumbnailPath: thumbnailPath,
       imageCount: ticket.images.length,
     };
@@ -853,6 +878,7 @@ export class LocalTicketService {
       isCloudSynced: ticket.isCloudSynced,
       isPrivate: ticket.isPrivate,
       cloudId: ticket.cloudId,
+      collectionId: ticket.collectionId,
       thumbnailPath: ticket.images[0]?.thumbnailPath || ticket.images[0]?.localPath,
       imageCount: ticket.images.length,
     };
@@ -892,6 +918,26 @@ export class LocalTicketService {
     }
   }
 
+  private async ensurePublicThumbnail(ticketDir: string, ticket: LocalTicket): Promise<LocalTicket> {
+    if (ticket.isPrivate || ticket.images.length === 0) return ticket;
+    const first = ticket.images[0];
+    if (first.thumbnailPath && this.isSafeRelativeImagePath(first.thumbnailPath)) {
+      const existing = await FileSystem.getInfoAsync(`${ticketDir}/${first.thumbnailPath}`);
+      if (existing.exists) return ticket;
+    }
+    if (!this.isSafeRelativeImagePath(first.localPath) || first.localPath.endsWith('.enc')) return ticket;
+    const fileName = first.localPath.split('/').pop();
+    if (!fileName) return ticket;
+    const thumbRelative = await this.generateStagedThumbnail(ticketDir, IMAGES_DIR, fileName);
+    if (!thumbRelative) return ticket;
+    const images = ticket.images.map((image, index) => (
+      index === 0 ? { ...image, thumbnailPath: thumbRelative } : image
+    ));
+    const updated = { ...ticket, images };
+    await this.writeTicketMetadata(ticketDir, updated);
+    return updated;
+  }
+
   /**
    * 获取票据详情
    * Web平台返回null（不支持本地文件系统）
@@ -904,6 +950,7 @@ export class LocalTicketService {
       return null;
     }
     
+    if (!this.isSafeTicketId(ticketId)) return null;
     const ticketDir = `${this.baseDir}/${TICKETS_DIR}/${ticketId}`;
     const ticketIndex = cachedIndex ?? await this.getTicketIndex();
     const indexItem = ticketIndex.tickets.find(item => item.id === ticketId);
@@ -919,6 +966,7 @@ export class LocalTicketService {
     if (ticket) {
       let resolvedTicket = ticket;
       if (ticket.isPrivate && !encryptedMetaInfo.exists) {
+        if (!isPrivacySessionUnlocked() && !forBackup) return null;
         const result = await this.migratePrivateTicket(ticketDir, ticket);
         await this.writeTicketMetadata(ticketDir, result.ticket);
         await this.finalizePrivateMigration(ticketDir, result.migration);
@@ -1005,7 +1053,12 @@ export class LocalTicketService {
           }
         }
       }
-      this.privateFlagRepairDone = true;
+      const stillMissing = tickets.filter(t => t.isPrivate === undefined);
+      this.privateFlagRepairDone = stillMissing.length === 0;
+    }
+
+    if (!isPrivacySessionUnlocked()) {
+      tickets = tickets.filter(item => item.isPrivate === false);
     }
 
     return tickets;
@@ -1052,6 +1105,9 @@ export class LocalTicketService {
     }
     await this.writeTicketMetadata(ticketDirectory, updatedTicket);
     if (migration) await this.finalizePrivateMigration(ticketDirectory, migration);
+    if (!updatedTicket.isPrivate) {
+      updatedTicket = await this.ensurePublicThumbnail(ticketDirectory, updatedTicket);
+    }
 
     // 更新索引
     await this.addToIndex(updatedTicket);
@@ -1077,7 +1133,8 @@ export class LocalTicketService {
     if (Platform.OS === 'web') {
       return false;
     }
-    
+
+    if (!this.isSafeTicketId(ticketId)) return false;
     const ticket = await this.getTicket(ticketId);
     if (!ticket) {
       return false;
@@ -1146,8 +1203,9 @@ export class LocalTicketService {
     await this.ensureInitialized();
     if (Platform.OS === 'web') return false;
 
+    if (!this.isSafeTicketId(ticketId)) return false;
     const trashDir = `${this.baseDir}/${TRASH_DIR}/${ticketId}`;
-    const ticket = await this.readTicketMetadata(trashDir);
+    let ticket = await this.readTicketMetadata(trashDir);
     if (!ticket) return false;
 
     delete ticket.trashedAt;
@@ -1159,6 +1217,9 @@ export class LocalTicketService {
     }
     await FileSystem.moveAsync({ from: trashDir, to: ticketDir });
     await this.writeTicketMetadata(ticketDir, ticket);
+    if (!ticket.isPrivate) {
+      ticket = await this.ensurePublicThumbnail(ticketDir, ticket);
+    }
     await this.addToIndex(ticket);
     await this.incrementTagCounts(ticket.tags);
     await this.flushTicketIndex();
@@ -1208,7 +1269,7 @@ export class LocalTicketService {
   getTicketImageUri(ticketId: string, imagePath: string, location: 'active' | 'trash' = 'active'): string {
     // imagePath 格式: images/original_0.jpg
     // 完整路径: baseDir/tickets/ticketId/images/original_0.jpg
-    if (!this.isSafeRelativeImagePath(imagePath)) {
+    if (!this.isSafeTicketId(ticketId) || !this.isSafeRelativeImagePath(imagePath)) {
       throw new Error('图片路径无效');
     }
     const directory = location === 'trash' ? TRASH_DIR : TICKETS_DIR;
@@ -1376,11 +1437,22 @@ export class LocalTicketService {
   /**
    * 获取所有合集
    */
-  async getCollections(): Promise<LocalCollection[]> {
+  async getCollections(): Promise<Array<LocalCollection & { ticketCount: number }>> {
     await this.ensureInitialized();
     const collectionsPath = `${this.baseDir}/${COLLECTIONS_FILE}`;
     const data = await this.readJsonFile<LocalCollectionsData>(collectionsPath, DEFAULT_COLLECTIONS_DATA);
-    return data.collections;
+    const index = await this.getTicketIndex();
+    const privacyUnlocked = isPrivacySessionUnlocked();
+    const counts = new Map<string, number>();
+    for (const item of index.tickets) {
+      if (!item.collectionId) continue;
+      if (!privacyUnlocked && item.isPrivate !== false) continue;
+      counts.set(item.collectionId, (counts.get(item.collectionId) || 0) + 1);
+    }
+    return data.collections.map(collection => ({
+      ...collection,
+      ticketCount: counts.get(collection.id) || 0,
+    }));
   }
 
   /**
@@ -1581,7 +1653,7 @@ export class LocalTicketService {
   private async replaceTicketTagNames(replacements: Map<string, string>): Promise<void> {
     const index = await this.getTicketIndex();
     for (const item of index.tickets) {
-      const ticket = await this.getTicket(item.id, undefined, true);
+      const ticket = await this.getTicket(item.id);
       if (!ticket) continue;
       const tags = normalizeTagNames(ticket.tags.map(tag => replacements.has(tag) ? replacements.get(tag)! : tag));
       if (tags.join('\u0000') !== ticket.tags.join('\u0000')) {
@@ -1599,7 +1671,7 @@ export class LocalTicketService {
     const data = await this.readJsonFile<LocalTagsData>(tagsPath, DEFAULT_TAGS_DATA);
     const counts = new Map<string, number>();
     for (const item of (await this.getTicketIndex()).tickets) {
-      const ticket = await this.getTicket(item.id, undefined, true);
+      const ticket = await this.getTicket(item.id);
       ticket?.tags.forEach(tag => counts.set(tag, (counts.get(tag) || 0) + 1));
     }
     for (const [name, count] of counts) {
@@ -1746,6 +1818,7 @@ export class LocalTicketService {
   async markTicketPendingSync(ticketId: string): Promise<void> {
     await this.ensureInitialized();
 
+    if (!this.isSafeTicketId(ticketId)) return;
     const ticket = await this.getTicket(ticketId);
     if (!ticket) {
       return;
@@ -1806,12 +1879,15 @@ export class LocalTicketService {
       // 更新索引（使用云端缩略图URL）
       const index = await this.getTicketIndex();
       const indexItem = index.tickets.find(t => t.id === ticketId);
-      if (indexItem && cloudThumbnailUrl) {
-        indexItem.thumbnailPath = cloudThumbnailUrl;
+      if (indexItem) {
         indexItem.isCloudSynced = true;
         indexItem.cloudId = cloudId;
+        if (cloudThumbnailUrl) {
+          indexItem.thumbnailPath = cloudThumbnailUrl;
+        }
       }
       await this.updateTicketIndex(index);
+      await this.flushTicketIndex();
     }
 
     // 从待上传列表移除
@@ -1836,7 +1912,7 @@ export class LocalTicketService {
     const privacyUnlocked = isPrivacySessionUnlocked();
     const candidates = privacyUnlocked
       ? index.tickets
-      : index.tickets.filter(item => !item.isPrivate);
+      : index.tickets.filter(item => item.isPrivate === false);
 
     for (const item of candidates) {
       // 检查标题
@@ -1974,6 +2050,7 @@ export class LocalTicketService {
     // 重新初始化
     this.initialized = false;
     this.cachedSettings = null;
+    this.ticketIndexCache = null;
     await this.initialize();
     
     console.log('[LocalStorage] 已清空所有数据');

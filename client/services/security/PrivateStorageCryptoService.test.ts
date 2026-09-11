@@ -33,6 +33,18 @@ describe('PrivateStorageCryptoService', () => {
     expect(mockCredentialStore.saveCredential).not.toHaveBeenCalled();
   });
 
+  it('解密时拒绝非法 nonce 长度', async () => {
+    mockCredentialStore.getCredential.mockResolvedValue('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=');
+    mockFileSystem.readAsStringAsync.mockResolvedValue(JSON.stringify({
+      version: 1,
+      nonce: 'AA==',
+      ciphertext: 'AQID',
+    }));
+
+    await expect(decryptFile('private.enc', 'private.json')).rejects.toThrow('私密票据文件已损坏');
+    expect(mockFileSystem.writeAsStringAsync).not.toHaveBeenCalled();
+  });
+
   it('首次加密时创建并保存设备密钥', async () => {
     mockCredentialStore.getCredential.mockResolvedValue(null);
     mockFileSystem.readAsStringAsync.mockResolvedValue('AA==');

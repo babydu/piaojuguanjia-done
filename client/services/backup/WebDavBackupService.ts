@@ -115,10 +115,13 @@ async function putWebDavFile(
 }
 
 async function ensureWebDavDirectory(url: string, authorization: string): Promise<void> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS);
   try {
     const response = await fetch(url, {
       method: 'MKCOL',
       headers: { Authorization: authorization },
+      signal: controller.signal,
     });
     if (response.ok || response.status === 405 || response.status === 409) {
       return;
@@ -132,6 +135,8 @@ async function ensureWebDavDirectory(url: string, authorization: string): Promis
       throw error;
     }
     throw new Error('WebDAV 连接失败');
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 

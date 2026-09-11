@@ -22,9 +22,13 @@ interface EncryptedFileEnvelope {
 // 密钥本身常驻 Keychain，缓存不改变安全边界；进程结束自然失效。
 let cachedKey: Uint8Array | null = null;
 
+export function clearPrivateStorageKeyCache(): void {
+  cachedKey = null;
+}
+
 /** 仅供测试重置会话缓存。 */
 export function resetKeyCacheForTest(): void {
-  cachedKey = null;
+  clearPrivateStorageKeyCache();
 }
 
 async function getExistingKey(): Promise<Uint8Array> {
@@ -74,11 +78,19 @@ export async function decryptFile(sourcePath: string, targetPath: string): Promi
   try {
     const envelope = JSON.parse(raw) as EncryptedFileEnvelope;
     if (envelope.version !== 1) throw new Error('unsupported version');
+    if (typeof envelope.nonce !== 'string' || typeof envelope.ciphertext !== 'string') {
+      throw new Error('invalid envelope');
+    }
+    const nonce = Base64.toUint8Array(envelope.nonce);
+    const ciphertext = Base64.toUint8Array(envelope.ciphertext);
+    if (nonce.length !== NONCE_LENGTH || ciphertext.length === 0) {
+      throw new Error('invalid envelope');
+    }
     const plaintext = gcm(
       await getExistingKey(),
-      Base64.toUint8Array(envelope.nonce),
+      nonce,
       new TextEncoder().encode(AAD),
-    ).decrypt(Base64.toUint8Array(envelope.ciphertext));
+    ).decrypt(ciphertext);
     await FileSystem.writeAsStringAsync(targetPath, Base64.fromUint8Array(plaintext), { encoding: EncodingType.Base64 });
   } catch {
     throw new Error('私密票据文件已损坏');

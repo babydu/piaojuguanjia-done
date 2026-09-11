@@ -63,6 +63,14 @@ describe('recognizeLocalOcrText', () => {
     expect(recognize).toHaveBeenLastCalledWith('file:///ticket.jpg', 'latin');
   });
 
+  it('truncates OCR results that exceed the length limit', async () => {
+    availableLanguages.mockResolvedValue(['latin']);
+    recognize.mockResolvedValue({ text: 'A'.repeat(100_001) });
+
+    const result = await recognizeLocalOcrText('file:///ticket.jpg');
+    expect(result).toHaveLength(100_000);
+  });
+
   it('rejects blank OCR results', async () => {
     availableLanguages.mockResolvedValue(['latin']);
     recognize.mockResolvedValue({ text: '  ' });

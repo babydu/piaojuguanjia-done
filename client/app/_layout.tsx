@@ -8,6 +8,7 @@ import { AuthProvider } from "@/contexts/AuthContext";
 import { ColorSchemeProvider } from '@/hooks/useColorScheme';
 import { ThemeProvider } from '@/hooks/useTheme';
 import { lockPrivacySession } from '@/services/security/PrivacySession';
+import { clearPrivateStorageKeyCache } from '@/services/security/PrivateStorageCryptoService';
 import { localTicketService } from '@/services/local-storage/LocalTicketService';
 
 // 过滤掉 React Native 内部的文本节点警告
@@ -37,6 +38,7 @@ export default function RootLayout() {
     const subscription = AppState.addEventListener('change', state => {
       if (state !== 'active') {
         lockPrivacySession();
+        clearPrivateStorageKeyCache();
         void localTicketService.flushTicketIndex();
         void localTicketService.clearPrivateImageCache();
       }

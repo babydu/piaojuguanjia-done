@@ -43,7 +43,7 @@ export default function CollectionsScreen() {
       setCollections(collectionsData.map(c => ({
         id: c.id,
         name: c.name,
-        ticketCount: 0, // 合集页面不显示票据数量，留空
+        ticketCount: c.ticketCount ?? 0,
         createdAt: c.createdAt,
       })));
     } catch (error) {

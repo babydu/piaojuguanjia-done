@@ -53,7 +53,15 @@ export class UnifiedStorageService {
 
     if (Platform.OS === 'web') {
       const settingsValue = await AsyncStorage.getItem(WEB_SETTINGS_KEY);
-      const parsedSettings = settingsValue ? JSON.parse(settingsValue) : {};
+      let parsedSettings: Record<string, unknown> = {};
+      if (settingsValue) {
+        try {
+          const parsed = JSON.parse(settingsValue);
+          if (parsed && typeof parsed === 'object') parsedSettings = parsed as Record<string, unknown>;
+        } catch {
+          parsedSettings = {};
+        }
+      }
       this.settings = normalizeLocalSettings({ ...DEFAULT_LOCAL_SETTINGS, ...parsedSettings });
       await AsyncStorage.setItem(WEB_SETTINGS_KEY, JSON.stringify(this.settings));
     } else {
@@ -165,8 +173,7 @@ export class UnifiedStorageService {
   ): Promise<LocalTicket | null> {
     await this.ensureInitialized();
     await this.ensureUserContext();
-    const ticket = await localTicketService.updateTicket(ticketId, data);
-    return ticket ? localTicketService.getTicket(ticketId) : null;
+    return localTicketService.updateTicket(ticketId, data);
   }
 
   async deleteTicket(ticketId: string): Promise<boolean> {
@@ -175,7 +182,7 @@ export class UnifiedStorageService {
     return localTicketService.deleteTicket(ticketId);
   }
 
-  async getCollections(): Promise<LocalCollection[]> {
+  async getCollections(): Promise<Array<LocalCollection & { ticketCount: number }>> {
     await this.ensureInitialized();
     await this.ensureUserContext();
     return localTicketService.getCollections();

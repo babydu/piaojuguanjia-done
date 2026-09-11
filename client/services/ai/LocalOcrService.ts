@@ -26,7 +26,7 @@ function normalizeText(text: unknown): string {
     throw new LocalOcrError('设备端 OCR 未识别到文本');
   }
   if (normalized.length > MAX_OCR_TEXT_LENGTH) {
-    throw new LocalOcrError('设备端 OCR 结果过长');
+    return normalized.slice(0, MAX_OCR_TEXT_LENGTH);
   }
   return normalized;
 }
@@ -34,10 +34,7 @@ function normalizeText(text: unknown): string {
 async function recognizeTextOrNull(imageUri: string, detector: LocalOcrDetector): Promise<string | null> {
   try {
     return normalizeText((await recognizeLocalOcrImage(imageUri, detector)).text);
-  } catch (error) {
-    if (error instanceof LocalOcrError && error.message === '设备端 OCR 结果过长') {
-      throw error;
-    }
+  } catch {
     return null;
   }
 }
