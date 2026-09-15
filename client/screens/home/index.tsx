@@ -11,6 +11,7 @@ import {
   Modal,
   Alert,
   BackHandler,
+  AppState,
 } from 'react-native';
 import { FontAwesome6 } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
@@ -271,6 +272,21 @@ export default function HomeScreen() {
       fetchTickets(true);
     }, [loadBaseData, fetchTickets])
   );
+
+  // 隐私会话切后台即锁定：立刻清空列表并在回到前台时重新拉取，
+  // 避免已解锁私密票据的标题残留在屏幕上
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') {
+        fetchTickets(true);
+      } else {
+        setTickets([]);
+        setSelectMode(false);
+        setSelectedIds(new Set());
+      }
+    });
+    return () => subscription.remove();
+  }, [fetchTickets]);
 
   // 筛选条件变化时重新加载
   useEffect(() => {

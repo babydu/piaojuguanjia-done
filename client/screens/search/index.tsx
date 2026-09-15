@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useMemo, useCallback, useRef, useEffect } from 'react';
 import {
   ScrollView,
   TouchableOpacity,
@@ -8,6 +8,7 @@ import {
   FlatList,
   Modal,
   Keyboard,
+  AppState,
 } from 'react-native';
 import { FontAwesome6 } from '@expo/vector-icons';
 import { Image } from 'expo-image';
@@ -197,6 +198,19 @@ export default function SearchScreen() {
   React.useEffect(() => {
     loadFilterOptions();
   }, [loadFilterOptions]);
+
+  // 隐私会话切后台即锁定：清空结果并在回到前台时按当前条件重新搜索，
+  // 避免已解锁私密票据的标题残留在屏幕上
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') {
+        if (hasSearched) handleSearch();
+      } else {
+        setSearchResults([]);
+      }
+    });
+    return () => subscription.remove();
+  }, [hasSearched, handleSearch]);
 
   return (
     <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>

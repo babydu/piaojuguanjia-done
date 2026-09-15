@@ -336,4 +336,95 @@ describe('启动链集成（内存文件系统）', () => {
     },
     TEST_TIMEOUT,
   );
+
+  it(
+    '索引写入中断：正式文件缺失时优先从 .tmp 恢复而非重置为空',
+    async () => {
+      const root = 'file:///docs/TicketManager';
+      mockEnsureDir(`${root}/tickets`);
+      mockFiles.set(`${root}/tickets/index.json.tmp`, JSON.stringify({
+        tickets: [{ id: 't-tmp', title: '临时恢复', createdAt: '2026-01-03T00:00:00.000Z', updatedAt: '2026-01-03T00:00:00.000Z', isCloudSynced: false, imageCount: 0, isPrivate: false }],
+        lastUpdated: '2026-01-03T00:00:00.000Z',
+        version: 1,
+      }));
+
+      const { UnifiedStorageService } = await freshModules();
+      const storage = new UnifiedStorageService();
+      await storage.initialize();
+
+      const { localTicketService } = require('./LocalTicketService');
+      const index = await localTicketService.getTicketIndex();
+      expect(index.tickets.map((t: { id: string }) => t.id)).toContain('t-tmp');
+      expect(mockFiles.has(`${root}/tickets/index.json`)).toBe(true);
+      expect(mockFiles.has(`${root}/tickets/index.json.tmp`)).toBe(false);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '索引写入中断：只有 .bak 时从备份副本恢复',
+    async () => {
+      const root = 'file:///docs/TicketManager';
+      mockEnsureDir(`${root}/tickets`);
+      mockFiles.set(`${root}/tickets/index.json.bak`, JSON.stringify({
+        tickets: [{ id: 't-bak', title: '备份恢复', createdAt: '2026-01-04T00:00:00.000Z', updatedAt: '2026-01-04T00:00:00.000Z', isCloudSynced: false, imageCount: 0, isPrivate: false }],
+        lastUpdated: '2026-01-04T00:00:00.000Z',
+        version: 1,
+      }));
+
+      const { UnifiedStorageService } = await freshModules();
+      const storage = new UnifiedStorageService();
+      await storage.initialize();
+
+      const { localTicketService } = require('./LocalTicketService');
+      const index = await localTicketService.getTicketIndex();
+      expect(index.tickets.map((t: { id: string }) => t.id)).toContain('t-bak');
+      expect(mockFiles.has(`${root}/tickets/index.json`)).toBe(true);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '锁定态索引缺 isPrivate：存在密文元数据即自愈为私密且列表不泄露',
+    async () => {
+      const root = 'file:///docs/TicketManager';
+      mockEnsureDir(`${root}/tickets/t-priv`);
+      const { encryptFile } = require('../security/PrivateStorageCryptoService');
+      const { lockPrivacySession } = require('../security/PrivacySession');
+      lockPrivacySession();
+
+      const plainPath = `${root}/tickets/t-priv/.meta.json.plain`;
+      mockFiles.set(plainPath, JSON.stringify({
+        id: 't-priv',
+        title: '私密票据',
+        isPrivate: true,
+        isCloudSynced: false,
+        createdAt: '2026-01-05T00:00:00.000Z',
+        updatedAt: '2026-01-05T00:00:00.000Z',
+        images: [],
+        tags: [],
+      }));
+      await encryptFile(plainPath, `${root}/tickets/t-priv/meta.enc`);
+      mockFiles.delete(plainPath);
+
+      // 索引项故意缺少 isPrivate，模拟历史数据
+      mockFiles.set(`${root}/tickets/index.json`, JSON.stringify({
+        tickets: [{ id: 't-priv', title: '私密票据', createdAt: '2026-01-05T00:00:00.000Z', updatedAt: '2026-01-05T00:00:00.000Z', isCloudSynced: false, imageCount: 0 }],
+        lastUpdated: '2026-01-05T00:00:00.000Z',
+        version: 1,
+      }));
+
+      const { UnifiedStorageService } = await freshModules();
+      const storage = new UnifiedStorageService();
+      await storage.initialize();
+
+      const visible = await storage.getTickets();
+      expect(visible.map(t => t.id)).not.toContain('t-priv');
+
+      const { localTicketService } = require('./LocalTicketService');
+      const index = await localTicketService.getTicketIndex();
+      expect(index.tickets.find((t: { id: string }) => t.id === 't-priv')?.isPrivate).toBe(true);
+    },
+    TEST_TIMEOUT,
+  );
 });

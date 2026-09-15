@@ -112,12 +112,12 @@ export class LocalTicketService {
     await this.writeTicketMetadata(directory, ticket);
   }
 
-  private async readTicketMetadata(directory: string, forBackup: boolean = false): Promise<LocalTicket | null> {
+  private async readTicketMetadata(directory: string): Promise<LocalTicket | null> {
     const encryptedPath = `${directory}/${PRIVATE_META_FILE}`;
     const encryptedInfo = await FileSystem.getInfoAsync(encryptedPath);
     if (encryptedInfo.exists) {
-      // 备份过程中允许解密私密票据的元数据，不检查隐私会话是否解锁
-      if (!isPrivacySessionUnlocked() && !forBackup) return null;
+      // 私密票据元数据只在隐私会话解锁期间解密，始终不对外提供绕过开关
+      if (!isPrivacySessionUnlocked()) return null;
       const temporaryPath = `${this.getPrivateCacheDir()}/metadata/${Crypto.randomUUID()}.json`;
       await FileSystem.makeDirectoryAsync(`${this.getPrivateCacheDir()}/metadata`, { intermediates: true });
       await decryptFile(encryptedPath, temporaryPath);
@@ -160,11 +160,7 @@ export class LocalTicketService {
       if (!dirInfo.exists) continue;
       const ticketIds = await FileSystem.readDirectoryAsync(directory);
       for (const ticketId of ticketIds) {
-        if (ticketId === INDEX_FILE) continue;
-        if (ticketId === `${INDEX_FILE}.tmp`) {
-          await FileSystem.deleteAsync(`${directory}/${ticketId}`, { idempotent: true });
-          continue;
-        }
+        if (ticketId === INDEX_FILE || ticketId.startsWith(`${INDEX_FILE}.`)) continue;
         if (ticketId.startsWith('.') && ticketId.endsWith('.creating')) {
           await FileSystem.deleteAsync(`${directory}/${ticketId}`, { idempotent: true });
           continue;
@@ -381,6 +377,9 @@ export class LocalTicketService {
         await FileSystem.makeDirectoryAsync(trashDir, { intermediates: true });
       }
 
+      // 先恢复可能残留的索引写入中间态，再初始化索引文件
+      await this.recoverIndexFile();
+
       // 初始化索引文件
       await this.initIndexFile();
 
@@ -465,16 +464,65 @@ export class LocalTicketService {
       // 索引文件可能很大，紧凑序列化减少写放大；其余文件保留缩进便于人工查看
       const payload = compact ? JSON.stringify(data) : JSON.stringify(data, null, 2);
       if (compact) {
+        // 原子替换：先把旧文件移到 .bak，再把 .tmp 落为正式文件，
+        // 任一时刻磁盘上至少存在一份完整副本（正式 / .bak / .tmp）。
         const temporaryPath = `${filePath}.tmp`;
+        const backupPath = `${filePath}.bak`;
         await FileSystem.writeAsStringAsync(temporaryPath, payload);
-        await FileSystem.deleteAsync(filePath, { idempotent: true });
-        await FileSystem.moveAsync({ from: temporaryPath, to: filePath });
+        const existing = await FileSystem.getInfoAsync(filePath);
+        await FileSystem.deleteAsync(backupPath, { idempotent: true });
+        if (existing.exists) {
+          await FileSystem.moveAsync({ from: filePath, to: backupPath });
+        }
+        try {
+          await FileSystem.moveAsync({ from: temporaryPath, to: filePath });
+        } catch (error) {
+          if (existing.exists) {
+            await FileSystem.moveAsync({ from: backupPath, to: filePath }).catch(() => undefined);
+          }
+          throw error;
+        }
+        await FileSystem.deleteAsync(backupPath, { idempotent: true });
         return;
       }
       await FileSystem.writeAsStringAsync(filePath, payload);
     } catch (error) {
       console.error(`[LocalStorage] 写入文件失败 ${filePath}:`, error);
       throw error;
+    }
+  }
+
+  /**
+   * 恢复索引写入中断留下的中间态。
+   * 原子替换过程中崩溃可能只留下 .tmp（新内容）或 .bak（旧内容）而正式文件缺失：
+   * 优先用 .tmp（更接近最新），其次回退 .bak；正式文件在位时清理残留副本。
+   */
+  private async recoverIndexFile(): Promise<void> {
+    const indexPath = `${this.baseDir}/${TICKETS_DIR}/${INDEX_FILE}`;
+    const temporaryPath = `${indexPath}.tmp`;
+    const backupPath = `${indexPath}.bak`;
+    const [indexInfo, temporaryInfo, backupInfo] = await Promise.all([
+      FileSystem.getInfoAsync(indexPath),
+      FileSystem.getInfoAsync(temporaryPath),
+      FileSystem.getInfoAsync(backupPath),
+    ]);
+
+    if (indexInfo.exists) {
+      if (temporaryInfo.exists) await FileSystem.deleteAsync(temporaryPath, { idempotent: true });
+      if (backupInfo.exists) await FileSystem.deleteAsync(backupPath, { idempotent: true });
+      return;
+    }
+
+    if (temporaryInfo.exists) {
+      console.warn('[LocalStorage] 检测到索引写入中断，从临时文件恢复');
+      await FileSystem.moveAsync({ from: temporaryPath, to: indexPath });
+      if (backupInfo.exists) await FileSystem.deleteAsync(backupPath, { idempotent: true });
+      return;
+    }
+
+    if (backupInfo.exists) {
+      console.warn('[LocalStorage] 检测到索引文件缺失，从备份文件恢复');
+      await FileSystem.moveAsync({ from: backupPath, to: indexPath });
     }
   }
 
@@ -649,6 +697,7 @@ export class LocalTicketService {
     await FileSystem.makeDirectoryAsync(previousRoot, { intermediates: true });
     try {
       for (const ticketId of ticketIds) {
+        if (!this.isSafeTicketId(ticketId)) throw new Error(`票据标识无效: ${ticketId}`);
         const stagedDir = `${stagingRoot}/${ticketId}`;
         const activeDir = `${activeRoot}/${ticketId}`;
         const previousDir = `${previousRoot}/${ticketId}`;
@@ -942,7 +991,7 @@ export class LocalTicketService {
    * 获取票据详情
    * Web平台返回null（不支持本地文件系统）
    */
-  async getTicket(ticketId: string, cachedIndex?: TicketIndex, forBackup: boolean = false): Promise<LocalTicket | null> {
+  async getTicket(ticketId: string, cachedIndex?: TicketIndex): Promise<LocalTicket | null> {
     await this.ensureInitialized();
     
     // Web平台不支持文件系统
@@ -954,19 +1003,18 @@ export class LocalTicketService {
     const ticketDir = `${this.baseDir}/${TICKETS_DIR}/${ticketId}`;
     const ticketIndex = cachedIndex ?? await this.getTicketIndex();
     const indexItem = ticketIndex.tickets.find(item => item.id === ticketId);
-    // 备份过程中允许读取私密票据，不检查隐私会话是否解锁
-    if (indexItem?.isPrivate && !isPrivacySessionUnlocked() && !forBackup) return null;
+    if (indexItem?.isPrivate && !isPrivacySessionUnlocked()) return null;
     const metaInfo = await FileSystem.getInfoAsync(`${ticketDir}/${META_FILE}`);
     const encryptedMetaInfo = await FileSystem.getInfoAsync(`${ticketDir}/${PRIVATE_META_FILE}`);
     if (!metaInfo.exists && !encryptedMetaInfo.exists) {
       return null;
     }
 
-    const ticket = await this.readTicketMetadata(ticketDir, forBackup);
+    const ticket = await this.readTicketMetadata(ticketDir);
     if (ticket) {
       let resolvedTicket = ticket;
       if (ticket.isPrivate && !encryptedMetaInfo.exists) {
-        if (!isPrivacySessionUnlocked() && !forBackup) return null;
+        if (!isPrivacySessionUnlocked()) return null;
         const result = await this.migratePrivateTicket(ticketDir, ticket);
         await this.writeTicketMetadata(ticketDir, result.ticket);
         await this.finalizePrivateMigration(ticketDir, result.migration);
@@ -1038,20 +1086,30 @@ export class LocalTicketService {
     // 修复写盘失败时保持未置位，下次查询自动重试。
     const missingPrivate = tickets.filter(t => t.isPrivate === undefined);
     if (missingPrivate.length > 0 && !this.privateFlagRepairDone) {
-      const metas = await Promise.all(missingPrivate.map(t => this.getTicket(t.id)));
+      const resolutions = await Promise.all(missingPrivate.map(async item => {
+        const ticket = await this.getTicket(item.id);
+        if (ticket) return ticket.isPrivate;
+        // 锁定态无法解密私密票元数据，但存在密文元数据即可判定为私密；
+        // 否则索引永远无法自愈，每次列表查询都会重复扫描这批票据
+        const encryptedMetaInfo = await FileSystem.getInfoAsync(
+          `${this.baseDir}/${TICKETS_DIR}/${item.id}/${PRIVATE_META_FILE}`,
+        );
+        return encryptedMetaInfo.exists ? true : null;
+      }));
+      let repaired = false;
       for (let i = 0; i < missingPrivate.length; i++) {
-        const ticket = metas[i];
-        if (ticket) {
-          const idx = tickets.findIndex(t => t.id === missingPrivate[i].id);
-          if (idx >= 0) {
-            tickets[idx] = {
-              ...tickets[idx],
-              isPrivate: ticket.isPrivate,
-            };
-            await this.addToIndex(ticket);
-            console.log('[LocalStorage] 已修复票据索引的 isPrivate 字段:', tickets[idx].id, ticket.isPrivate);
-          }
-        }
+        const isPrivate = resolutions[i];
+        if (isPrivate === null) continue;
+        const idx = tickets.findIndex(t => t.id === missingPrivate[i].id);
+        if (idx < 0) continue;
+        tickets[idx] = { ...tickets[idx], isPrivate };
+        const cacheItem = index.tickets.find(t => t.id === missingPrivate[i].id);
+        if (cacheItem) cacheItem.isPrivate = isPrivate;
+        repaired = true;
+        console.log('[LocalStorage] 已修复票据索引的 isPrivate 字段:', tickets[idx].id, isPrivate);
+      }
+      if (repaired) {
+        await this.updateTicketIndex(index);
       }
       const stillMissing = tickets.filter(t => t.isPrivate === undefined);
       this.privateFlagRepairDone = stillMissing.length === 0;
@@ -1241,6 +1299,7 @@ export class LocalTicketService {
   async permanentlyDeleteTicket(ticketId: string): Promise<boolean> {
     await this.ensureInitialized();
     if (Platform.OS === 'web') return false;
+    if (!this.isSafeTicketId(ticketId)) return false;
 
     const trashDir = `${this.baseDir}/${TRASH_DIR}/${ticketId}`;
     const info = await FileSystem.getInfoAsync(trashDir);
@@ -1277,11 +1336,10 @@ export class LocalTicketService {
     return fullPath;
   }
 
-  async resolveTicketImageUri(ticketId: string, imagePath: string, location: 'active' | 'trash' = 'active', forBackup: boolean = false): Promise<string> {
+  async resolveTicketImageUri(ticketId: string, imagePath: string, location: 'active' | 'trash' = 'active'): Promise<string> {
     const sourcePath = this.getTicketImageUri(ticketId, imagePath, location);
     if (!imagePath.endsWith('.enc')) return sourcePath;
-    // 备份过程中允许解密加密图片，不检查隐私会话是否解锁
-    if (!isPrivacySessionUnlocked() && !forBackup) throw new Error('请先解锁隐私箱');
+    if (!isPrivacySessionUnlocked()) throw new Error('请先解锁隐私箱');
     const cacheDir = `${this.getPrivateCacheDir()}/${location}/${ticketId}`;
     await FileSystem.makeDirectoryAsync(cacheDir, { intermediates: true });
     const fileName = imagePath.split('/').pop()?.replace(/\.enc$/, '') || 'image.jpg';

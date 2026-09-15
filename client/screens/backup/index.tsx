@@ -32,6 +32,8 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as Crypto from 'expo-crypto';
 import { decryptBackupPayload, encryptBackupPayload, wrapPlainBackupPayload, isEncryptedBackupEnvelope, isPlainBackupEnvelope, MIN_BACKUP_PASSWORD_LENGTH, type EncryptedBackupEnvelope } from '@/services/backup/BackupCryptoService';
 import { encryptFile } from '@/services/security/PrivateStorageCryptoService';
+import { isPrivacySessionUnlocked } from '@/services/security/PrivacySession';
+import { normalizeTagNames } from '@/services/local-storage/tag-utils';
 import {
   validateBackupExportSourceSize,
   validateBackupArchiveSize,
@@ -104,6 +106,30 @@ const MAX_BACKUP_IMAGES = 50_000;
 const yieldToUi = () => new Promise<void>(resolve => {
   setTimeout(resolve, 0);
 });
+
+/** 仅接受合法且不晚于当前时间的 ISO 时间，未来时间视为伪造。 */
+function safeTimestamp(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed) || parsed > Date.now()) return null;
+  return new Date(parsed).toISOString();
+}
+
+/**
+ * 增量恢复的基准时间：只接受合法且不晚于当前时间的 updatedAt / createdAt。
+ * 两者都不可信时返回 null，调用方据此跳过对已有票据的覆盖，避免伪造时间改写本地数据。
+ */
+function resolveBackupTimestamp(ticket: LocalTicket): number | null {
+  const updated = safeTimestamp(ticket.updatedAt);
+  if (updated) return Date.parse(updated);
+  const created = safeTimestamp(ticket.createdAt);
+  if (created) return Date.parse(created);
+  return null;
+}
+
+function asOptionalString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -582,14 +608,20 @@ export default function BackupScreen() {
     };
     
     const index = await localTicketService.getTicketIndex();
-    for (const item of index.tickets) {
+    const rangedItems = filterByTime(index.tickets);
+
+    // 锁定态读取私密票会返回空；若所选范围内包含私密票则直接拒绝，
+    // 避免生成一份「看似成功、实际缺失私密票」的备份
+    if (!isPrivacySessionUnlocked() && rangedItems.some(item => item.isPrivate !== false)) {
+      throw new Error('所选范围内包含私密票据，请先在隐私箱解锁后再备份');
+    }
+
+    for (const item of rangedItems) {
       const ticket = await localTicketService.getTicket(item.id, index);
       if (ticket) tickets.push(ticket);
     }
-    
-    // 应用时间范围过滤
-    const filteredTickets = filterByTime(tickets);
-    return { tickets: filteredTickets, collections, tags };
+
+    return { tickets, collections, tags };
   };
 
   const handleUploadPendingWebDav = async () => {
@@ -837,7 +869,7 @@ export default function BackupScreen() {
 
         // 5. 增量恢复票据，解压到暂存目录，验证完成后再统一发布
         for (const ticket of backupData.tickets) {
-          const backupUpdatedAt = new Date(ticket.updatedAt || ticket.createdAt).getTime();
+          const backupUpdatedAt = resolveBackupTimestamp(ticket);
           const existing = existingTicketMap.get(ticket.id);
           const ticketDirectory = `${localTicketService.getBaseDir()}/tickets/${ticket.id}`;
           const ticketDirectoryInfo = await FileSystem.getInfoAsync(ticketDirectory);
@@ -861,7 +893,7 @@ export default function BackupScreen() {
             addedImages += ticket.images.length;
           } else {
             const existingUpdatedAt = new Date(existing.updatedAt).getTime();
-            if (backupUpdatedAt > existingUpdatedAt) {
+            if (backupUpdatedAt !== null && backupUpdatedAt > existingUpdatedAt) {
               if (!ticketDirectoryInfo.exists) throw new Error(`本地票据目录缺失: ${ticket.id}`);
               await restoreTicket(restoredTicket, zip, stagingRoot);
               stagedTicketIds.push(ticket.id);
@@ -932,24 +964,26 @@ export default function BackupScreen() {
    * 恢复单个本地票据
    */
   const restoreTicket = async (ticket: LocalTicket, zip: JSZip, destinationRoot: string) => {
+    const isPrivate = ticket.isPrivate === true;
+    const sourceImages = Array.isArray(ticket.images) ? ticket.images : [];
     const ticketDir = `${destinationRoot}/${ticket.id}`;
     const imagesDir = `${ticketDir}/images`;
     await FileSystem.makeDirectoryAsync(imagesDir, { intermediates: true });
 
     // 恢复图片
-    for (let idx = 0; idx < ticket.images.length; idx++) {
+    for (let idx = 0; idx < sourceImages.length; idx++) {
       const expectedFileName = `${idx}.jpg`;
       const expectedPath = getExpectedImagePath(ticket, idx);
       const imageFile = zip.file(expectedPath);
       if (!imageFile) throw new Error(`备份缺少声明的图片文件: ${expectedPath}`);
 
       const base64Data = await imageFile.async('base64');
-      const plainPath = `${imagesDir}/${ticket.isPrivate ? '.' : ''}${expectedFileName}`;
+      const plainPath = `${imagesDir}/${isPrivate ? '.' : ''}${expectedFileName}`;
       await FileSystem.writeAsStringAsync(plainPath, base64Data, {
         encoding: EncodingType.Base64,
       });
-      const localPath = ticket.isPrivate ? `${imagesDir}/${expectedFileName}.enc` : `${imagesDir}/${expectedFileName}`;
-      if (ticket.isPrivate) {
+      const localPath = isPrivate ? `${imagesDir}/${expectedFileName}.enc` : `${imagesDir}/${expectedFileName}`;
+      if (isPrivate) {
         await encryptFile(plainPath, localPath);
         await FileSystem.deleteAsync(plainPath, { idempotent: true });
       }
@@ -957,16 +991,35 @@ export default function BackupScreen() {
       if (!imageInfo.exists) throw new Error(`恢复图片写入失败: ${expectedPath}`);
     }
 
-    // 保存票据元数据
-    const ticketData = {
-      ...ticket,
-      images: ticket.images.map((img, idx) => ({
-        ...img,
-        id: img.id || `img_${idx}`,
+    // 保存票据元数据：只接受已知字段，外部时间与未知字段一律丢弃，
+    // 防止伪造的 updatedAt 或超大字段污染本地数据
+    const nowIso = new Date().toISOString();
+    const createdAt = safeTimestamp(ticket.createdAt) ?? nowIso;
+    const updatedAt = safeTimestamp(ticket.updatedAt) ?? createdAt;
+    const ticketData: LocalTicket = {
+      id: ticket.id,
+      title: typeof ticket.title === 'string' ? ticket.title : '',
+      summary: asOptionalString(ticket.summary),
+      ocrText: asOptionalString(ticket.ocrText),
+      collectionId: asOptionalString(ticket.collectionId),
+      collectionName: asOptionalString(ticket.collectionName),
+      location: asOptionalString(ticket.location),
+      ticketDate: asOptionalString(ticket.ticketDate),
+      expiryDate: asOptionalString(ticket.expiryDate),
+      notes: asOptionalString(ticket.notes),
+      isPrivate,
+      allowLlmProcessing: isPrivate ? ticket.allowLlmProcessing === true : undefined,
+      createdAt,
+      updatedAt,
+      images: sourceImages.map((_img, idx) => ({
+        id: `img_${idx}`,
         fileName: `${idx}.jpg`,
-        localPath: ticket.isPrivate ? `images/${idx}.jpg.enc` : `images/${idx}.jpg`,
+        localPath: isPrivate ? `images/${idx}.jpg.enc` : `images/${idx}.jpg`,
         thumbnailPath: undefined,
+        sortOrder: idx,
       })),
+      tags: normalizeTagNames(ticket.tags),
+      isCloudSynced: false,
       localPath: ticketDir,
     };
     await localTicketService.writeRestoredTicketMetadata(ticketDir, ticketData);

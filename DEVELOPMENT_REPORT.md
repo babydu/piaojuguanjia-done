@@ -66,9 +66,10 @@
 | 2026-09-07 | 全面审查复盘 | 对照代码核实已修项；纠正 11.4 M8/M9 虚报；新增 H10–H13 / M10–M15（见 11.5） |
 | 2026-09-08 | 复盘修复批次 | 落地 H10–H13、M8/M9/M10/M11/M15、L16、H3 Manifest；tsc 0 错误，Jest 13 套件 / 79 用例通过 |
 | 2026-09-11 | 中优修复批次 | 落地 M1/M2/M3/M4/M5/M7/M12/M13（部分）/M14、P11；Jest 13 套件 / 81 用例 |
-| 2026-09-11 | 隐私与丢数高优 | 备份禁明文私密导出、锁定态列表/合集过滤、guest 固定根目录、索引 tmp+rename、锁屏清密钥、ticketId 白名单；tsc 0 错误，Jest 13 套件 / 81 用例 |
+| 2026-09-11 | 隐私与丢数高优 | 备份禁明文私密导出、锁定态列表/合集过滤、guest 固定根目录、索引 tmp+rename、锁屏清密钥、ticketId 白名单；Jest 13 套件 / 81 用例 |
+| 2026-09-15 | 复盘加固批次 | 索引原子替换改 bak 回滚 + 启动自愈恢复、锁定态 isPrivate 自愈、锁屏清空首页/搜索列表、彻底移除 `forBackup`、备份恢复字段白名单且拒绝伪造时间、补全 ticketId 白名单；Jest 13 套件 / 84 用例 |
 
-工作区同步状态：09-11 中优 + 隐私/丢数高优已改代码，待提交后推送。
+工作区同步状态：09-15 复盘加固已改代码并提交，待推送。
 
 ---
 
@@ -411,7 +412,7 @@ client/android/app/build/outputs/apk/release/app-release.apk
 
 以下为本次审查确认的问题，按优先级分级。修复建议见[第 16 节](#16-后续迭代路线建议)。
 
-**修复执行状态（2026-09-11）**：H1–H13、M1–M5、M7–M15、L16、P11 与 11.8 隐私/丢数高优已落地。M6（`as any` 卫生）、L17 死代码链、P4/P6 保留。详见 11.4–11.8。
+**修复执行状态（2026-09-15）**：H1–H18、M1–M5、M7–M15、L16、L18、P11 与 11.8/11.9 加固已落地。M6（`as any` 卫生）、L17 死代码链、P4/P6/P12 保留。详见 11.4–11.9。
 
 ### 11.1 高优先级
 
@@ -531,7 +532,24 @@ client/android/app/build/outputs/apk/release/app-release.apk
 | M13 补 | 中 | TTL 到期 / `lockPrivacySession` 原先不清密钥缓存。现 lock 时 `clearPrivateStorageKeyCache`；切后台 `_layout` 与切用户 `setOwnerId` 同样清缓存 | `PrivacySession.ts`、`_layout.tsx`、`privacy-box/index.tsx` |
 | L18 | 低 | `ticketId` 拼进路径无白名单。`isSafeTicketId`（`/^[\w-]+$/` 且无 `..`）用于 get/delete/restore/图片解析/`markTicketPendingSync` | `LocalTicketService.ts` |
 
-残留（先不动）：备份恢复仍信任外来 `updatedAt` 与整包字段；`forBackup` 参数仍保留在 API 上，调用方已不再传 true。
+残留：备份恢复的冲突判定仍基于票据时间戳（已拒绝未来时间与不可信时间覆盖，见 11.9）。
+
+### 11.9 复盘加固（2026-09-15）
+
+对 11.8 的实现做二次对抗性复核后修正：
+
+| # | 级别 | 问题与修复 | 位置 |
+|---|---|---|---|
+| H17 补 | 高 | 原「先 `delete` 正式文件再 `moveAsync`」仍存在丢索引窗口，且启动清理会删掉唯一幸存者 `.tmp`。现改为：写 `.tmp` → 旧文件 move 到 `.bak` → `.tmp` 落为正式 → 删 `.bak`；move 失败从 `.bak` 回滚。新增 `recoverIndexFile()` 在 `initIndexFile` 之前执行：正式文件缺失时优先用 `.tmp`、其次 `.bak` 恢复；清理步骤跳过 `index.json.*` | `LocalTicketService.ts` `writeJsonFile` / `recoverIndexFile` / `cleanupOrphanTemporaryFiles` |
+| H15 补 | 高 | 锁定态索引缺 `isPrivate` 时，`getTicket` 因密文无法解密返回 null，导致自愈永不成功、`privateFlagRepairDone` 无法置位、每次列表重复扫描。现改为：返回 null 时检查 `meta.enc` 是否存在，存在即判定私密并写回索引缓存 | `LocalTicketService.ts` `getTickets` |
+| H15 补 2 | 高 | 首页/搜索不监听锁定事件，解锁后切后台时私密标题仍停留在 React state。现在两页监听 `AppState`：非 active 清空列表/结果，回到 active 重新拉取 | `home/index.tsx`、`search/index.tsx` |
+| H14 补 | 高 | `forBackup` 参数虽无调用方传 true，但仍是可被任意新代码打开的公开开关。现彻底删除该参数；备份在锁定态且所选范围含私密票时直接报错，而非静默导出缺失私密票的备份 | `LocalTicketService.ts` `readTicketMetadata` / `getTicket` / `resolveTicketImageUri`、`backup/index.tsx` `gatherBackupData` |
+| H18 | 高 | 备份恢复信任外来 `updatedAt` 与整包字段。现恢复侧只写入白名单字段（丢弃 `tagIds`/`cloudId`/云端图片字段等），图片 id 重写；冲突基准时间拒绝未来时间，且不可信时间不覆盖已有票据，`updatedAt` 非法时回退 `createdAt` | `backup/index.tsx` `restoreTicket` / `resolveBackupTimestamp` |
+| L18 补 | 低 | `publishStagedRestores` / `permanentlyDeleteTicket` 补 `isSafeTicketId` 校验 | `LocalTicketService.ts` |
+
+新增单测：索引只剩 `.tmp` / 只剩 `.bak` 时的启动恢复、锁定态缺 `isPrivate` 自愈为私密且列表不泄露。
+
+仍开放：备份恢复的冲突判定仍以时间戳为准（符合增量恢复设计，已拒绝未来时间与不可信时间覆盖）；P4/P6/P12、M6/L17 未动。
 
 ---
 
