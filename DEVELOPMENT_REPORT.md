@@ -1,7 +1,7 @@
 # 票夹管家（TicketKeeper）开发报告
 
-> 版本：1.0.1
-> 报告日期：2026-09-11（隐私与丢数高优批次）
+> 版本：1.0.2
+> 报告日期：2026-11-27（SQLite 影子索引与发布验证批次）
 > 仓库状态：`main`，跟踪 `origin/main`
 
 本文档基于对仓库全量代码的只读审查、验证基线实测与产物盘点编写，面向 GitHub 公开后接续开发维护的开发者。所有事实均来自对代码与配置的核实，凡属推测之处已显式标注。
@@ -40,7 +40,7 @@
 | 维度 | 说明 |
 |---|---|
 | 前端 | Expo 54 + React Native 0.81.5 + React 19 + TypeScript + Expo Router 6 |
-| 数据层 | `expo-file-system/legacy` 文件存储 + JSON 索引 + `expo-secure-store` 凭据 |
+| 数据层 | `expo-file-system/legacy` 文件存储 + JSON 权威索引 + per-owner SQLite 影子索引 + `expo-secure-store` 凭据 |
 | 加密 | `@noble/ciphers`、`@noble/hashes`（纯 JS，兼容 Hermes） |
 | 设备端 AI | Google ML Kit 文本识别（latin + chinese 离线模型，仅 Android） |
 | 外部 AI | 用户自配 OpenAI 兼容 LLM；OCR 仅使用设备端 ML Kit 离线识别 |
@@ -69,8 +69,9 @@
 | 2026-09-11 | 隐私与丢数高优 | 备份禁明文私密导出、锁定态列表/合集过滤、guest 固定根目录、索引 tmp+rename、锁屏清密钥、ticketId 白名单；Jest 13 套件 / 81 用例 |
 | 2026-09-15 | 复盘加固批次 | 索引原子替换改 bak 回滚 + 启动自愈恢复、锁定态 isPrivate 自愈、锁屏清空首页/搜索列表、彻底移除 `forBackup`、备份恢复字段白名单且拒绝伪造时间、补全 ticketId 白名单；Jest 13 套件 / 84 用例 |
 | 2026-11-27 | 深度复盘加固 | 备份/恢复全局互斥与存储独占队列、恢复 staging/回滚、私密索引占位与缓存并发安全、PBKDF2、凭据 origin 绑定、发布链与 Android 签名、云模式租户隔离/图片校验/outbox/验证码；Jest 17 套件 / 103 用例 |
+| 2026-11-27 | v1.0.2 SQLite 与瘦身 | 引入 per-owner SQLite 影子索引（事务同步、故障降级、隐私占位、回滚与启动重建测试），移除 11 个未使用运行时依赖；正式签名 Release APK 构建与签名校验通过；Jest 18 套件 / 110 用例 |
 
-工作区同步状态：2026-11-27 深度复盘加固已完成代码与验证，修改尚未提交。
+工作区同步状态：2026-11-27 v1.0.2 代码与验证已完成，修改尚未提交。
 
 ---
 
@@ -82,7 +83,9 @@
 flowchart LR
     UI["页面层(Expo Router)"] --> Uni["UnifiedStorageService(统一门面)"]
     Uni --> Local["LocalTicketService(本地票据仓库)"]
-    Local --> FS["设备文件与JSON索引"]
+    Local --> FS["设备文件与JSON权威索引"]
+    Local --> SQLite["per-owner SQLite影子索引"]
+    SQLite -.故障降级.-> FS
     UI --> OCR["LocalOcrService(设备端ML Kit)"]
     UI --> LLM["UserAiService(用户自配LLM)"]
     UI --> SEC["Security(加密/会话/凭据)"]
@@ -172,6 +175,7 @@ publish/                 应用商店上架用隐私政策/用户协议静态页
 - 目录布局：`TicketManager/`（个人版 guest 即根目录；多用户时 `TicketManager/{ownerId}/`）下 `tickets/index.json`、`tickets/{id}/meta.json | meta.enc`、`trash/`、`collections.json`、`tags.json`、`settings.json`、`sync_status.json`。
 - **启动自愈链** `initialize()`：`recoverPrivateMigrations()` 与 `cleanupOrphanTemporaryFiles()` **并行**，随后串行 `reconcileTicketIndex()`（索引与目录对账自愈）。
 - **索引层（H5/P3/H10）**：`ticketIndexCache` 单例 + `indexWriteChain` 串行写 + 150ms 防抖 `scheduleIndexFlush`；紧凑写走 `index.json.tmp` 再 `delete` + `moveAsync`；写路径与切后台强制 `flushTicketIndex`。公开票据首图经 `generateStagedThumbnail` 生成 `thumb_*.jpg`（宽 400、JPEG 0.7）。
+- **SQLite 影子索引（v1.0.2）**：JSON 索引仍是唯一权威主存储与备份格式；只有 JSON 写入成功后才将同一冻结快照事务同步至 SQLite。每个 owner 使用独立数据库文件，操作串行、批量 100 条替换；SQLite 初始化或写入失败会关闭连接并在本次会话降级，绝不阻断 JSON 业务操作。Web 使用平台 stub，避免加载 WASM/Worker。私密项在 SQLite 边界再次占位化，不持久化私密标题、日期或正文。
 - **私密迁移状态机**：明文图片经 `.migrating.enc` 中间态转 `.enc`，先写迁移日志再执行，崩溃可恢复（committed 分支只删 `.migrating*` 临时文件）。
 - **回收站状态机**：删除 = 移动目录到 `trash/` 并记 `trashedAt`（同 id 已在回收站则先删旧条目再 move，保持 id）；恢复 = 移回 + 重建索引与标签计数；活动目录同 id 冲突时 `allocateUniqueDir` 生成 `原名_N`（M8/M15）。过期清理默认 30 天，失败项保留重试。
 - **恢复事务**：`publishStagedRestores()` 先写暂存目录、校验通过后原子发布，失败回滚目录与索引快照。
@@ -254,7 +258,9 @@ publish/                 应用商店上架用隐私政策/用户协议静态页
 
 ## 6. 数据模型
 
-### 6.1 本地索引（`index.json`）
+### 6.1 本地索引（`index.json` 与 SQLite 影子库）
+
+`index.json` 是权威索引。SQLite 影子库只保存同一快照的派生数据，不参与备份导出，也不作为恢复真源；删除或损坏影子库后，下一次成功 JSON 写入或启动重建即可恢复。
 
 ```text
 TicketIndex:  { tickets: TicketIndexItem[], lastUpdated, version }
@@ -322,7 +328,7 @@ LocalCollectionsData / LocalTagsData: { items: {id, name, createdAt, updatedAt}[
 | 项 | 值 |
 |---|---|
 | applicationId / namespace | `com.ticketkeeper.app` |
-| versionCode / versionName | 2 / 1.0.1（versionCode 需手动递增） |
+| versionCode / versionName | 3 / 1.0.2（versionCode 需手动递增） |
 | SDK | 由 Expo SDK 54 version catalog 注入；`newArchEnabled=true`（Reanimated 4 依赖） |
 | 架构 | 当前 `client/android/gradle.properties` 为 `reactNativeArchitectures=arm64-v8a`（单架构）；`app.config.ts` 与 ML Kit 插件均不再注入 ABI，历史曾配置三 ABI 后被 prebuild 重置。发版前按目标设备确认 |
 | Hermes | 启用 |
@@ -380,7 +386,7 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 | jest-expo `--runInBand` | 13 套件 / 78 用例 | 13 套件 / 79 用例 | 13 套件 / 81 用例（信封 nonce + OCR 截断） |
 | ESLint | 0 错误 / 3 警告 | 改动文件 0 错误 | 未全仓重跑；tsc 通过 |
 
-2026-11-27 加固后实测：客户端 TypeScript 0 错误，ESLint 0 错误 / 0 警告，Jest 17 套件 / 103 用例全部通过；服务端 typecheck/build 通过，常规测试 23 通过、1 个 PostgreSQL 集成用例跳过（未配置测试库时），发布布局 8/8。最终 Docker 镜像构建成功，并在容器内完成 local-mode health 200、云路由 404、迁移跳过日志验证；本机 Docker 发布端口访问被环境重置，未将其计为通过。
+2026-11-27 v1.0.2 实测：客户端 TypeScript 0 错误，ESLint 0 错误 / 0 警告，Jest 18 套件 / 110 用例全部通过；Web 生产导出通过（1468 个模块、37 个资源）；frozen lockfile 安装通过。服务端 typecheck/build 通过，常规测试 23 通过、1 个 PostgreSQL 集成用例跳过（未配置测试库时），发布布局 9/9。Android Release 使用正式 keystore 构建成功，`aapt` 确认为 `versionCode=3`、`versionName=1.0.2`，`apksigner` 验证 v2/v3 签名有效；APK 52,658,964 字节（约 50.2 MiB），SHA-256 `8df804ea335d3c9a30a8c2fce34db73b7b85ed01b119a39c05f55ef2c93a2eb9`，包含 `libexpo-sqlite.so`，未包含已移除依赖的原生库。无连接 Android 设备，未执行真机安装与运行 smoke。
 
 ### 10.2 测试覆盖
 
@@ -393,7 +399,8 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 | `services/ai/LocalOcrService.test.ts` | 设备 OCR 编排、语言降级 |
 | `services/backup/BackupRestoreValidation.test.ts` | 导入/条目/解压总量限额 |
 | `services/local-storage/types.test.ts` | 设置规范化 |
-| `services/local-storage/startup-chain.test.ts` | 启动自愈链 |
+| `services/local-storage/startup-chain.test.ts` | 启动自愈链、SQLite 故障降级、影子索引重建、per-owner 隔离、恢复回滚一致性 |
+| `services/local-storage/SqliteTicketIndexStore.test.ts` | 205 条批量替换、快照冻结、事务回滚、schema 失败清理、连续写入串行化 |
 | `services/local-storage/UnifiedStorageService.test.ts` | 门面只走本地、不触发网络 |
 | `services/security/PrivateStorageCryptoService.test.ts` | 私密文件加解密 |
 | `services/security/PrivacySession.test.ts` | 会话 TTL 与锁定 |
@@ -415,7 +422,7 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 
 以下为本次审查确认的问题，按优先级分级。修复建议见[第 16 节](#16-后续迭代路线建议)。
 
-**修复执行状态（2026-09-15）**：H1–H18、M1–M5、M7–M15、L16、L18、P11 与 11.8/11.9 加固已落地。M6（`as any` 卫生）、L17 死代码链、P4/P6/P12 保留。详见 11.4–11.9。
+**修复执行状态（2026-11-27）**：H1–H18、M1–M15、L16、L18、P11 与 11.8/11.9 加固已落地。M6 类型逃逸已在 v1.0.2 清理；L17 死代码链、P4/P6/P12 保留。详见 11.4–11.12。
 
 ### 11.1 高优先级
 
@@ -440,7 +447,7 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 | M3 | ~~MKCOL 无超时~~ **已修**（09-11）：与 PUT 同 180s `AbortController` | `WebDavBackupService.ts` |
 | M4 | ~~Web 设置 JSON.parse 无容错~~ **已修**（09-11） | `UnifiedStorageService.ts` `initialize` |
 | M5 | ~~`.creating` 残留无法自愈~~ **已修**（09-11）：`cleanupOrphanTemporaryFiles` 删除 `.{id}.creating` | `LocalTicketService.ts` |
-| M6 | 回收站占位已去 `sortOrder`；多处 `null as any` / `@ts-ignore` 仍在 |
+| M6 | 中 | ~~多处 `null as any` / `@ts-ignore`~~ **已修（v1.0.2）**：生产代码已无 `as any` / `@ts-ignore`；legacy 文件系统常量集中补齐类型声明 |
 | M7 | ~~合集计数硬编码 0~~ **已修**（09-11）：按索引 `collectionId` 计数 | `LocalTicketService.ts` `getCollections`、`collections/index.tsx` |
 | M8 | ~~`restoreTicket` 无目标冲突防护~~ **已修**（09-08）：活动目录冲突时 `allocateUniqueDir` 生成 `原名_N`；删除进回收站若同 id 已存在则覆盖旧回收站条目 | `LocalTicketService.ts` `restoreTicket` / `deleteTicket` |
 | M9 | ~~固定 5 分钟 TTL~~ **已修**（09-08）：`isPrivacySessionUnlocked` 在有效期内滚动续期；切后台仍立即 lock | `PrivacySession.ts` |
@@ -552,7 +559,7 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 
 新增单测：索引只剩 `.tmp` / 只剩 `.bak` 时的启动恢复、锁定态缺 `isPrivate` 自愈为私密且列表不泄露。
 
-仍开放：备份恢复的冲突判定仍以时间戳为准（符合增量恢复设计，已拒绝未来时间与不可信时间覆盖）；P4/P6/P12、M6/L17 未动。
+仍开放：备份恢复的冲突判定仍以时间戳为准（符合增量恢复设计，已拒绝未来时间与不可信时间覆盖）；P4/P6/P12、L17 未动。
 
 ### 11.10 深度复盘加固（2026-11-27）
 
@@ -563,10 +570,28 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 | 隐私 | 私密索引仅持久化占位字段，解锁后内存补全；锁定态首页/搜索/回收站/标签/合集不泄露私密内容；私密图片解密与清理串行，避免锁定后明文缓存回写；私密转公开在解密后及提交前复核会话，失败清理明文副本；隐私密码 PBKDF2、串行失败计数与旧记录迁移 |
 | 凭据 | WebDAV 密码与 LLM Key 绑定 HTTPS origin；旧未绑定凭据失效并要求重输，防止恢复的恶意配置外发已有密钥 |
 | UI 竞态 | 搜索请求序号防止旧响应覆盖；OCR 取消/超时不弹过期错误；严格本地日期解析拒绝 `2026-02-29` 一类非法日期；合集名称以合集表为准；首页初始化与 Hook 依赖收口 |
-| 发布链 | pnpm frozen lockfile 与完整性校验恢复；移除安装期自动变异脚本；原生 OCR patch 幂等并限制输入；Android Release 签名 fail-closed、versionCode 2、keystore 相对路径统一；CI 覆盖客户端、服务端、Android Release 与 Docker local-mode health |
+| 发布链 | pnpm frozen lockfile 与完整性校验恢复；移除安装期自动变异脚本；原生 OCR patch 幂等并限制输入；Android Release 签名 fail-closed、versionCode 3 / 1.0.2、keystore 相对路径统一；CI 覆盖客户端、服务端、Android Release 与 Docker local-mode health |
 | 云模式 | JWT userId 运行时校验与路由认证收口；ticket/image/collection/tag/trash 租户隔离与数据库复合外键；真实图片内容校验、配额行锁、staged-upload 宽限期；outbox 租约/fencing/并发引用保护；验证码用途隔离与短信提供商返回码校验；融合认证默认关闭 |
 
-验证基线：客户端 17 套件 / 103 用例，TypeScript 与 ESLint 零错误/零警告；服务端 23 通过、1 个 PostgreSQL 集成用例在未配置测试库时跳过，另已使用一次性 PostgreSQL 完成 8/8 集成验证；发布布局 9/9。最终 Docker 镜像已构建并完成容器内 local-mode smoke。Android Release 已在本机完整构建并通过 `aapt` / `apksigner` 校验：56 MB，`versionCode=2`、`versionName=1.0.1`，v2/v3 签名有效（验证使用临时 CI 密钥，不是正式发布密钥）。Web 生产导出已通过：1467 个模块、37 个资源；pnpm monorepo 依赖解析阻塞已解除。
+验证基线：该批次客户端 17 套件 / 103 用例，TypeScript 与 ESLint 零错误/零警告；服务端 23 通过、1 个 PostgreSQL 集成用例在未配置测试库时跳过，另已使用一次性 PostgreSQL 完成 8/8 集成验证；发布布局 9/9。最终 Docker 镜像已构建并完成容器内 local-mode smoke。Android Release 已在本机完整构建并通过 `aapt` / `apksigner` 校验：56 MB，`versionCode=2`、`versionName=1.0.1`，v2/v3 签名有效（验证使用临时 CI 密钥，不是正式发布密钥）。Web 生产导出已通过：1467 个模块、37 个资源；pnpm monorepo 依赖解析阻塞已解除。
+
+### 11.11 SQLite 影子索引与依赖瘦身（2026-11-27，v1.0.2）
+
+| 面 | 已落地变更 |
+|---|---|
+| 数据层兼容 | 新增 `SqliteTicketIndexStore`，JSON 仍是权威主存储；仅 JSON 成功后同步 SQLite，故障会话内降级且不阻断业务；备份格式不变，不包含影子库 |
+| 数据一致性 | SQLite 使用 exclusive transaction 全量替换，100 条批量插入；JSON 与 SQLite 接收同一冻结快照；读取 rows/meta 在同一事务内完成；schema 初始化失败关闭连接 |
+| 隔离与隐私 | 每个 owner 独立 SQLite 文件；切 owner 关闭旧连接；私密项在 SQLite 边界再次占位化；Web 平台 stub 避免引入 WASM/Worker |
+| 测试 | 新增 SQLite 单测与启动链集成测试，覆盖 205 条批量、回滚、schema 失败、故障降级、启动重建、owner 隔离与恢复回滚一致性；Jest 18 套件 / 110 用例通过 |
+| 依赖瘦身 | 经 depcheck 与人工引用核查后移除 `buffer`、`expo-auth-session`、`expo-blur`、`expo-camera`、`expo-haptics`、`expo-linear-gradient`、`expo-symbols`、`expo-system-ui`、`expo-web-browser`、`react-native-chart-kit`、`zod` 共 11 个运行时依赖 |
+| 发布验证 | 正式签名 APK 重建成功，约 50.2 MiB，v2/v3 签名有效，`versionCode=3` / `versionName=1.0.2`；APK 包含 SQLite 原生库且不含已移除依赖的原生模块。未连接 Android 设备，真机 smoke 待验收 |
+
+### 11.12 类型逃逸清理（2026-11-27，v1.0.2）
+
+- 生产代码中的 `as any` 与 `@ts-ignore` 已清零；测试代码为访问私有方法保留的测试替身不在生产类型门禁范围内。
+- `declarations.d.ts` 为 `expo-file-system/legacy` 补齐 `documentDirectory`、`cacheDirectory`、`EncodingType` 的准确声明，移除 3 个文件中的 5 处忽略注释。
+- 路由跳转、排序状态、FontAwesome 图标名、主题背景色映射改为显式类型；`Screen` 的 ReactElement props 改为 `Record<string, unknown>` 并做窄化，不再依赖 `any` 透传。
+- TypeScript、ESLint、18 套件 / 110 用例与 Web 导出均通过；最终正式签名 APK 已按当前工作树重建并复验。
 
 ---
 
@@ -686,7 +711,7 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 ### 16.1 第一优先级（发布前）
 
 1. 处理[第 15 节](#15-github-发布前必办事项)全部事项（凭据历史清理为最高优先）。
-2. ~~修复 H1–H13、M1–M5/M7–M15、L16、P11、11.8 隐私/丢数高优~~（09-06 / 09-08 / 09-11）。下一优先：死代码链、P4 备份流式化、P6 主线程 AEAD。
+2. ~~修复 H1–H13、M1–M5/M7–M15、L16、P11、11.8 隐私/丢数高优~~（09-06 / 09-08 / 09-11 / 11-27）。下一优先：L17 死代码链、P4 备份流式化、P6 主线程 AEAD。
 3. 清理死代码链（login / LoginPrompt / SmartDateInput / utils 遗留）。vim swap 已移出。
 4. 用 `depcheck` 复核并裁剪未用依赖。
 
@@ -699,7 +724,7 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 1. **千行屏拆解（Q1/Q4）**：抽 `useBackupExport`/`useOcrRecognize` 等 hook，备份屏的打包/加密/上传下沉为 `services/backup` 门面（`createBackup/restoreBackup`），屏内只剩进度态。
 2. **统一工具模块（Q2/Q6/Q7）**：日期格式化收敛到 `utils/dateParser`（补测试）；权限请求抽 `useMediaPermission`；URL 校验共享；凭据键名常量化。
 3. **错误处理规范（Q3/Q5）**：定义 `AppError(code, userMessage)` 基类替代字符串判型；加载失败必须 Toast 降级、消灭纯 console 吞错；`JSON.parse` 后统一走结构校验。
-4. **M 系列残留**：M6 类型逃逸卫生；L17 死代码链。M1–M5/M7–M15 已落地。
+4. **M 系列残留**：M6 类型逃逸已清理；L17 死代码链保留。M1–M15 已落地。
 5. 依赖管理与 CI（同原路线）：统一包管理器、根 `tsconfig.json` 补全、GitHub Actions（tsc + jest + eslint + `export:web` + `assembleRelease`）。
 
 ### 16.4 第四优先级（产品与远期）

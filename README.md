@@ -1,6 +1,6 @@
 # 票夹管家（TicketKeeper）
 
-> 版本：1.0.1
+> 版本：1.0.2
 
 一款**本地优先**的个人票据收藏 App：拍照存档、OCR 识别、智能分类、查找回忆、加密备份。所有业务数据保存在设备本地，不依赖账号与自有云端服务。
 
@@ -26,6 +26,7 @@
 - Expo 54 + React Native 0.81 + React 19 + TypeScript
 - Expo Router（文件路由）、React Native Reanimated
 - 本地数据：expo-file-system（legacy）+ JSON 索引 + expo-secure-store
+- SQLite 影子索引：JSON 持久化成功后以事务方式同步到 per-owner SQLite；SQLite 故障时自动降级，不影响 JSON 主存储与备份格式
 - 加密：@noble/ciphers、@noble/hashes（纯 JS）
 - 设备端 AI：Google ML Kit（仅 Android）
 
@@ -73,7 +74,7 @@ NODE_ENV=production ./gradlew :app:assembleRelease
 
 keystore 文件本身也应置于已 gitignore 的 `client/android/keystore/`。相对路径以 `client/android/` 为基准，例如 `android.releaseKeystoreFile=keystore/ticketkeeper-release.keystore`。缺少任一属性或文件时，Release 构建会直接失败，不会回退 debug 签名。Android CI 会生成仅用于当次流水线的临时 keystore，验证 Release 打包与签名流程，不产出可发布安装包。
 
-产物：`client/android/app/build/outputs/apk/release/app-release.apk`（当前 `versionCode=2`，`versionName=1.0.1`）。
+产物：`client/android/app/build/outputs/apk/release/app-release.apk`（当前 `versionCode=3`，`versionName=1.0.2`）。
 
 依赖安装不会自动修改 manifest；原生 Android 构建前需显式执行 `pnpm --dir client prepare-native-ocr` 应用 `rn-mlkit-ocr` 补丁。
 

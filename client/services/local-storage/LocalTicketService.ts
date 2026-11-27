@@ -20,7 +20,6 @@ const getBaseDirectory = (): string => {
     return '/web-placeholder';
   }
   
-  // @ts-ignore - documentDirectory 存在于 legacy 模块中
   const docDir = FileSystem.documentDirectory;
   if (!docDir) {
     throw new Error('无法获取文档目录');
@@ -47,6 +46,7 @@ import {
   normalizeLocalSettings,
 } from './types';
 import { normalizeTagNames } from './tag-utils';
+import { SqliteTicketIndexStore } from './SqliteTicketIndexStore';
 
 // 存储目录常量
 const BASE_DIR = 'TicketManager';
@@ -111,11 +111,14 @@ export class LocalTicketService {
   private mutationTail: Promise<void> = Promise.resolve();
   private privateImageCacheTail: Promise<void> = Promise.resolve();
   private initializationPromise: Promise<void> | null = null;
+  // SQLite 仅作为 JSON 索引的影子副本；任何故障都不能阻断票据主流程。
+  private sqliteIndexStore: SqliteTicketIndexStore | null = null;
+  private sqliteIndexDisabled = false;
+  private sqliteIndexFailureLogged = false;
   // 索引 isPrivate 自愈是否已在本次会话完成（成功后置位，见 getTickets）
   private privateFlagRepairDone = false;
 
   private getPrivateCacheDir(): string {
-    // @ts-ignore - cacheDirectory exists in the legacy module.
     return `${FileSystem.cacheDirectory}TicketManager-private/${this.currentOwnerId}`;
   }
 
@@ -153,12 +156,12 @@ export class LocalTicketService {
       await FileSystem.makeDirectoryAsync(`${this.getPrivateCacheDir()}/metadata`, { intermediates: true });
       await decryptFile(encryptedPath, temporaryPath);
       try {
-        return await this.readJsonFile<LocalTicket>(temporaryPath, null as any);
+        return await this.readJsonFile<LocalTicket | null>(temporaryPath, null);
       } finally {
         await FileSystem.deleteAsync(temporaryPath, { idempotent: true });
       }
     }
-    return this.readJsonFile<LocalTicket>(`${directory}/${META_FILE}`, null as any);
+    return this.readJsonFile<LocalTicket | null>(`${directory}/${META_FILE}`, null);
   }
 
   private createPrivateIndexPlaceholder(ticketId: string): TicketIndexItem {
@@ -522,11 +525,14 @@ export class LocalTicketService {
     lockPrivacySession();
     clearPrivateStorageKeyCache();
     await this.flushTicketIndexInternal();
+    await this.closeSqliteIndexStore();
     await this.clearPrivateImageCache();
     this.currentOwnerId = ownerId;
     // 用户切换后设置与索引缓存必须失效，否则会读到上一用户的数据
     this.cachedSettings = null;
     this.ticketIndexCache = null;
+    this.sqliteIndexDisabled = false;
+    this.sqliteIndexFailureLogged = false;
     this.privateFlagRepairDone = false;
     this.initialized = false;
     
@@ -887,8 +893,10 @@ export class LocalTicketService {
     if (this.indexFlushTimer !== null) {
       clearTimeout(this.indexFlushTimer);
       this.indexFlushTimer = null;
-      this.indexWriteChain = this.indexWriteChain.then(() => this.flushTicketIndexNow());
     }
+    // 即使没有待执行的防抖任务，也要显式刷新：启动恢复和用户切换都依赖此入口
+    // 把已经加载的 JSON 索引同步到影子数据库。
+    this.indexWriteChain = this.indexWriteChain.then(() => this.flushTicketIndexNow());
     await this.indexWriteChain;
   }
 
@@ -902,11 +910,40 @@ export class LocalTicketService {
     }, LocalTicketService.INDEX_FLUSH_DEBOUNCE_MS);
   }
 
+  private async syncSqliteTicketIndex(snapshot: TicketIndex): Promise<void> {
+    if (Platform.OS === 'web' || this.sqliteIndexDisabled) return;
+    try {
+      if (!this.sqliteIndexStore) {
+        this.sqliteIndexStore = new SqliteTicketIndexStore(this.baseDir);
+      }
+      await this.sqliteIndexStore.replaceAll(snapshot);
+      this.sqliteIndexFailureLogged = false;
+    } catch (error) {
+      // JSON 已成功落盘，影子索引失败只记录并降级，绝不能把用户操作变成失败。
+      this.sqliteIndexDisabled = true;
+      if (!this.sqliteIndexFailureLogged) {
+        console.warn('[LocalStorage] SQLite 影子索引不可用，继续使用 JSON 主存储:', error);
+        this.sqliteIndexFailureLogged = true;
+      }
+      await this.closeSqliteIndexStore();
+    }
+  }
+
+  private async closeSqliteIndexStore(): Promise<void> {
+    const store = this.sqliteIndexStore;
+    this.sqliteIndexStore = null;
+    await store?.close();
+  }
+
   private async flushTicketIndexNow(): Promise<void> {
     const index = this.ticketIndexCache;
     if (!index) return;
     const indexPath = `${this.baseDir}/${TICKETS_DIR}/${INDEX_FILE}`;
-    await this.writeJsonFile(indexPath, index, true);
+    // 冻结本次实际写入 JSON 的快照；等待文件写入期间发生的新索引变更
+    // 会排入下一次串行刷新，不能被提前写入 SQLite。
+    const snapshot = JSON.parse(JSON.stringify(index)) as TicketIndex;
+    await this.writeJsonFile(indexPath, snapshot, true);
+    await this.syncSqliteTicketIndex(snapshot);
   }
 
   /**
@@ -1673,7 +1710,6 @@ export class LocalTicketService {
 
   async clearPrivateImageCache(): Promise<void> {
     const cleanup = this.privateImageCacheTail.then(async () => {
-      // @ts-ignore - cacheDirectory exists in the legacy module.
       await FileSystem.deleteAsync(this.getPrivateCacheDir(), { idempotent: true });
     });
     this.privateImageCacheTail = cleanup.catch(() => undefined);
@@ -2483,7 +2519,7 @@ export class LocalTicketService {
     const exportData = {
       version: 1,
       exportedAt: new Date().toISOString(),
-      tickets: [],
+      tickets: [] as LocalTicket[],
       collections,
       tags,
       settings,
@@ -2493,7 +2529,7 @@ export class LocalTicketService {
     for (const item of tickets) {
       const ticket = await this.getTicket(item.id);
       if (ticket) {
-        (exportData.tickets as any[]).push(ticket);
+        exportData.tickets.push(ticket);
       }
     }
 

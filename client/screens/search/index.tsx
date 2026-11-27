@@ -50,6 +50,14 @@ interface Collection {
   name: string;
 }
 
+type SortBy = 'relevance' | 'newest' | 'oldest';
+
+const SORT_OPTIONS: Array<{ value: SortBy; label: string }> = [
+  { value: 'relevance', label: '相关度优先' },
+  { value: 'newest', label: '时间倒序（最新）' },
+  { value: 'oldest', label: '时间正序（最早）' },
+];
+
 export default function SearchScreen() {
   const { theme, isDark } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
@@ -63,7 +71,7 @@ export default function SearchScreen() {
   // 筛选状态
   const [selectedTagId, setSelectedTagId] = useState<string | null>(null);
   const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
-  const [sortBy, setSortBy] = useState<'relevance' | 'newest' | 'oldest'>('relevance');
+  const [sortBy, setSortBy] = useState<SortBy>('relevance');
 
   // 筛选选项
   const [tags, setTags] = useState<Tag[]>([]);
@@ -412,15 +420,11 @@ export default function SearchScreen() {
         <TouchableOpacity style={styles.modalOverlay} onPress={() => setShowSortModal(false)}>
           <View style={styles.pickerModal}>
             <ThemedText variant="bodyMedium" color={theme.textPrimary} style={styles.pickerTitle}>排序方式</ThemedText>
-            {[
-              { value: 'relevance', label: '相关度优先' },
-              { value: 'newest', label: '时间倒序（最新）' },
-              { value: 'oldest', label: '时间正序（最早）' },
-            ].map(item => (
-              <TouchableOpacity 
+            {SORT_OPTIONS.map(item => (
+              <TouchableOpacity
                 key={item.value}
                 style={[styles.pickerItem, sortBy === item.value && styles.pickerItemActive]}
-                onPress={() => { setSortBy(item.value as any); setShowSortModal(false); }}
+                onPress={() => { setSortBy(item.value); setShowSortModal(false); }}
               >
                 <ThemedText variant="body" color={sortBy === item.value ? theme.primary : theme.textPrimary}>{item.label}</ThemedText>
               </TouchableOpacity>

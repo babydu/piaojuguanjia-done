@@ -51,10 +51,7 @@ import {
 } from '@/services/backup/WebDavBackupService';
 import { createStyles } from './styles';
 
-// 从 legacy 模块获取常量
-// @ts-ignore - 这些属性存在于 legacy 模块中
 const EncodingType = FileSystem.EncodingType;
-// @ts-ignore
 const cacheDirectory = FileSystem.cacheDirectory;
 
 // 备份文件版本（升级版本号以支持备份范围标识）

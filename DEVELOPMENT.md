@@ -1,7 +1,7 @@
 # 票夹管家 - 开发说明
 
-> 版本：1.0.1
-> 更新：2026-09-15（复盘加固批次）
+> 版本：1.0.2
+> 更新：2026-11-27（SQLite 影子索引、依赖瘦身与正式签名验证批次）
 
 本文档面向接续开发的开发者，说明如何搭建环境、运行、验证、构建与发布。项目整体报告见 [DEVELOPMENT_REPORT.md](./DEVELOPMENT_REPORT.md)。
 
@@ -80,6 +80,7 @@ publish/               应用商店上架法律页
 
 ```
 页面 → UnifiedStorageService（门面） → LocalTicketService（本地仓库） → 设备文件
+JSON 索引为权威主存储；成功落盘后事务同步至 per-owner SQLite 影子索引，失败自动降级
 设置与凭据：settings.json（非敏感） + expo-secure-store（密码/Key）
 外部能力：本地 ML Kit OCR（Android 离线）；LLM 用户自配；备份用户自配 WebDAV。备份/恢复期间全局写操作锁定，流程结束后自动解除
 ```
@@ -134,10 +135,11 @@ ANDROID_HOME=/usr/lib/android-sdk \
 
 ## 测试
 
-Jest（preset `jest-expo`）。当前基线：17 套件 / 103 用例。关键覆盖：
+Jest（preset `jest-expo`）。当前基线：18 套件 / 110 用例。关键覆盖：
 
 - 加密备份 v1/v2 与参数绑定、WebDAV 校验、恢复限额
 - 本地存储门面（只走本地、不触发网络）、启动自愈链、独占写队列、设置规范化、标签规范化
+- SQLite 影子索引批量替换、事务回滚、私密占位、per-owner 隔离及故障降级
 - LLM 配置/清洗/超时、本地 OCR 编排、标签推荐
 - 私密文件加解密、隐私会话、隐私密码失败锁定与旧版本迁移、凭据端点绑定
 - 备份/恢复全局操作锁、Android 返回键拦截、日期严格解析
@@ -150,7 +152,7 @@ Jest（preset `jest-expo`）。当前基线：17 套件 / 103 用例。关键覆
 
 - P4 备份全量驻留内存（流式化见报告 16.4）
 - P6 主线程 AEAD + Base64
-- M6 类型逃逸 / L17 死代码链
+- L17 云端遗留死代码链
 
 ## 历史云端兼容层维护提示
 

@@ -8,7 +8,9 @@ import AppHeader from '@/components/AppHeader';
 import { Spacing } from '@/constants/theme';
 import { createStyles } from './styles';
 
-const LOCAL_FEATURES = [
+type FeatureIconName = React.ComponentProps<typeof FontAwesome6>['name'];
+
+const LOCAL_FEATURES: Array<{ icon: FeatureIconName; text: string }> = [
   { icon: 'mobile-screen-button', text: '设备本地票据与图片' },
   { icon: 'lock', text: '隐私箱保护' },
   { icon: 'file-export', text: '本地导出与加密备份' },
@@ -45,7 +47,7 @@ export default function MembershipScreen() {
               style={[styles.benefitItem, index === LOCAL_FEATURES.length - 1 && { borderBottomWidth: 0 }]}
             >
               <View style={styles.benefitIcon}>
-                <FontAwesome6 name={feature.icon as any} size={16} color={theme.primary} />
+                <FontAwesome6 name={feature.icon} size={16} color={theme.primary} />
               </View>
               <ThemedText style={styles.benefitText}>{feature.text}</ThemedText>
               <FontAwesome6 name="check" size={16} color={theme.success} style={styles.benefitCheck} />

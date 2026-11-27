@@ -4,8 +4,6 @@ import { Base64 } from 'js-base64';
 import * as FileSystem from 'expo-file-system/legacy';
 import { getCredential, saveCredential } from './SecureCredentialStore';
 
-// Expo legacy exposes this at runtime while its TypeScript declaration omits it.
-// @ts-ignore - EncodingType exists in expo-file-system/legacy at runtime.
 const EncodingType = FileSystem.EncodingType;
 
 const KEY_NAME = 'private-storage-key.v1';

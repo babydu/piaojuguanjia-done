@@ -167,8 +167,8 @@ export default function SettingsScreen() {
 
         <ThemedText variant="small" color={theme.textMuted} style={styles.sectionTitle}>关于</ThemedText>
         <View style={styles.group}>
-          <TouchableOpacity style={styles.row} onPress={() => router.push('/privacy-policy' as any)}><View><ThemedText variant="body" color={theme.textPrimary}>隐私政策</ThemedText><ThemedText variant="small" color={theme.textMuted}>了解我们如何处理您的数据</ThemedText></View><FontAwesome6 name="chevron-right" size={14} color={theme.textMuted} /></TouchableOpacity>
-          <TouchableOpacity style={styles.row} onPress={() => router.push('/user-agreement' as any)}><View><ThemedText variant="body" color={theme.textPrimary}>用户协议</ThemedText><ThemedText variant="small" color={theme.textMuted}>查看服务使用条款</ThemedText></View><FontAwesome6 name="chevron-right" size={14} color={theme.textMuted} /></TouchableOpacity>
+          <TouchableOpacity style={styles.row} onPress={() => router.push('/privacy-policy')}><View><ThemedText variant="body" color={theme.textPrimary}>隐私政策</ThemedText><ThemedText variant="small" color={theme.textMuted}>了解我们如何处理您的数据</ThemedText></View><FontAwesome6 name="chevron-right" size={14} color={theme.textMuted} /></TouchableOpacity>
+          <TouchableOpacity style={styles.row} onPress={() => router.push('/user-agreement')}><View><ThemedText variant="body" color={theme.textPrimary}>用户协议</ThemedText><ThemedText variant="small" color={theme.textMuted}>查看服务使用条款</ThemedText></View><FontAwesome6 name="chevron-right" size={14} color={theme.textMuted} /></TouchableOpacity>
         </View>
 
         <ThemedText variant="small" color={theme.textMuted} style={styles.sectionTitle}>WebDAV 备份</ThemedText>

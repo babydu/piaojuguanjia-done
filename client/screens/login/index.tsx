@@ -270,7 +270,7 @@ export default function LoginScreen() {
                 </ThemedText>
               </TouchableOpacity>
               <View style={styles.agreementLinks}>
-                <TouchableOpacity onPress={() => router.push('/user-agreement' as any)}>
+                <TouchableOpacity onPress={() => router.push('/user-agreement')}>
                   <ThemedText variant="caption" color={theme.primary}>
                     《用户服务协议》
                   </ThemedText>
@@ -278,7 +278,7 @@ export default function LoginScreen() {
                 <ThemedText variant="caption" color={theme.textSecondary}>
                   和
                 </ThemedText>
-                <TouchableOpacity onPress={() => router.push('/privacy-policy' as any)}>
+                <TouchableOpacity onPress={() => router.push('/privacy-policy')}>
                   <ThemedText variant="caption" color={theme.primary}>
                     《隐私政策》
                   </ThemedText>

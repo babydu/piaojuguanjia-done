@@ -779,7 +779,7 @@ export default function TicketUploadScreen() {
           text2: '已保存到本地',
         });
         setTimeout(() => {
-          router.replace('/' as any);
+          router.replace('/');
         }, 1000);
       } else {
         Toast.show({ type: 'error', text1: '保存失败', text2: '请重试' });
@@ -803,7 +803,7 @@ export default function TicketUploadScreen() {
     >
       {/* Header */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.replace('/' as any)} style={styles.backBtn}>
+        <TouchableOpacity onPress={() => router.replace('/')} style={styles.backBtn}>
           <FontAwesome6 name="chevron-left" size={16} color={theme.textPrimary} />
         </TouchableOpacity>
         <ThemedText variant="h4" color={theme.textPrimary}>新建票据</ThemedText>

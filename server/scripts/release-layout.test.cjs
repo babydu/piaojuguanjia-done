@@ -103,8 +103,8 @@ test("Android Release requires an explicit signing key and uses the next version
     join(repositoryRoot, "client/android/app/src/main/java/com/ticketkeeper/app/MainActivity.kt"),
     "utf8",
   );
-  assert.match(gradle, /versionCode 2/);
-  assert.match(gradle, /versionName "1\.0\.1"/);
+  assert.match(gradle, /versionCode 3/);
+  assert.match(gradle, /versionName "1\.0\.2"/);
   assert.match(gradle, /hasReleaseSigningConfig/);
   assert.match(gradle, /rootProject\.file\(releaseKeystoreFile\)/);
   assert.match(gradle, /throw new GradleException\('Release 构建缺少正式签名配置/);

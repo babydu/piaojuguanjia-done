@@ -166,6 +166,7 @@ jest.mock('expo-crypto', () => {
 }, { virtual: true });
 
 jest.mock('@react-native-async-storage/async-storage', () => ({}), { virtual: true });
+jest.mock('expo-sqlite');
 
 const TEST_TIMEOUT = 10_000;
 
@@ -231,6 +232,8 @@ describe('启动链集成（内存文件系统）', () => {
     mockDirs.clear();
     jest.resetModules();
     jest.clearAllMocks();
+    const sqliteMock = jest.requireMock('expo-sqlite') as typeof import('../../__mocks__/expo-sqlite');
+    sqliteMock.mockSqliteControls.reset();
   });
 
   it(
@@ -341,6 +344,61 @@ describe('启动链集成（内存文件系统）', () => {
       expect(detail?.images[0].localPath).toBe('images/original_0.jpg');
       const uri = storage.getTicketImageUri('ticket-legacy', 'images/original_0.jpg');
       expect(uri).toBe('file:///docs/TicketManager/tickets/ticket-legacy/images/original_0.jpg');
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    'SQLite 影子索引与 JSON 同步，数据库故障时票据操作继续走 JSON',
+    async () => {
+      const sqliteMock = jest.requireMock('expo-sqlite') as typeof import('../../__mocks__/expo-sqlite');
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const { SqliteTicketIndexStore } = require('./SqliteTicketIndexStore') as typeof import('./SqliteTicketIndexStore');
+      const service = new LocalTicketService();
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      sqliteMock.mockSqliteControls.failNextWrite();
+
+      try {
+        const created = await service.createTicket({ title: 'JSON 降级票据', isPrivate: false }, []);
+        const jsonIndex = await service.getTicketIndex();
+        const databasePath = 'file:///docs/TicketManager/ticket-index.sqlite';
+        expect(sqliteMock.mockSqliteControls.openPaths()).toContain(databasePath);
+        expect(jsonIndex.tickets.some(item => item.id === created.id)).toBe(true);
+        expect((await service.getTicket(created.id))?.title).toBe('JSON 降级票据');
+        expect(warnSpy).toHaveBeenCalledWith(
+          '[LocalStorage] SQLite 影子索引不可用，继续使用 JSON 主存储:',
+          expect.any(Error),
+        );
+      } finally {
+        warnSpy.mockRestore();
+      }
+
+      // 新服务实例重新启用影子索引，验证启动时能从权威 JSON 重建。
+      const recoveredService = new LocalTicketService();
+      await recoveredService.initialize();
+      const shadow = new SqliteTicketIndexStore('file:///docs/TicketManager');
+      expect((await shadow.getAll()).tickets).toEqual((await recoveredService.getTicketIndex()).tickets);
+      await shadow.close();
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '用户切换关闭旧影子库并为新用户使用独立数据库',
+    async () => {
+      const sqliteMock = jest.requireMock('expo-sqlite') as typeof import('../../__mocks__/expo-sqlite');
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      await service.createTicket({ title: '游客票据', isPrivate: false }, []);
+
+      await service.setOwnerId('user-a');
+      await service.createTicket({ title: '用户票据', isPrivate: false }, []);
+
+      expect(sqliteMock.mockSqliteControls.openPaths()).toEqual(expect.arrayContaining([
+        'file:///docs/TicketManager/ticket-index.sqlite',
+        'file:///docs/TicketManager/user-a/ticket-index.sqlite',
+      ]));
+      expect((await service.getTickets()).map(ticket => ticket.title)).toEqual(['用户票据']);
     },
     TEST_TIMEOUT,
   );
@@ -655,6 +713,10 @@ describe('启动链集成（内存文件系统）', () => {
       });
       expect(mockDirs.has(previousDir)).toBe(true);
       expect(StagedRestoreRollbackError).toBeDefined();
+      const { SqliteTicketIndexStore } = require('./SqliteTicketIndexStore') as typeof import('./SqliteTicketIndexStore');
+      const shadow = new SqliteTicketIndexStore(service.getBaseDir());
+      expect((await shadow.getAll()).tickets).toEqual((await service.getTicketIndex()).tickets);
+      await shadow.close();
     },
     TEST_TIMEOUT,
   );
