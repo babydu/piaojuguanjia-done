@@ -64,7 +64,6 @@ interface Ticket {
   };
   // 本地票据标识
   isLocal?: boolean;
-  isCloudSynced?: boolean;
 }
 
 /** 灯箱内可缩放图片：双指捏合缩放、拖动平移、双击放大/复位 */
@@ -287,7 +286,6 @@ export default function TicketDetailScreen() {
                 name: localData.collectionName,
               } : undefined,
               isLocal: true,
-              isCloudSynced: localData.isCloudSynced,
             };
             
             if (ticketData.isPrivate && !privacyUnlocked && !isPrivacySessionUnlocked()) {
@@ -353,14 +351,14 @@ export default function TicketDetailScreen() {
     setShowDeleteConfirm(false);
     
     try {
-      // 统一使用 unifiedStorageService 删除，会自动处理本地和云端
+      // 本地个人版将票据移入回收站，不执行任何云端删除。
       const deleted = await unifiedStorageService.deleteTicket(ticket.id);
       
       if (deleted) {
         Toast.show({ 
           type: 'success', 
           text1: '删除成功', 
-          text2: ticket.isCloudSynced ? '票据已移至回收站' : '票据已删除', 
+          text2: '票据已移至回收站',
           position: 'top' 
         });
         setTimeout(() => router.back(), 500);
@@ -369,7 +367,7 @@ export default function TicketDetailScreen() {
       }
     } catch (error) {
       console.error('删除票据失败:', error);
-      Toast.show({ type: 'error', text1: '删除失败', text2: '请检查网络后重试' });
+      Toast.show({ type: 'error', text1: '删除失败', text2: '请稍后重试' });
     } finally {
       setIsDeleting(false);
     }

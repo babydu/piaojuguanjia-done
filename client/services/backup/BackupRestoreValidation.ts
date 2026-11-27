@@ -62,3 +62,62 @@ export function validateBackupArchiveSize(entries: Record<string, ArchiveEntry>)
     }
   }
 }
+
+type LegacyTicketFields = {
+  isCloudSynced?: unknown;
+  cloudId?: unknown;
+  lastSyncAt?: unknown;
+  tagIds?: unknown;
+};
+
+export type RestoredLegacyTicketFields = {
+  isCloudSynced: boolean;
+  cloudId?: string;
+  lastSyncAt?: string;
+  tagIds?: string[];
+};
+
+function boundedCompatString(value: unknown, maxLength: number): string | undefined {
+  return typeof value === 'string' && value.length > 0 && value.length <= maxLength ? value : undefined;
+}
+
+export type RestoredLegacyCloudFields = {
+  isCloudSynced: boolean;
+  cloudId?: string;
+};
+
+/** 清洗旧合集、标签和票据共用的历史云字段；不触发任何云端操作。 */
+export function readRestoredLegacyCloudFields(value: unknown): RestoredLegacyCloudFields {
+  const fields = value && typeof value === 'object' ? value as Record<string, unknown> : {};
+  return {
+    isCloudSynced: fields.isCloudSynced === true,
+    cloudId: boundedCompatString(fields.cloudId, 512),
+  };
+}
+
+/** 旧备份中的云字段不再参与业务，但恢复时必须有界保留，避免兼容数据被静默丢弃。 */
+export function readRestoredLegacyTicketFields(ticket: LegacyTicketFields): RestoredLegacyTicketFields {
+  const lastSyncAt = typeof ticket.lastSyncAt === 'string' ? Date.parse(ticket.lastSyncAt) : Number.NaN;
+  const tagIds = Array.isArray(ticket.tagIds)
+    ? ticket.tagIds
+        .filter((value): value is string => typeof value === 'string' && value.length > 0 && value.length <= 200)
+        .slice(0, 1000)
+    : [];
+
+  return {
+    ...readRestoredLegacyCloudFields(ticket),
+    lastSyncAt: Number.isFinite(lastSyncAt) && lastSyncAt <= Date.now()
+      ? new Date(lastSyncAt).toISOString()
+      : undefined,
+    tagIds: tagIds.length > 0 ? tagIds : undefined,
+  };
+}
+
+export function readRestoredLegacyImageFields(image: unknown): { cloudUrl?: string; cloudThumbnailUrl?: string } {
+  if (!image || typeof image !== 'object') return {};
+  const value = image as Record<string, unknown>;
+  return {
+    cloudUrl: boundedCompatString(value.cloudUrl, 2048),
+    cloudThumbnailUrl: boundedCompatString(value.cloudThumbnailUrl, 2048),
+  };
+}

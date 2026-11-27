@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+import * as FileSystem from 'expo-file-system/legacy';
 import type { WebDavBackupConfig } from '@/services/local-storage/types';
 import { Base64 } from 'js-base64';
 import { getEndpointCredential } from '@/services/security/SecureCredentialStore';
@@ -5,11 +7,22 @@ import { getEndpointCredential } from '@/services/security/SecureCredentialStore
 const MAX_AUTO_BACKUP_INTERVAL_HOURS = 24 * 30;
 const UPLOAD_TIMEOUT_MS = 180_000;
 const BACKUP_FILE_PATTERN = /^ticket-backup-[0-9T-]+\.ticketbackup$/;
+const UPLOAD_TIMED_OUT = Symbol('WebDAV upload timed out');
+const UPLOAD_CANCELLATION_FAILED = Symbol('WebDAV upload cancellation failed');
 
-export interface WebDavBackupUpload {
-  fileName: string;
-  payload: string;
+export class WebDavUploadStateUnknownError extends Error {
+  constructor() {
+    super('WebDAV 上传状态未知，请确认远端文件后再重试');
+    this.name = 'WebDavUploadStateUnknownError';
+  }
 }
+
+export type WebDavBackupUpload = {
+  fileName: string;
+} & (
+  | { payload: string; fileUri?: never }
+  | { payload?: never; fileUri: string }
+);
 
 export function validateWebDavConfig(config: WebDavBackupConfig): WebDavBackupConfig {
   let parsedUrl: URL;
@@ -53,7 +66,14 @@ export function shouldAttemptAutoBackup(config: WebDavBackupConfig, now: Date = 
 }
 
 function validateWebDavBackupUpload(upload: WebDavBackupUpload): void {
-  if (!BACKUP_FILE_PATTERN.test(upload.fileName) || upload.payload.length === 0) {
+  const hasPayload = upload.payload !== undefined;
+  const hasFileUri = upload.fileUri !== undefined;
+  if (
+    !BACKUP_FILE_PATTERN.test(upload.fileName)
+    || hasPayload === hasFileUri
+    || (upload.payload !== undefined && upload.payload.length === 0)
+    || (upload.fileUri !== undefined && !upload.fileUri.startsWith('file://'))
+  ) {
     throw new Error('备份清单无效');
   }
 }
@@ -78,6 +98,67 @@ function buildRemoteDirectoryUrls(config: WebDavBackupConfig): string[] {
     urls.push(next.toString());
   }
   return urls;
+}
+
+async function putWebDavFileUri(
+  url: string,
+  fileUri: string,
+  authorization: string,
+): Promise<void> {
+  let task: ReturnType<typeof FileSystem.createUploadTask> | undefined;
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    task = FileSystem.createUploadTask(url, fileUri, {
+      httpMethod: 'PUT',
+      // 省略 uploadType 时 Expo 默认 BINARY_CONTENT，直接发送文件流。
+      headers: {
+        Authorization: authorization,
+        'Content-Type': 'application/octet-stream',
+      },
+    });
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timeoutId = setTimeout(() => {
+        // Await native cancellation before rejecting so no upload keeps running
+        // in the background after the caller receives the timeout error.
+        task!.cancelAsync().then(
+          () => reject(UPLOAD_TIMED_OUT),
+          () => reject(UPLOAD_CANCELLATION_FAILED),
+        );
+      }, UPLOAD_TIMEOUT_MS);
+    });
+    const response = await Promise.race([task.uploadAsync(), timeout]);
+    if (response && response.status >= 200 && response.status < 300) {
+      return;
+    }
+    if (response && (response.status === 401 || response.status === 403)) {
+      throw new Error('WebDAV 身份验证失败');
+    }
+    if (response) {
+      throw new Error(`WebDAV 上传失败 (${response.status})`);
+    }
+    throw UPLOAD_TIMED_OUT;
+  } catch (error) {
+    if (error === UPLOAD_CANCELLATION_FAILED) {
+      throw new WebDavUploadStateUnknownError();
+    }
+    if (error === UPLOAD_TIMED_OUT) {
+      throw new Error('WebDAV 连接失败');
+    }
+    if (error instanceof Error && (error.message === 'WebDAV 身份验证失败' || error.message.startsWith('WebDAV 上传失败'))) {
+      throw error;
+    }
+    if (task) {
+      try {
+        await task.cancelAsync();
+      } catch {
+        // The native task may still be running; do not invite an immediate retry.
+        throw new WebDavUploadStateUnknownError();
+      }
+    }
+    throw new Error('WebDAV 连接失败');
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
+  }
 }
 
 async function putWebDavFile(
@@ -146,6 +227,9 @@ export async function uploadWebDavBackup(config: WebDavBackupConfig, upload: Web
     throw new Error('WebDAV 备份未启用');
   }
   validateWebDavBackupUpload(upload);
+  if (upload.fileUri !== undefined && Platform.OS === 'web') {
+    throw new Error('Web 端不支持从本地文件 URI 上传备份');
+  }
 
   const password = await getEndpointCredential('webdav-password', validatedConfig.serverUrl);
   if (!password) {
@@ -156,10 +240,10 @@ export async function uploadWebDavBackup(config: WebDavBackupConfig, upload: Web
   for (const directoryUrl of buildRemoteDirectoryUrls(validatedConfig)) {
     await ensureWebDavDirectory(directoryUrl, authorization);
   }
-  await putWebDavFile(
-    buildRemoteUrl(validatedConfig, upload.fileName),
-    authorization,
-    upload.payload,
-    'application/octet-stream',
-  );
+  const url = buildRemoteUrl(validatedConfig, upload.fileName);
+  if (upload.fileUri !== undefined) {
+    await putWebDavFileUri(url, upload.fileUri, authorization);
+    return;
+  }
+  await putWebDavFile(url, authorization, upload.payload, 'application/octet-stream');
 }

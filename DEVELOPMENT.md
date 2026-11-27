@@ -1,7 +1,7 @@
 # 票夹管家 - 开发说明
 
 > 版本：1.0.2
-> 更新：2026-11-27（SQLite 影子索引、依赖瘦身与正式签名验证批次）
+> 更新：2026-11-28（L17 云端遗留清理、P4 原生流式备份与最终复盘修复）
 
 本文档面向接续开发的开发者，说明如何搭建环境、运行、验证、构建与发布。项目整体报告见 [DEVELOPMENT_REPORT.md](./DEVELOPMENT_REPORT.md)。
 
@@ -129,15 +129,15 @@ ANDROID_HOME=/usr/lib/android-sdk \
 
 ### 权限治理
 
-最终 Manifest 保留：CAMERA、INTERNET、READ_EXTERNAL_STORAGE、ACCESS_COARSE_LOCATION、VIBRATE。敏感权限通过 `app.config.ts` 的 `blockedPermissions` + Manifest `tools:node="remove"` 双保险移除。新增第三方库后请复核 Manifest merge 结果。
+最终 Manifest 保留：CAMERA、INTERNET、ACCESS_NETWORK_STATE、READ_EXTERNAL_STORAGE（maxSdkVersion=32）、ACCESS_COARSE_LOCATION、ACCESS_FINE_LOCATION、VIBRATE。敏感权限通过 `app.config.ts` 的 `blockedPermissions` + Manifest `tools:node="remove"` 双保险移除。新增第三方库后请复核 Manifest merge 结果。
 
 > 提示：`app.config.ts` 的 `blockedPermissions` 与 `AndroidManifest.xml` 均已去掉 `ACCESS_FINE_LOCATION` 的 `tools:node="remove"`（H3）。
 
 ## 测试
 
-Jest（preset `jest-expo`）。当前基线：18 套件 / 110 用例。关键覆盖：
+Jest（preset `jest-expo`）。当前基线：21 套件 / 181 用例。关键覆盖：
 
-- 加密备份 v1/v2 与参数绑定、WebDAV 校验、恢复限额
+- 旧加密备份 v1/v2 与参数绑定、TKB3 流式加解密/ZIP 边界、WebDAV 原生文件任务、恢复限额
 - 本地存储门面（只走本地、不触发网络）、启动自愈链、独占写队列、设置规范化、标签规范化
 - SQLite 影子索引批量替换、事务回滚、私密占位、per-owner 隔离及故障降级
 - LLM 配置/清洗/超时、本地 OCR 编排、标签推荐
@@ -148,11 +148,12 @@ Jest（preset `jest-expo`）。当前基线：18 套件 / 110 用例。关键覆
 
 ## 已知问题速览
 
-详见 `DEVELOPMENT_REPORT.md` 第 11–13 节。H 系列、M1–M5/M7–M15、L16/L18、P11 与 11.8/11.9 加固已落地。仍开放：
+详见 `DEVELOPMENT_REPORT.md` 第 11–13 节。H 系列、M1–M15、L16/L17/L18、P4（原生）、P11 与 11.8/11.9 加固已落地。仍开放：
 
-- P4 备份全量驻留内存（流式化见报告 16.4）
-- P6 主线程 AEAD + Base64
-- L17 云端遗留死代码链
+- P6 主线程 AEAD + Base64；CRC/PBKDF2/AEAD 仍占 JS 线程
+- 旧备份读取、私密单图加密和票据元数据仍有整文件/随规模增长成本
+- 原生 FileHandle 与大备份仍需真机、低存储和中断场景验收
+- 跨版本注意：旧 App 不能读取原生端新生成的 `TKB3` 备份，新 App 可读新旧备份
 
 ## 历史云端兼容层维护提示
 

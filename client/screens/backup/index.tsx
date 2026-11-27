@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useFocusEffect } from 'expo-router';
 import {
   ScrollView,
@@ -32,6 +32,9 @@ import { localTicketService, StagedRestoreRollbackError, type LocalTicketMutatio
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Crypto from 'expo-crypto';
 import { decryptBackupPayload, encryptBackupPayload, wrapPlainBackupPayload, isEncryptedBackupEnvelope, isPlainBackupEnvelope, MIN_BACKUP_PASSWORD_LENGTH, MIN_IMPORT_BACKUP_PASSWORD_LENGTH, type EncryptedBackupEnvelope } from '@/services/backup/BackupCryptoService';
+import { createBackupWriter, openBackupFile, BackupStreamReader } from '@/services/backup/BackupStreamService';
+import { NativeBackupFileAdapter } from '@/services/backup/NativeBackupFileAdapter';
+import { downloadBackupInBrowser } from '@/services/backup/WebBackupDownload';
 import { encryptFile } from '@/services/security/PrivateStorageCryptoService';
 import { isPrivacySessionUnlocked } from '@/services/security/PrivacySession';
 import { normalizeTagNames } from '@/services/local-storage/tag-utils';
@@ -42,17 +45,22 @@ import {
   validateBackupExportCounts,
   validateBackupExportEntrySize,
   validateBackupExportMetadataSize,
+  readRestoredLegacyCloudFields,
+  readRestoredLegacyImageFields,
+  readRestoredLegacyTicketFields,
   MAX_BACKUP_TICKETS,
   MAX_BACKUP_IMAGES,
 } from '@/services/backup/BackupRestoreValidation';
 import {
   shouldAttemptAutoBackup,
   uploadWebDavBackup,
+  WebDavUploadStateUnknownError,
 } from '@/services/backup/WebDavBackupService';
 import { createStyles } from './styles';
 
 const EncodingType = FileSystem.EncodingType;
 const cacheDirectory = FileSystem.cacheDirectory;
+const nativeBackupFileAdapter = new NativeBackupFileAdapter();
 
 // 备份文件版本（升级版本号以支持备份范围标识）
 const BACKUP_VERSION = 2;
@@ -89,18 +97,27 @@ interface BackupData {
   tags: LocalTag[];
 }
 
-interface PendingWebDavUpload {
+type PendingWebDavUpload = {
   fileName: string;
-  payload: string;
   ticketCount: number;
   imageCount: number;
-}
+  directoryUri?: string;
+} & ({ fileUri: string; payload?: never } | { payload: string; fileUri?: never });
 
 interface PendingImportFile {
-  encryptedContent: string;
+  uri: string;
   name?: string;
   size?: number | null;
+  stream: boolean;
 }
+
+type PendingRestoreConfirmation = {
+  backupData: BackupData;
+  archive: JSZip | BackupStreamReader;
+  manifest: BackupManifest;
+  isPlain: boolean;
+  sourceUri?: string;
+};
 
 const BACKUP_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_BACKUP_COLLECTIONS = 10_000;
@@ -146,6 +163,13 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: s
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+function getWebDavFailureDetails(error: unknown, fileName: string): string {
+  if (error instanceof WebDavUploadStateUnknownError) {
+    return `远端备份文件: ${fileName}。上传状态未知，请先在 WebDAV 服务端确认该文件是否已存在，再决定是否重试，避免重复上传。`;
+  }
+  return `远端备份文件: ${fileName}。可稍后重试上传。`;
 }
 
 function getExpectedImagePath(ticket: LocalTicket, imageIndex: number): string {
@@ -199,11 +223,16 @@ function validateBackup(manifest: unknown, data: unknown): asserts manifest is B
   }
 }
 
-function validateBackupArchive(zip: JSZip, data: BackupData): void {
+function expectedBackupPaths(data: BackupData): Set<string> {
   const expectedPaths = new Set(['manifest.json', 'data.json']);
   for (const ticket of data.tickets) {
     ticket.images.forEach((_, imageIndex) => expectedPaths.add(getExpectedImagePath(ticket, imageIndex)));
   }
+  return expectedPaths;
+}
+
+function validateBackupArchive(zip: JSZip, data: BackupData): void {
+  const expectedPaths = expectedBackupPaths(data);
   for (const [path, entry] of Object.entries(zip.files)) {
     if (entry.dir) continue;
     if (!expectedPaths.has(path) || path.includes('..') || path.startsWith('/')) {
@@ -213,6 +242,17 @@ function validateBackupArchive(zip: JSZip, data: BackupData): void {
   validateBackupArchiveSize(zip.files);
   for (const path of expectedPaths) {
     if (!zip.file(path)) throw new Error('备份缺少声明的图片文件');
+  }
+}
+
+function validateStreamArchive(archive: BackupStreamReader, data: BackupData): void {
+  const expectedPaths = expectedBackupPaths(data);
+  const actualPaths = archive.listEntryNames();
+  if (actualPaths.length !== expectedPaths.size || actualPaths.some(path => !expectedPaths.has(path))) {
+    throw new Error('备份包含未声明的文件');
+  }
+  for (const path of expectedPaths) {
+    if (!actualPaths.includes(path)) throw new Error('备份缺少声明的图片文件');
   }
 }
 
@@ -239,6 +279,8 @@ export default function BackupScreen() {
   const [showImportPasswordModal, setShowImportPasswordModal] = useState(false);
   const [pendingImportFile, setPendingImportFile] = useState<PendingImportFile | null>(null);
   const [importPassword, setImportPassword] = useState('');
+  const [importSubmitting, setImportSubmitting] = useState(false);
+  const [restoreConfirmation, setRestoreConfirmation] = useState<PendingRestoreConfirmation | null>(null);
   const [pendingWebDavUpload, setPendingWebDavUpload] = useState<PendingWebDavUpload | null>(null);
   
   // 备份进度
@@ -252,6 +294,47 @@ export default function BackupScreen() {
     message: string;
     details?: string;
   } | null>(null);
+  const pendingWebDavUploadRef = useRef<PendingWebDavUpload | null>(null);
+  const activeWebDavUploadRef = useRef<Promise<void> | null>(null);
+  const webDavUploadSubmissionRef = useRef(false);
+  const importSubmissionRef = useRef(false);
+  const restoreSubmissionRef = useRef(false);
+  const retainedBackupFilesRef = useRef(new Set<string>());
+  const updatePendingWebDavUpload = useCallback((upload: PendingWebDavUpload | null) => {
+    pendingWebDavUploadRef.current = upload;
+    setPendingWebDavUpload(upload);
+  }, []);
+  const discardPendingWebDavUpload = useCallback(async () => {
+    const activeUpload = activeWebDavUploadRef.current;
+    if (activeUpload) await activeUpload.catch(() => undefined);
+    const pending = pendingWebDavUploadRef.current;
+    pendingWebDavUploadRef.current = null;
+    setPendingWebDavUpload(null);
+    const cleanupPath = pending?.directoryUri ?? pending?.fileUri;
+    if (cleanupPath) {
+      await FileSystem.deleteAsync(cleanupPath, { idempotent: true }).catch(error => {
+        console.error('[Backup] 清理待上传备份失败:', error);
+      });
+    }
+  }, []);
+  const closeResultModal = useCallback(() => {
+    void discardPendingWebDavUpload();
+    setShowResult(false);
+  }, [discardPendingWebDavUpload]);
+
+  useEffect(() => () => {
+    const cleanup = () => {
+      const pending = pendingWebDavUploadRef.current;
+      const cleanupPath = pending?.directoryUri ?? pending?.fileUri;
+      if (cleanupPath) void FileSystem.deleteAsync(cleanupPath, { idempotent: true }).catch(error => {
+        console.error('[Backup] 卸载时清理待上传备份失败:', error);
+      });
+    };
+    const activeUpload = activeWebDavUploadRef.current;
+    // 原生上传可能仍在读取文件；必须等任务结算后才能清理，避免制造状态未知。
+    if (activeUpload) void activeUpload.catch(() => undefined).finally(cleanup);
+    else cleanup();
+  }, []);
 
   // 加载统计数据
   const loadStats = useCallback(async () => {
@@ -309,24 +392,28 @@ export default function BackupScreen() {
   };
 
   const updateWebDavSyncStatus = useCallback(async (
+    mutation: LocalTicketMutationContext,
     lastError?: string,
     lastSuccessAt?: string,
     lastAttemptAt: string = new Date().toISOString(),
   ) => {
     const settings = await unifiedStorageService.getSettings();
     if (!settings.webdav) return;
-    await unifiedStorageService.updateSettings({
+    await unifiedStorageService.updateSettingsWithinMutation({
       webdav: {
         ...settings.webdav,
         lastAttemptAt,
         lastSuccessAt,
         lastError,
       },
-    });
+    }, mutation);
   }, []);
 
-  const uploadBackupToWebDav = useCallback(async (upload: PendingWebDavUpload, exclusiveAlreadyHeld = false) => {
-    const performUpload = async () => {
+  const uploadBackupToWebDav = useCallback(async (
+    upload: PendingWebDavUpload,
+    exclusiveMutation?: LocalTicketMutationContext,
+  ) => {
+    const performUpload = async (mutation: LocalTicketMutationContext) => {
       const settings = await unifiedStorageService.getSettings();
       const webdav = settings.webdav;
       if (!webdav?.enabled) {
@@ -336,21 +423,42 @@ export default function BackupScreen() {
       try {
         setProgress({ current: 0, total: 0, stage: '上传加密备份...' });
         await yieldToUi();
-        await uploadWebDavBackup(webdav, {
-          fileName: upload.fileName,
-          payload: upload.payload,
-        });
-        await updateWebDavSyncStatus(undefined, new Date().toISOString(), attemptAt);
+        await uploadWebDavBackup(webdav, upload.fileUri !== undefined
+          ? { fileName: upload.fileName, fileUri: upload.fileUri }
+          : { fileName: upload.fileName, payload: upload.payload });
       } catch (error) {
         const message = error instanceof Error ? error.message : '上传失败，请检查连接与 WebDAV 配置';
-        await updateWebDavSyncStatus(message, webdav.lastSuccessAt, attemptAt);
+        await updateWebDavSyncStatus(mutation, message, webdav.lastSuccessAt, attemptAt).catch(statusError => {
+          console.error('[Backup] 保存 WebDAV 失败状态失败:', statusError);
+        });
+        if (error instanceof WebDavUploadStateUnknownError) throw error;
         throw new Error(message);
       }
+
+      // 远端已经确认成功；本地清理和状态保存失败不能把它误报成可重试的上传失败。
+      if (upload.fileUri) {
+        await FileSystem.deleteAsync(upload.fileUri, { idempotent: true }).catch(error => {
+          console.error('[Backup] 清理已上传备份失败:', error);
+        });
+      }
+      if (upload.directoryUri) {
+        await FileSystem.deleteAsync(upload.directoryUri, { idempotent: true }).catch(error => {
+          console.error('[Backup] 清理已上传备份目录失败:', error);
+        });
+      }
+      await updateWebDavSyncStatus(mutation, undefined, new Date().toISOString(), attemptAt).catch(error => {
+        console.error('[Backup] 保存 WebDAV 成功状态失败:', error);
+      });
     };
-    if (exclusiveAlreadyHeld) {
-      await performUpload();
-    } else {
-      await runExclusive('上传备份', performUpload);
+
+    const operation = exclusiveMutation
+      ? performUpload(exclusiveMutation)
+      : runExclusive('上传备份', performUpload);
+    activeWebDavUploadRef.current = operation;
+    try {
+      await operation;
+    } finally {
+      if (activeWebDavUploadRef.current === operation) activeWebDavUploadRef.current = null;
     }
   }, [runExclusive, updateWebDavSyncStatus]);
 
@@ -370,11 +478,11 @@ export default function BackupScreen() {
     }
 
     setExporting(true);
-    setPendingWebDavUpload(null);
+    await discardPendingWebDavUpload();
     setProgress({ current: 0, total: 0, stage: '准备数据...' });
 
     try {
-      await runExclusive('备份数据', async () => {
+      await runExclusive('备份数据', async mutation => {
       const settings = await unifiedStorageService.getSettings();
       const webdav = settings.webdav;
       const shouldAutoUpload = Boolean(webdav?.enabled && webdav.uploadAfterLocalBackup);
@@ -402,7 +510,107 @@ export default function BackupScreen() {
 
       setProgress({ current: 0, total: totalImages, stage: '打包票据数据...' });
 
-      // 2. 创建 Zip 文件
+      // 原生端使用随机访问文件：图片按 256 KiB 复制，ZIP 与密文都不经过整包 Base64/React state。
+      let processedImages = 0;
+      let sourceImageBytes = 0;
+      if (Platform.OS !== 'web') {
+        const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        const fileName = `ticket-backup-${timestamp}${BACKUP_FILE_EXTENSION}`;
+        const tempDirectory = `${cacheDirectory}ticketkeeper-${Crypto.randomUUID()}/`;
+        const tempPath = `${tempDirectory}${fileName}`;
+        await FileSystem.makeDirectoryAsync(tempDirectory, { intermediates: true });
+        let writer: Awaited<ReturnType<typeof createBackupWriter>> | undefined;
+        let archiveVerified = false;
+        try {
+          const manifest: BackupManifest = {
+            version: BACKUP_VERSION,
+            appName: '票夹管家',
+            exportedAt: new Date().toISOString(),
+            ticketCount: totalTickets,
+            imageCount: totalImages,
+            platform: Platform.OS,
+            backupSource: 'local',
+            backupTimeRange: timeRange,
+          };
+          const backupData: BackupData = {
+            tickets: tickets.map(ticket => ({ ...ticket, localPath: undefined })),
+            collections,
+            tags,
+          };
+          const manifestJson = JSON.stringify(manifest, null, 2);
+          const backupDataJson = JSON.stringify(backupData, null, 2);
+          validateBackupExportMetadataSize(backupDataJson);
+          validateBackup(manifest, backupData);
+          writer = await createBackupWriter(nativeBackupFileAdapter, tempPath, backupPassword || undefined, {
+            onProgress: item => {
+              const percent = item.totalBytes ? Math.round(item.completedBytes / item.totalBytes * 100) : 0;
+              const stage = item.phase === 'verifying' ? `校验备份完整性 ${percent}%`
+                : item.phase === 'writing' && item.entryName?.startsWith('images/') ? `打包图片 ${percent}%`
+                  : item.phase === 'writing' ? `生成备份文件 ${percent}%` : '正在加密备份...';
+              setProgress({ current: 0, total: 0, stage });
+            },
+          });
+          await writer.addText('manifest.json', manifestJson);
+          await writer.addText('data.json', backupDataJson);
+          for (const ticket of tickets) {
+            for (let index = 0; index < ticket.images.length; index++) {
+              const image = ticket.images[index];
+              setProgress({ current: processedImages + 1, total: totalImages, stage: `读取图片 ${processedImages + 1}/${totalImages}` });
+              await yieldToUi();
+              const imageUri = await withTimeout(localTicketService.resolveTicketImageUri(ticket.id, image.localPath), 30000, `读取图片路径超时 ${ticket.id}/${image.localPath}`);
+              const info = await withTimeout(FileSystem.getInfoAsync(imageUri), 30000, `检查图片信息超时 ${ticket.id}/${image.localPath}`);
+              if (!info.exists || typeof info.size !== 'number') throw new Error('备份图片不存在或大小未知');
+              sourceImageBytes += info.size;
+              validateBackupExportSourceSize(sourceImageBytes);
+              validateBackupExportEntrySize(info.size);
+              await writer.addFileFromPath(getExpectedImagePath(ticket, index), imageUri, info.size);
+              processedImages++;
+              await yieldToUi();
+            }
+          }
+          await writer.closeAndVerify();
+          archiveVerified = true;
+          writer = undefined;
+          const outputInfo = await FileSystem.getInfoAsync(tempPath);
+          if (!outputInfo.exists) throw new Error('备份文件写入失败');
+          validateBackupImportFileSize(outputInfo.size);
+          if (!(await Sharing.isAvailableAsync())) throw new Error('分享功能不可用');
+          setProgress({ current: 0, total: 0, stage: '准备本地备份文件...' });
+          await Sharing.shareAsync(tempPath, { mimeType: 'application/octet-stream', dialogTitle: '保存备份文件', UTI: 'public.data' });
+          const upload = { fileName, fileUri: tempPath, directoryUri: tempDirectory, ticketCount: totalTickets, imageCount: processedImages } satisfies PendingWebDavUpload;
+          if (shouldAutoUpload) {
+            try {
+              await uploadBackupToWebDav(upload, mutation);
+              setResultData({ success: true, title: '备份并上传成功', message: `已备份 ${totalTickets} 张票据，${processedImages} 张图片`, details: `本地文件和 WebDAV 远端文件均已生成：${fileName}` });
+            } catch (error) {
+              updatePendingWebDavUpload(upload);
+              setResultData({ success: true, title: '本地备份成功', message: `已导出 ${totalTickets} 张票据，${processedImages} 张图片`, details: `${error instanceof Error ? error.message : 'WebDAV 上传失败'}。${getWebDavFailureDetails(error, upload.fileName)}` });
+            }
+          } else {
+            if (webdav?.enabled) {
+              updatePendingWebDavUpload(upload);
+            } else {
+              await FileSystem.deleteAsync(tempDirectory, { idempotent: true }).catch(error => {
+                console.error('[Backup] 清理本地备份缓存失败:', error);
+              });
+            }
+            setResultData({ success: true, title: '备份成功', message: `已导出 ${totalTickets} 张票据，${processedImages} 张图片`, details: webdav?.enabled ? `备份文件: ${fileName}。如需远端冗余保存，可继续上传到 WebDAV。` : `备份文件: ${fileName}` });
+          }
+          setShowResult(true);
+          return;
+        } catch (error) {
+          const verified = archiveVerified || writer?.isVerified === true;
+          await writer?.close().catch(() => undefined);
+          if (verified) {
+            console.error('[Backup] 备份已校验，后续保存或分享失败，保留缓存文件:', tempPath, error);
+            throw new Error('备份文件已通过完整性校验，但保存或分享未完成；已保留缓存副本，请重试导出');
+          }
+          await FileSystem.deleteAsync(tempDirectory, { idempotent: true }).catch(() => undefined);
+          throw error;
+        }
+      }
+
+      // 2. 创建 Zip 文件（Web 端保留浏览器下载路径）
       const zip = new JSZip();
 
       // 3. 添加 manifest
@@ -433,8 +641,6 @@ export default function BackupScreen() {
 
       // 5. 添加本地图片
       const imagesFolder = zip.folder('images');
-      let processedImages = 0;
-      let sourceImageBytes = 0;
       
       // 本地票据图片
       for (const ticket of tickets) {
@@ -536,69 +742,48 @@ export default function BackupScreen() {
        const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
        const fileName = `ticket-backup-${timestamp}${BACKUP_FILE_EXTENSION}`;
 
-       // 10. 保存到临时文件
-       const tempPath = `${cacheDirectory}${fileName}`;
+       // 10. Web 端通过浏览器 Blob 下载，不能使用 legacy FileSystem 或 file:// 分享。
+       setProgress({ current: 0, total: 0, stage: '准备本地备份文件...' });
+       await yieldToUi();
+       downloadBackupInBrowser(fileName, envelopePayload);
 
-       await FileSystem.writeAsStringAsync(tempPath, envelopePayload, {
-         encoding: EncodingType.UTF8,
-       });
+       const upload = {
+         fileName,
+         payload: envelopePayload,
+         ticketCount: totalTickets,
+         imageCount: processedImages,
+       } satisfies PendingWebDavUpload;
 
-       // 11. 分享文件
-      if (await Sharing.isAvailableAsync()) {
-        setProgress({ current: 0, total: 0, stage: '准备本地备份文件...' });
-        await yieldToUi();
-        await Sharing.shareAsync(tempPath, {
-          mimeType: 'application/octet-stream',
-          dialogTitle: '保存备份文件',
-          UTI: 'public.data',
-        });
-
-        const upload = {
-          fileName,
-          payload: envelopePayload,
-          ticketCount: totalTickets,
-          imageCount: processedImages,
-        } satisfies PendingWebDavUpload;
-
-        if (shouldAutoUpload) {
-          try {
-            await uploadBackupToWebDav(upload, true);
-            setResultData({
-              success: true,
-              title: '备份并上传成功',
-              message: `已备份 ${totalTickets} 张票据，${processedImages} 张图片`,
-              details: `本地文件和 WebDAV 远端文件均已生成：${fileName}`,
-            });
-          } catch (error) {
-            setPendingWebDavUpload(upload);
-            setResultData({
-              success: true,
-              title: '本地备份成功',
-              message: `已导出 ${totalTickets} 张票据，${processedImages} 张图片`,
-              details: `${error instanceof Error ? error.message : 'WebDAV 上传失败'}。您可以稍后重试上传。`,
-            });
-          }
-        } else {
-          if (webdav?.enabled) {
-            setPendingWebDavUpload(upload);
-          }
-          setResultData({
-            success: true,
-            title: '备份成功',
-            message: `已导出 ${totalTickets} 张票据，${processedImages} 张图片`,
-            details: webdav?.enabled
-              ? `备份文件: ${fileName}。如需远端冗余保存，可继续上传到 WebDAV。`
-              : `备份文件: ${fileName}`,
-          });
-        }
-        setShowResult(true);
-      } else {
-        Toast.show({ 
-          type: 'error', 
-          text1: '分享功能不可用', 
-          text2: '请检查设备设置' 
-        });
-      }
+       if (shouldAutoUpload) {
+         try {
+           await uploadBackupToWebDav(upload, mutation);
+           setResultData({
+             success: true,
+             title: '备份并上传成功',
+             message: `已备份 ${totalTickets} 张票据，${processedImages} 张图片`,
+             details: `本地文件和 WebDAV 远端文件均已生成：${fileName}`,
+           });
+         } catch (error) {
+           updatePendingWebDavUpload(upload);
+           setResultData({
+             success: true,
+             title: '本地备份成功',
+             message: `已导出 ${totalTickets} 张票据，${processedImages} 张图片`,
+             details: `${error instanceof Error ? error.message : 'WebDAV 上传失败'}。${getWebDavFailureDetails(error, upload.fileName)}`,
+           });
+         }
+       } else {
+         if (webdav?.enabled) updatePendingWebDavUpload(upload);
+         setResultData({
+           success: true,
+           title: '备份成功',
+           message: `已导出 ${totalTickets} 张票据，${processedImages} 张图片`,
+           details: webdav?.enabled
+             ? `备份文件: ${fileName}。如需远端冗余保存，可继续上传到 WebDAV。`
+             : `备份文件: ${fileName}`,
+         });
+       }
+       setShowResult(true);
       });
     } catch (error) {
       console.error('导出备份失败:', error);
@@ -681,12 +866,13 @@ export default function BackupScreen() {
   };
 
   const handleUploadPendingWebDav = async () => {
-    if (!pendingWebDavUpload || exporting) return;
+    if (!pendingWebDavUpload || exporting || webDavUploadSubmissionRef.current) return;
+    webDavUploadSubmissionRef.current = true;
     setShowResult(false);
     setExporting(true);
     try {
       await uploadBackupToWebDav(pendingWebDavUpload);
-      setPendingWebDavUpload(null);
+      updatePendingWebDavUpload(null);
       setResultData({
         success: true,
         title: 'WebDAV 上传成功',
@@ -700,7 +886,7 @@ export default function BackupScreen() {
         success: false,
         title: 'WebDAV 上传失败',
         message,
-        details: `远端备份文件: ${pendingWebDavUpload.fileName}。可稍后重试上传。`,
+        details: getWebDavFailureDetails(error, pendingWebDavUpload.fileName),
       });
       Toast.show({
         type: 'error',
@@ -709,63 +895,83 @@ export default function BackupScreen() {
       });
       setShowResult(true);
     } finally {
+      webDavUploadSubmissionRef.current = false;
       setExporting(false);
       setProgress({ current: 0, total: 0, stage: '' });
     }
   };
 
-  /**
-   * 从 base64 的 zip 内容解析并确认恢复（加密与明文备份共用）
-   */
-  const restoreFromBase64Content = async (base64Content: string, isPlain: boolean) => {
+  const releaseRestoreArchive = useCallback(async (archive: JSZip | BackupStreamReader, sourceUri?: string): Promise<boolean> => {
+    if (archive instanceof BackupStreamReader) {
+      try {
+        await archive.close();
+      } catch (error) {
+        console.error('[Backup] 关闭备份读取器失败:', error);
+        if (sourceUri) retainedBackupFilesRef.current.add(sourceUri);
+        Toast.show({ type: 'error', text1: '备份文件关闭失败', text2: '已保留缓存副本，请稍后重启应用让系统清理' });
+        return false;
+      }
+    }
+    if (sourceUri) {
+      retainedBackupFilesRef.current.delete(sourceUri);
+      await FileSystem.deleteAsync(sourceUri, { idempotent: true }).catch(error => {
+        console.error('[Backup] 清理备份缓存失败:', error);
+      });
+    }
+    return true;
+  }, []);
+
+  const confirmRestore = (
+    backupData: BackupData,
+    archive: JSZip | BackupStreamReader,
+    manifest: BackupManifest,
+    isPlain: boolean,
+    sourceUri?: string,
+  ) => {
+    setRestoreConfirmation({ backupData, archive, manifest, isPlain, sourceUri });
+  };
+
+  const cancelRestoreConfirmation = () => {
+    if (restoreSubmissionRef.current || !restoreConfirmation) return;
+    const pending = restoreConfirmation;
+    setRestoreConfirmation(null);
+    setImporting(false);
+    void releaseRestoreArchive(pending.archive, pending.sourceUri);
+  };
+
+  const submitRestoreConfirmation = () => {
+    if (restoreSubmissionRef.current || !restoreConfirmation) return;
+    restoreSubmissionRef.current = true;
+    const pending = restoreConfirmation;
+    setRestoreConfirmation(null);
+    void performRestore(pending.backupData, pending.archive, pending.manifest, pending.sourceUri)
+      .finally(() => { restoreSubmissionRef.current = false; });
+  };
+
+  const prepareStreamRestore = async (uri: string, password?: string, isPlain = false) => {
+    const archive = await openBackupFile(nativeBackupFileAdapter, uri, password);
     try {
-      setImporting(true);
-      Toast.show({ type: 'info', text1: '正在读取备份文件...', position: 'top' });
-
-      const zip = await JSZip.loadAsync(base64Content, { base64: true, checkCRC32: true });
-      validateBackupArchiveSize(zip.files);
-
-      // 读取 manifest
-      const manifestFile = zip.file('manifest.json');
-      if (!manifestFile) {
-        throw new Error('无效的备份文件：缺少 manifest.json');
-      }
-
-      const manifestContent = await manifestFile.async('string');
-      const manifest: BackupManifest = JSON.parse(manifestContent);
-
-      // 读取数据
-      const dataFile = zip.file('data.json');
-      if (!dataFile) {
-        throw new Error('无效的备份文件：缺少 data.json');
-      }
-
-      const dataContent = await dataFile.async('string');
-      const backupData: BackupData = JSON.parse(dataContent);
-
+      const manifest: BackupManifest = JSON.parse(await archive.readText('manifest.json'));
+      const backupData: BackupData = JSON.parse(await archive.readText('data.json'));
       validateBackup(manifest, backupData);
-      validateBackupArchive(zip, backupData);
-
-      // 确认导入
-      const securityNote = isPlain ? '\n\n注意：此备份未加密，请确认来源可信后再恢复。' : '';
-      const confirmMessage = `检测到 ${backupData.tickets.length} 张票据和 ${manifest.imageCount} 张图片。\n\n将进行增量恢复：新增缺失数据，更新较旧数据，保留现有数据。是否继续？${securityNote}`;
-
-      Alert.alert(
-        '增量恢复确认',
-        confirmMessage,
-        [
-          { text: '取消', style: 'cancel', onPress: () => setImporting(false) },
-          { 
-            text: '确认恢复', 
-            style: 'default',
-            onPress: () => performRestore(backupData, zip, manifest) 
-          },
-        ]
-      );
+      validateStreamArchive(archive, backupData);
+      confirmRestore(backupData, archive, manifest, isPlain, uri);
     } catch (error) {
-      setImporting(false);
+      await releaseRestoreArchive(archive, uri);
       throw error;
     }
+  };
+
+  /** 旧版 JSON + Base64 ZIP 信封仍可读取；只有这条兼容路径保留全量内存。 */
+  const restoreFromBase64Content = async (base64Content: string, isPlain: boolean, sourceUri?: string) => {
+    Toast.show({ type: 'info', text1: '正在读取备份文件...', position: 'top' });
+    const zip = await JSZip.loadAsync(base64Content, { base64: true, checkCRC32: true });
+    validateBackupArchiveSize(zip.files);
+    const manifest: BackupManifest = JSON.parse(await zip.file('manifest.json')!.async('string'));
+    const backupData: BackupData = JSON.parse(await zip.file('data.json')!.async('string'));
+    validateBackup(manifest, backupData);
+    validateBackupArchive(zip, backupData);
+    confirmRestore(backupData, zip, manifest, isPlain, sourceUri);
   };
 
   /**
@@ -776,115 +982,172 @@ export default function BackupScreen() {
       Toast.show({ type: 'info', text1: '请在移动端恢复', text2: 'Web 端没有持久化本地票据仓库' });
       return;
     }
-    if (importing) return;
+    if (importing || importSubmissionRef.current) return;
 
-    let cacheUri = '';
+    let ownedUri = '';
+    let pickerUri = '';
+    let keepOwnedFile = false;
     try {
-      // 1. 选择文件
-      const result = await DocumentPicker.getDocumentAsync({
-        type: ['application/zip', 'application/octet-stream', '*/*'],
-        copyToCacheDirectory: true,
+      const result = await DocumentPicker.getDocumentAsync({ type: ['application/zip', 'application/octet-stream', '*/*'], copyToCacheDirectory: true });
+      if (result.canceled || !result.assets || result.assets.length === 0) return;
+      const file = result.assets[0];
+      pickerUri = file.uri;
+      setImporting(true);
+      await runExclusive('读取备份数据', async () => {
+        try {
+          if (!file.name?.endsWith(BACKUP_FILE_EXTENSION)) throw new Error('请选择 .ticketbackup 文件');
+          validateBackupImportFileSize(file.size);
+          // DocumentPicker 的副本随时可能被系统回收，立即复制到应用自有缓存。
+          ownedUri = `${cacheDirectory}import-${Crypto.randomUUID()}${BACKUP_FILE_EXTENSION}`;
+          await FileSystem.copyAsync({ from: file.uri, to: ownedUri });
+          const probeHandle = await nativeBackupFileAdapter.openFile(ownedUri);
+          let streamFormat: string | undefined;
+          let probeError: unknown;
+          let probeReadFailed = false;
+          try {
+            const prefix = await probeHandle.readAt(0, 8);
+            if (new TextDecoder().decode(prefix.subarray(0, 4)) === 'TKB3') {
+              const view = new DataView(prefix.buffer, prefix.byteOffset, prefix.byteLength);
+              const headerLength = view.getUint32(4, true);
+              if (headerLength < 1 || headerLength > 64 * 1024) throw new Error('备份文件内容无效');
+              const headerBytes = await probeHandle.readAt(8, headerLength);
+              const format = (JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(headerBytes)) as { format?: unknown }).format;
+              if (typeof format === 'string') streamFormat = format;
+            }
+          } catch (error) {
+            probeReadFailed = true;
+            probeError = error;
+          }
+          try {
+            await probeHandle.close();
+          } catch {
+            try {
+              await probeHandle.close();
+            } catch (closeError) {
+              retainedBackupFilesRef.current.add(ownedUri);
+              console.error('[Backup] 格式探测句柄关闭失败:', closeError);
+              Toast.show({ type: 'error', text1: '备份文件关闭失败', text2: '已保留缓存副本，请稍后重启应用让系统清理' });
+              throw closeError;
+            }
+          }
+          if (probeReadFailed) throw probeError;
+
+          if (streamFormat === 'ticketkeeper-encrypted-stream') {
+            setPendingImportFile({ uri: ownedUri, name: file.name, size: file.size, stream: true });
+            setShowImportPasswordModal(true);
+            keepOwnedFile = true;
+          } else if (streamFormat === 'ticketkeeper-plain-stream') {
+            await prepareStreamRestore(ownedUri, undefined, true);
+            keepOwnedFile = true;
+          } else if (streamFormat === undefined) {
+            const content = await FileSystem.readAsStringAsync(ownedUri, { encoding: EncodingType.UTF8 });
+            validateBackupImportFileSize(new TextEncoder().encode(content).length);
+            const envelope: unknown = JSON.parse(content);
+            if (isEncryptedBackupEnvelope(envelope)) {
+              setPendingImportFile({ uri: ownedUri, name: file.name, size: file.size, stream: false });
+              setShowImportPasswordModal(true);
+              keepOwnedFile = true;
+            } else if (isPlainBackupEnvelope(envelope)) {
+              await restoreFromBase64Content(envelope.payload, true, ownedUri);
+              keepOwnedFile = true;
+            } else {
+              throw new Error('该文件不是有效的备份文件');
+            }
+          } else {
+            throw new Error('该文件不是有效的备份文件');
+          }
+        } finally {
+          await FileSystem.deleteAsync(file.uri, { idempotent: true }).catch(() => undefined);
+        }
       });
-
-      if (result.canceled || !result.assets || result.assets.length === 0) {
-        return;
-      }
-
-       const file = result.assets[0];
-       cacheUri = file.uri;
-
-       // 检查文件扩展名
-       if (!file.name?.endsWith(BACKUP_FILE_EXTENSION)) {
-        Toast.show({
-          type: 'error',
-          text1: '文件格式错误',
-          text2: '请选择 .ticketbackup 文件'
-        });
-         return;
-       }
-       validateBackupImportFileSize(file.size);
-
-      // 2. 读取内容并识别备份类型
-      const content = await FileSystem.readAsStringAsync(file.uri, {
-        encoding: EncodingType.UTF8,
-      });
-      validateBackupImportFileSize(new TextEncoder().encode(content).length);
-      const envelope: unknown = JSON.parse(content);
-
-      if (isEncryptedBackupEnvelope(envelope)) {
-        setPendingImportFile({ encryptedContent: content, name: file.name, size: file.size });
-        setShowImportPasswordModal(true);
-      } else if (isPlainBackupEnvelope(envelope)) {
-        setPendingImportFile(null);
-        await runExclusive('读取备份数据', () => restoreFromBase64Content(envelope.payload, true));
-      } else {
-        Toast.show({
-          type: 'error',
-          text1: '文件格式错误',
-          text2: '该文件不是有效的备份文件'
-        });
-      }
     } catch (error) {
+      setImporting(false);
       console.error('选择备份文件失败:', error);
-      Toast.show({
-        type: 'error',
-        text1: '选择文件失败',
-        text2: error instanceof Error ? error.message : '未知错误'
-      });
+      Toast.show({ type: 'error', text1: '选择文件失败', text2: error instanceof Error ? error.message : '未知错误' });
     } finally {
-      // 清理 DocumentPicker 复制到 cache 的备份文件副本，避免 cache 泄漏
-      await FileSystem.deleteAsync(cacheUri, { idempotent: true }).catch(() => undefined);
+      if (pickerUri) await FileSystem.deleteAsync(pickerUri, { idempotent: true }).catch(() => undefined);
+      if (!keepOwnedFile && !retainedBackupFilesRef.current.has(ownedUri)) {
+        await FileSystem.deleteAsync(ownedUri, { idempotent: true }).catch(() => undefined);
+      }
     }
   };
 
+  const cancelPendingImport = () => {
+    if (importSubmissionRef.current) return;
+    const pending = pendingImportFile;
+    setShowImportPasswordModal(false);
+    setPendingImportFile(null);
+    setImportPassword('');
+    setImporting(false);
+    if (pending) void FileSystem.deleteAsync(pending.uri, { idempotent: true });
+  };
+
   const handleConfirmImportPassword = async () => {
-    if (!pendingImportFile) return;
+    const pending = pendingImportFile;
+    if (!pending || importSubmissionRef.current) return;
     if (importPassword.length < MIN_IMPORT_BACKUP_PASSWORD_LENGTH) {
       Toast.show({ type: 'error', text1: '请输入备份密码', text2: '恢复加密备份需要输入正确的备份密码' });
       return;
     }
 
+    importSubmissionRef.current = true;
+    setImportSubmitting(true);
+    let handedOff = false;
     try {
       setShowImportPasswordModal(false);
       setImporting(true);
       Toast.show({ type: 'info', text1: '正在读取备份文件...', position: 'top' });
-
-      const encryptedContent = pendingImportFile.encryptedContent;
-      validateBackupImportFileSize(new TextEncoder().encode(encryptedContent).length);
-      const encryptedEnvelope = JSON.parse(encryptedContent) as EncryptedBackupEnvelope;
-      const base64Content = await runExclusive(
-        '读取备份数据',
-        () => decryptBackupPayload(encryptedEnvelope, importPassword),
-      );
-      setImportPassword('');
-      setPendingImportFile(null);
-
-      await restoreFromBase64Content(base64Content, false);
-    } catch (error) {
-      setImportPassword('');
-      setPendingImportFile(null);
-      console.error('导入备份失败:', error);
-      Toast.show({ 
-        type: 'error', 
-        text1: '导入失败', 
-        text2: error instanceof Error ? error.message : '未知错误' 
+      await runExclusive('读取备份数据', async () => {
+        if (pending.stream) {
+          await prepareStreamRestore(pending.uri, importPassword);
+        } else {
+          const encryptedContent = await FileSystem.readAsStringAsync(pending.uri, { encoding: EncodingType.UTF8 });
+          validateBackupImportFileSize(new TextEncoder().encode(encryptedContent).length);
+          const encryptedEnvelope = JSON.parse(encryptedContent) as EncryptedBackupEnvelope;
+          const base64Content = await decryptBackupPayload(encryptedEnvelope, importPassword);
+          await restoreFromBase64Content(base64Content, false, pending.uri);
+        }
       });
+      handedOff = true;
+      setImportPassword('');
+      setPendingImportFile(null);
+    } catch (error) {
+      console.error('导入备份失败:', error);
+      Toast.show({ type: 'error', text1: '导入失败', text2: error instanceof Error ? error.message : '未知错误' });
       setImporting(false);
+      setImportPassword('');
+      setPendingImportFile(null);
+    } finally {
+      importSubmissionRef.current = false;
+      setImportSubmitting(false);
+      if (!handedOff && !retainedBackupFilesRef.current.has(pending.uri)) {
+        await FileSystem.deleteAsync(pending.uri, { idempotent: true }).catch(() => undefined);
+      }
     }
   };
 
   /**
    * 执行增量恢复操作
    */
-  const performRestore = async (backupData: BackupData, zip: JSZip, manifest: BackupManifest) => {
-    await runExclusive('恢复数据', mutation => performRestoreInternal(backupData, zip, manifest, mutation));
+  const performRestore = async (backupData: BackupData, archive: JSZip | BackupStreamReader, manifest: BackupManifest, sourceUri?: string) => {
+    try {
+      await runExclusive('恢复数据', mutation => performRestoreInternal(backupData, archive, manifest, mutation, sourceUri));
+    } catch (error) {
+      // 锁获取失败与隐私前置检查也走这里，确保状态和归档资源一定释放。
+      console.error('恢复数据失败:', error);
+      Toast.show({ type: 'error', text1: '恢复失败', text2: error instanceof Error ? error.message : '未知错误' });
+    } finally {
+      setImporting(false);
+      await releaseRestoreArchive(archive, sourceUri);
+    }
   };
 
   const performRestoreInternal = async (
     backupData: BackupData,
-    zip: JSZip,
+    archive: JSZip | BackupStreamReader,
     manifest: BackupManifest,
     mutation: LocalTicketMutationContext,
+    sourceUri?: string,
   ) => {
     if (backupData.tickets.some(ticket => ticket.isPrivate) && !isPrivacySessionUnlocked()) {
       throw new Error('恢复私密票据前请先解锁隐私箱');
@@ -932,7 +1195,10 @@ export default function BackupScreen() {
           if (existingCollection) {
             collectionIdMap.set(collection.id, existingCollection.id);
           } else {
-            const createdCollection = await mutation.createCollection(collection.name);
+            const createdCollection = await mutation.createCollection(
+              collection.name,
+              readRestoredLegacyCloudFields(collection),
+            );
             existingCollectionsByName.set(createdCollection.name, { ...createdCollection, ticketCount: 0 });
             collectionIdMap.set(collection.id, createdCollection.id);
             createdCollectionIds.push(createdCollection.id);
@@ -963,7 +1229,7 @@ export default function BackupScreen() {
 
           if (!existing) {
             if (ticketDirectoryInfo.exists) throw new Error(`本地票据目录冲突: ${ticket.id}`);
-            await restoreTicket(restoredTicket, zip, stagingRoot, mutation);
+            await restoreTicket(restoredTicket, archive, stagingRoot, mutation);
             stagedTicketIds.push(ticket.id);
             addedTickets++;
             addedImages += ticket.images.length;
@@ -971,7 +1237,7 @@ export default function BackupScreen() {
             const existingUpdatedAt = new Date(existing.updatedAt).getTime();
             if (backupUpdatedAt !== null && backupUpdatedAt > existingUpdatedAt) {
               if (!ticketDirectoryInfo.exists) throw new Error(`本地票据目录缺失: ${ticket.id}`);
-              await restoreTicket(restoredTicket, zip, stagingRoot, mutation);
+              await restoreTicket(restoredTicket, archive, stagingRoot, mutation);
               stagedTicketIds.push(ticket.id);
               updatedTickets++;
               addedImages += ticket.images.length;
@@ -984,7 +1250,7 @@ export default function BackupScreen() {
         // 6. 增量恢复标签
         for (const tag of backupData.tags) {
           if (!existingTagNames.has(tag.name)) {
-            const createdTag = await mutation.createTag(tag.name);
+            const createdTag = await mutation.createTag(tag.name, readRestoredLegacyCloudFields(tag));
             createdTagIds.push(createdTag.id);
             existingTagNames.add(tag.name);
             addedTags++;
@@ -1060,8 +1326,6 @@ export default function BackupScreen() {
         text1: '恢复失败',
         text2: error instanceof Error ? error.message : '未知错误',
       });
-    } finally {
-      setImporting(false);
     }
   };
 
@@ -1070,7 +1334,7 @@ export default function BackupScreen() {
    */
   const restoreTicket = async (
     ticket: LocalTicket,
-    zip: JSZip,
+    archive: JSZip | BackupStreamReader,
     destinationRoot: string,
     mutation: LocalTicketMutationContext,
   ) => {
@@ -1084,15 +1348,16 @@ export default function BackupScreen() {
     for (let idx = 0; idx < sourceImages.length; idx++) {
       const expectedFileName = `${idx}.jpg`;
       const expectedPath = getExpectedImagePath(ticket, idx);
-      const imageFile = zip.file(expectedPath);
-      if (!imageFile) throw new Error(`备份缺少声明的图片文件: ${expectedPath}`);
-
-      const base64Data = await imageFile.async('base64');
       const plainPath = `${imagesDir}/.${Crypto.randomUUID()}.plain`;
       try {
-        await FileSystem.writeAsStringAsync(plainPath, base64Data, {
-          encoding: EncodingType.Base64,
-        });
+        if (archive instanceof BackupStreamReader) {
+          await archive.extractEntryToFile(expectedPath, plainPath);
+        } else {
+          const imageFile = archive.file(expectedPath);
+          if (!imageFile) throw new Error(`备份缺少声明的图片文件: ${expectedPath}`);
+          const base64Data = await imageFile.async('base64');
+          await FileSystem.writeAsStringAsync(plainPath, base64Data, { encoding: EncodingType.Base64 });
+        }
         const localPath = isPrivate ? `${imagesDir}/${expectedFileName}.enc` : `${imagesDir}/${expectedFileName}`;
         if (isPrivate) {
           await encryptFile(plainPath, localPath);
@@ -1126,15 +1391,16 @@ export default function BackupScreen() {
       allowLlmProcessing: isPrivate ? ticket.allowLlmProcessing === true : undefined,
       createdAt,
       updatedAt,
-      images: sourceImages.map((_img, idx) => ({
+      images: sourceImages.map((img, idx) => ({
         id: `img_${idx}`,
         fileName: `${idx}.jpg`,
         localPath: isPrivate ? `images/${idx}.jpg.enc` : `images/${idx}.jpg`,
         thumbnailPath: undefined,
         sortOrder: idx,
+        ...readRestoredLegacyImageFields(img),
       })),
       tags: normalizeTagNames(ticket.tags),
-      isCloudSynced: false,
+      ...readRestoredLegacyTicketFields(ticket),
       localPath: ticketDir,
     };
     await mutation.writeRestoredTicketMetadata(ticketDir, ticketData);
@@ -1465,12 +1731,12 @@ export default function BackupScreen() {
         visible={showResult}
         transparent
         animationType="fade"
-        onRequestClose={() => setShowResult(false)}
+        onRequestClose={closeResultModal}
       >
         <TouchableOpacity
           style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center' }}
           activeOpacity={1}
-          onPress={() => setShowResult(false)}
+          onPress={closeResultModal}
         >
           <View style={{
             width: '85%',
@@ -1543,7 +1809,7 @@ export default function BackupScreen() {
                   alignItems: 'center',
                   backgroundColor: theme.primary,
                 }}
-                onPress={() => setShowResult(false)}
+                onPress={closeResultModal}
               >
                 <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>
                   我知道了
@@ -1555,22 +1821,64 @@ export default function BackupScreen() {
       </Modal>
 
       <Modal
-        visible={showImportPasswordModal}
+        visible={restoreConfirmation !== null}
         transparent
         animationType="fade"
-        onRequestClose={() => {
-          setShowImportPasswordModal(false);
-          setPendingImportFile(null);
-          setImportPassword('');
-        }}
+        onRequestClose={cancelRestoreConfirmation}
       >
         <Pressable
           style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center' }}
-          onPress={() => {
-            setShowImportPasswordModal(false);
-            setPendingImportFile(null);
-            setImportPassword('');
-          }}
+          onPress={cancelRestoreConfirmation}
+        >
+          <Pressable
+            style={{ width: '85%', backgroundColor: theme.backgroundDefault, borderRadius: BorderRadius.xl, overflow: 'hidden' }}
+            onPress={() => {}}
+          >
+            <View style={{ paddingVertical: Spacing.lg, paddingHorizontal: Spacing.xl, borderBottomWidth: 1, borderBottomColor: theme.borderLight }}>
+              <ThemedText variant="h4" color={theme.textPrimary} style={{ textAlign: 'center' }}>
+                增量恢复确认
+              </ThemedText>
+            </View>
+            <View style={{ padding: Spacing.lg, gap: Spacing.sm }}>
+              <ThemedText variant="body" color={theme.textPrimary}>
+                检测到 {restoreConfirmation?.backupData.tickets.length ?? 0} 张票据和 {restoreConfirmation?.manifest.imageCount ?? 0} 张图片。
+              </ThemedText>
+              <ThemedText variant="small" color={theme.textMuted}>
+                将进行增量恢复：新增缺失数据，更新较旧数据，保留现有数据。
+              </ThemedText>
+              {restoreConfirmation?.isPlain && (
+                <ThemedText variant="small" color={theme.warning}>
+                  注意：此备份未加密，请确认来源可信后再恢复。
+                </ThemedText>
+              )}
+            </View>
+            <View style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: theme.borderLight }}>
+              <TouchableOpacity
+                style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', borderRightWidth: 1, borderRightColor: theme.borderLight }}
+                onPress={cancelRestoreConfirmation}
+              >
+                <ThemedText variant="body" color={theme.textMuted}>取消</ThemedText>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', backgroundColor: theme.primary }}
+                onPress={submitRestoreConfirmation}
+              >
+                <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>确认恢复</ThemedText>
+              </TouchableOpacity>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <Modal
+        visible={showImportPasswordModal}
+        transparent
+        animationType="fade"
+        onRequestClose={cancelPendingImport}
+      >
+        <Pressable
+          style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center' }}
+          onPress={cancelPendingImport}
         >
           <Pressable
             style={{ width: '85%', backgroundColor: theme.backgroundDefault, borderRadius: BorderRadius.xl, overflow: 'hidden' }}
@@ -1599,16 +1907,13 @@ export default function BackupScreen() {
             <View style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: theme.borderLight }}>
               <TouchableOpacity
                 style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', borderRightWidth: 1, borderRightColor: theme.borderLight }}
-                onPress={() => {
-                  setShowImportPasswordModal(false);
-                  setPendingImportFile(null);
-                  setImportPassword('');
-                }}
+                onPress={cancelPendingImport}
               >
                 <ThemedText variant="body" color={theme.textMuted}>取消</ThemedText>
               </TouchableOpacity>
               <TouchableOpacity
-                style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', backgroundColor: theme.primary }}
+                style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', backgroundColor: theme.primary, opacity: importSubmitting ? 0.5 : 1 }}
+                disabled={importSubmitting}
                 onPress={() => void handleConfirmImportPassword()}
               >
                 <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>开始恢复</ThemedText>

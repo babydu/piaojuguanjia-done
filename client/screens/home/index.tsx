@@ -43,9 +43,6 @@ interface Ticket {
   notes: string | null;
   ticketDate: string | null;
   isPrivate: boolean;
-  deviceId?: string;
-  isCloudSynced?: boolean;
-  cloudId?: string;
   createdAt: string;
   images: Array<{
     id: string;
@@ -153,8 +150,6 @@ export default function HomeScreen() {
         title: item.title,
         ticketDate: item.ticketDate,
         createdAt: item.createdAt,
-        isCloudSynced: item.isCloudSynced,
-        cloudId: item.cloudId,
         thumbnailPath: item.thumbnailPath,
         imageCount: item.imageCount,
         isPrivate: item.isPrivate || false,
@@ -227,8 +222,6 @@ export default function HomeScreen() {
         title: item.title,
         ticketDate: item.ticketDate,
         createdAt: item.createdAt,
-        isCloudSynced: item.isCloudSynced,
-        cloudId: item.cloudId,
         thumbnailPath: item.thumbnailPath,
         imageCount: item.imageCount,
         images: item.thumbnailPath ? [{
@@ -558,12 +551,6 @@ export default function HomeScreen() {
             <ThemedText variant="caption" color="#FFFFFF" style={{ marginLeft: 2 }}>
               {imageCount}
             </ThemedText>
-          </View>
-        )}
-        {/* 云端同步标识 */}
-        {item.isCloudSynced && (
-          <View style={styles.syncBadge}>
-            <FontAwesome6 name="cloud" size={8} color="#FFFFFF" />
           </View>
         )}
         {/* 私密票据锁标识已移除，保留右侧标题旁的锁图标 */}

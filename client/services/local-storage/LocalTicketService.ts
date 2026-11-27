@@ -37,12 +37,10 @@ import {
   LocalTagsData,
   LocalTag,
   LocalSettings,
-  SyncStatus,
   DEFAULT_TICKET_INDEX,
   DEFAULT_COLLECTIONS_DATA,
   DEFAULT_TAGS_DATA,
   DEFAULT_LOCAL_SETTINGS,
-  DEFAULT_SYNC_STATUS,
   normalizeLocalSettings,
 } from './types';
 import { normalizeTagNames } from './tag-utils';
@@ -60,7 +58,6 @@ const META_FILE = 'meta.json';
 const COLLECTIONS_FILE = 'collections.json';
 const TAGS_FILE = 'tags.json';
 const SETTINGS_FILE = 'settings.json';
-const SYNC_STATUS_FILE = 'sync_status.json';
 const PRIVATE_META_FILE = 'meta.enc';
 const PRIVATE_MIGRATION_FILE = '.private-migration.json';
 
@@ -70,12 +67,19 @@ interface PrivateMigration {
   preparedPaths: string[];
 }
 
+/** 旧备份中的历史云标记，仅用于恢复兼容，不触发任何云端行为。 */
+export interface LocalTicketLegacyCloudFields {
+  isCloudSynced?: boolean;
+  cloudId?: string;
+}
+
 /** 独占操作内部使用的写入口；直接复用已持有的串行队列，避免重入死锁。 */
 export interface LocalTicketMutationContext {
-  createCollection(name: string): Promise<LocalCollection>;
+  createCollection(name: string, legacyCloud?: LocalTicketLegacyCloudFields): Promise<LocalCollection>;
   deleteCollection(collectionId: string): Promise<boolean>;
-  createTag(name: string): Promise<LocalTag>;
+  createTag(name: string, legacyCloud?: LocalTicketLegacyCloudFields): Promise<LocalTag>;
   deleteTag(tagId: string): Promise<boolean>;
+  updateSettings(settings: Partial<LocalSettings>): Promise<LocalSettings>;
   writeRestoredTicketMetadata(directory: string, ticket: LocalTicket): Promise<void>;
   publishStagedRestores(stagingRoot: string, ticketIds: string[]): Promise<void>;
 }
@@ -483,10 +487,11 @@ export class LocalTicketService {
       console.log('[LocalStorage] 开始独占操作:', label);
       await this.flushTicketIndexInternal();
       const mutation: LocalTicketMutationContext = {
-        createCollection: name => this.createCollectionInternal(name),
+        createCollection: (name, legacyCloud) => this.createCollectionInternal(name, legacyCloud),
         deleteCollection: collectionId => this.deleteCollectionInternal(collectionId),
-        createTag: name => this.createTagInternal(name),
+        createTag: (name, legacyCloud) => this.createTagInternal(name, legacyCloud),
         deleteTag: tagId => this.deleteTagInternal(tagId),
+        updateSettings: settings => this.updateSettingsInternal(settings),
         writeRestoredTicketMetadata: (directory, ticket) =>
           this.writeRestoredTicketMetadataInternal(directory, ticket),
         publishStagedRestores: (stagingRoot, ticketIds) =>
@@ -603,7 +608,6 @@ export class LocalTicketService {
         this.recoverAtomicFile(`${this.baseDir}/${COLLECTIONS_FILE}`),
         this.recoverAtomicFile(`${this.baseDir}/${TAGS_FILE}`),
         this.recoverAtomicFile(`${this.baseDir}/${SETTINGS_FILE}`),
-        this.recoverAtomicFile(`${this.baseDir}/${SYNC_STATUS_FILE}`),
       ]);
 
       // 初始化索引文件
@@ -617,9 +621,6 @@ export class LocalTicketService {
 
       // 初始化设置文件
       await this.initSettingsFile();
-
-      // 初始化同步状态文件
-      await this.initSyncStatusFile();
 
       const [recoveredTicketIds] = await Promise.all([
         this.recoverPrivateMigrations(),
@@ -828,17 +829,6 @@ export class LocalTicketService {
     const fileInfo = await FileSystem.getInfoAsync(settingsPath);
     if (!fileInfo.exists) {
       await this.writeJsonFile(settingsPath, DEFAULT_LOCAL_SETTINGS);
-    }
-  }
-
-  /**
-   * 初始化同步状态文件
-   */
-  private async initSyncStatusFile(): Promise<void> {
-    const syncStatusPath = `${this.baseDir}/${SYNC_STATUS_FILE}`;
-    const fileInfo = await FileSystem.getInfoAsync(syncStatusPath);
-    if (!fileInfo.exists) {
-      await this.writeJsonFile(syncStatusPath, DEFAULT_SYNC_STATUS);
     }
   }
 
@@ -1789,7 +1779,6 @@ export class LocalTicketService {
 
       ticket.images.push(newImage);
       ticket.updatedAt = new Date().toISOString();
-      ticket.isCloudSynced = false;
 
       await this.writeTicketMetadata(`${this.baseDir}/${TICKETS_DIR}/${ticketId}`, ticket);
       metadataCommitted = true;
@@ -1837,7 +1826,6 @@ export class LocalTicketService {
     ticket.images.splice(imageIndex, 1);
     ticket.images.forEach((img, idx) => { img.sortOrder = idx; });
     ticket.updatedAt = new Date().toISOString();
-    ticket.isCloudSynced = false;
     if (!ticket.isPrivate) {
       ticket = await this.ensurePublicThumbnail(`${this.baseDir}/${TICKETS_DIR}/${ticketId}`, ticket);
     }
@@ -1893,7 +1881,10 @@ export class LocalTicketService {
     return this.withMutation(() => this.createCollectionInternal(name));
   }
 
-  private async createCollectionInternal(name: string): Promise<LocalCollection> {
+  private async createCollectionInternal(
+    name: string,
+    legacyCloud?: LocalTicketLegacyCloudFields,
+  ): Promise<LocalCollection> {
     await this.ensureInitialized();
     
     const collectionsPath = `${this.baseDir}/${COLLECTIONS_FILE}`;
@@ -1903,7 +1894,10 @@ export class LocalTicketService {
       id: Crypto.randomUUID(),
       name,
       createdAt: new Date().toISOString(),
-      isCloudSynced: false,
+      isCloudSynced: legacyCloud?.isCloudSynced === true,
+      ...(typeof legacyCloud?.cloudId === 'string' && legacyCloud.cloudId.length > 0 && legacyCloud.cloudId.length <= 512
+        ? { cloudId: legacyCloud.cloudId }
+        : {}),
     };
 
     data.collections.push(collection);
@@ -1914,16 +1908,13 @@ export class LocalTicketService {
   }
 
   /**
-   * 更新合集
-   * @param collectionId 本地合集ID
-   * @param name 新名称
-   * @param cloudId 可选的云端ID（更新时传入以保持同步）
+   * 更新合集名称。历史云字段仅用于旧数据兼容，本地编辑不改变其值。
    */
-  async updateCollection(collectionId: string, name: string, cloudId?: string): Promise<boolean> {
-    return this.withMutation(() => this.updateCollectionInternal(collectionId, name, cloudId));
+  async updateCollection(collectionId: string, name: string): Promise<boolean> {
+    return this.withMutation(() => this.updateCollectionInternal(collectionId, name));
   }
 
-  private async updateCollectionInternal(collectionId: string, name: string, cloudId?: string): Promise<boolean> {
+  private async updateCollectionInternal(collectionId: string, name: string): Promise<boolean> {
     await this.ensureInitialized();
     
     const collectionsPath = `${this.baseDir}/${COLLECTIONS_FILE}`;
@@ -1935,14 +1926,6 @@ export class LocalTicketService {
     }
 
     collection.name = name;
-    // 如果传入了 cloudId，更新它
-    if (cloudId !== undefined) {
-      collection.cloudId = cloudId;
-      collection.isCloudSynced = true;
-    } else {
-      // 名称变更，标记为未同步
-      collection.isCloudSynced = false;
-    }
     data.lastUpdated = new Date().toISOString();
     await this.writeJsonFile(collectionsPath, data);
 
@@ -1957,32 +1940,6 @@ export class LocalTicketService {
       }
     }
     await this.flushTicketIndexInternal();
-
-    return true;
-  }
-
-  /**
-   * 更新合集的云端ID（仅用于创建后同步）
-   */
-  async updateCollectionCloudId(collectionId: string, cloudId: string): Promise<boolean> {
-    return this.withMutation(() => this.updateCollectionCloudIdInternal(collectionId, cloudId));
-  }
-
-  private async updateCollectionCloudIdInternal(collectionId: string, cloudId: string): Promise<boolean> {
-    await this.ensureInitialized();
-    
-    const collectionsPath = `${this.baseDir}/${COLLECTIONS_FILE}`;
-    const data = await this.readJsonFile<LocalCollectionsData>(collectionsPath, DEFAULT_COLLECTIONS_DATA);
-
-    const collection = data.collections.find(c => c.id === collectionId);
-    if (!collection) {
-      return false;
-    }
-
-    collection.cloudId = cloudId;
-    collection.isCloudSynced = true;
-    data.lastUpdated = new Date().toISOString();
-    await this.writeJsonFile(collectionsPath, data);
 
     return true;
   }
@@ -2015,7 +1972,6 @@ export class LocalTicketService {
       ticket.collectionId = undefined;
       ticket.collectionName = undefined;
       ticket.updatedAt = new Date().toISOString();
-      ticket.isCloudSynced = false;
       await this.writeTicketMetadata(`${this.baseDir}/${TICKETS_DIR}/${ticket.id}`, ticket);
       await this.addToIndex(ticket);
     }
@@ -2054,14 +2010,22 @@ export class LocalTicketService {
     return this.withMutation(() => this.createTagInternal(name));
   }
 
-  private async createTagInternal(name: string): Promise<LocalTag> {
+  private async createTagInternal(name: string, legacyCloud?: LocalTicketLegacyCloudFields): Promise<LocalTag> {
     await this.ensureInitialized();
     const normalizedName = name.trim();
     if (!normalizedName) throw new Error('标签名称不能为空');
     const tagsPath = `${this.baseDir}/${TAGS_FILE}`;
     const data = await this.readJsonFile<LocalTagsData>(tagsPath, DEFAULT_TAGS_DATA);
     if (data.tags.some(tag => tag.name === normalizedName)) throw new Error('标签名称已存在');
-    const tag: LocalTag = { id: Crypto.randomUUID(), name: normalizedName, count: 0, isCloudSynced: false };
+    const tag: LocalTag = {
+      id: Crypto.randomUUID(),
+      name: normalizedName,
+      count: 0,
+      isCloudSynced: legacyCloud?.isCloudSynced === true,
+      ...(typeof legacyCloud?.cloudId === 'string' && legacyCloud.cloudId.length > 0 && legacyCloud.cloudId.length <= 512
+        ? { cloudId: legacyCloud.cloudId }
+        : {}),
+    };
     data.tags.push(tag);
     data.lastUpdated = new Date().toISOString();
     await this.writeJsonFile(tagsPath, data);
@@ -2255,148 +2219,6 @@ export class LocalTicketService {
     await this.writeJsonFile(settingsPath, updatedSettings);
     this.cachedSettings = JSON.parse(JSON.stringify(updatedSettings));
     return updatedSettings;
-  }
-
-  // ==================== 同步状态操作 ====================
-
-  /**
-   * 获取同步状态
-   */
-  async getSyncStatus(): Promise<SyncStatus> {
-    await this.ensureInitialized();
-    const syncStatusPath = `${this.baseDir}/${SYNC_STATUS_FILE}`;
-    return this.readJsonFile<SyncStatus>(syncStatusPath, DEFAULT_SYNC_STATUS);
-  }
-
-  /**
-   * 添加待上传票据
-   */
-  async addToPendingUpload(ticketId: string): Promise<void> {
-    return this.withMutation(() => this.addToPendingUploadInternal(ticketId));
-  }
-
-  private async addToPendingUploadInternal(ticketId: string): Promise<void> {
-    const syncStatusPath = `${this.baseDir}/${SYNC_STATUS_FILE}`;
-    const status = await this.getSyncStatus();
-    
-    if (!status.pendingUploads.includes(ticketId)) {
-      status.pendingUploads.push(ticketId);
-      await this.writeJsonFile(syncStatusPath, status);
-    }
-  }
-
-  /**
-   * 从待上传列表移除
-   */
-  async removeFromPendingUpload(ticketId: string): Promise<void> {
-    return this.withMutation(() => this.removeFromPendingUploadInternal(ticketId));
-  }
-
-  private async removeFromPendingUploadInternal(ticketId: string): Promise<void> {
-    const syncStatusPath = `${this.baseDir}/${SYNC_STATUS_FILE}`;
-    const status = await this.getSyncStatus();
-    
-    status.pendingUploads = status.pendingUploads.filter(id => id !== ticketId);
-    status.lastSyncAt = new Date().toISOString();
-    await this.writeJsonFile(syncStatusPath, status);
-  }
-
-  /**
-   * 标记票据需要再次同步，并保留其云端 ID 以便执行更新请求。
-   */
-  async markTicketPendingSync(ticketId: string): Promise<void> {
-    return this.withMutation(() => this.markTicketPendingSyncInternal(ticketId));
-  }
-
-  private async markTicketPendingSyncInternal(ticketId: string): Promise<void> {
-    await this.ensureInitialized();
-
-    if (!this.isSafeTicketId(ticketId)) return;
-    const ticket = await this.getTicket(ticketId);
-    if (!ticket) {
-      return;
-    }
-
-    ticket.isCloudSynced = false;
-    await this.writeTicketMetadata(`${this.baseDir}/${TICKETS_DIR}/${ticketId}`, ticket);
-    await this.addToIndex(ticket);
-    await this.flushTicketIndexInternal();
-    await this.addToPendingUploadInternal(ticketId);
-  }
-
-  /**
-   * 持久化待删除的云端票据 ID，避免本地删除后丢失重试依据。
-   */
-  async addToPendingDelete(cloudId: string): Promise<void> {
-    return this.withMutation(() => this.addToPendingDeleteInternal(cloudId));
-  }
-
-  private async addToPendingDeleteInternal(cloudId: string): Promise<void> {
-    const syncStatusPath = `${this.baseDir}/${SYNC_STATUS_FILE}`;
-    const status = await this.getSyncStatus();
-
-    if (!status.pendingDeletes.includes(cloudId)) {
-      status.pendingDeletes.push(cloudId);
-      await this.writeJsonFile(syncStatusPath, status);
-    }
-  }
-
-  /**
-   * 云端删除成功后移除持久化墓碑。
-   */
-  async removeFromPendingDelete(cloudId: string): Promise<void> {
-    return this.withMutation(() => this.removeFromPendingDeleteInternal(cloudId));
-  }
-
-  private async removeFromPendingDeleteInternal(cloudId: string): Promise<void> {
-    const syncStatusPath = `${this.baseDir}/${SYNC_STATUS_FILE}`;
-    const status = await this.getSyncStatus();
-    status.pendingDeletes = status.pendingDeletes.filter(id => id !== cloudId);
-    status.lastSyncAt = new Date().toISOString();
-    await this.writeJsonFile(syncStatusPath, status);
-  }
-
-  /**
-   * 标记票据已同步
-   */
-  async markTicketSynced(ticketId: string, cloudId: string, cloudThumbnailUrl?: string): Promise<void> {
-    return this.withMutation(() => this.markTicketSyncedInternal(ticketId, cloudId, cloudThumbnailUrl));
-  }
-
-  private async markTicketSyncedInternal(ticketId: string, cloudId: string, cloudThumbnailUrl?: string): Promise<void> {
-    await this.ensureInitialized();
-    
-    // 更新票据
-    const ticket = await this.getTicket(ticketId);
-    if (ticket) {
-      ticket.isCloudSynced = true;
-      ticket.cloudId = cloudId;
-      ticket.lastSyncAt = new Date().toISOString();
-      
-      // 更新图片的云端URL
-      if (cloudThumbnailUrl && ticket.images.length > 0) {
-        ticket.images[0].cloudUrl = cloudThumbnailUrl;
-        ticket.images[0].cloudThumbnailUrl = cloudThumbnailUrl;
-      }
-      
-      await this.writeTicketMetadata(`${this.baseDir}/${TICKETS_DIR}/${ticketId}`, ticket);
-      
-      // 更新索引（使用云端缩略图URL）
-      const index = await this.getTicketIndex();
-      const indexItem = index.tickets.find(t => t.id === ticketId);
-      if (indexItem) {
-        indexItem.isCloudSynced = true;
-        indexItem.cloudId = cloudId;
-        if (cloudThumbnailUrl) {
-          indexItem.thumbnailPath = cloudThumbnailUrl;
-        }
-      }
-      await this.updateTicketIndexInternal(index);
-      await this.flushTicketIndexInternal();
-    }
-
-    // 从待上传列表移除
-    await this.removeFromPendingUploadInternal(ticketId);
   }
 
   // ==================== 搜索功能 ====================

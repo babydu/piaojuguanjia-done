@@ -3,6 +3,8 @@
  */
 
 // 票据索引项
+// 注：isCloudSynced / cloudId / isCloudCached 仅保留用于读取旧数据与备份兼容；
+// 本地个人版不再提供云同步，也不在 UI 中消费这些字段。
 export interface TicketIndexItem {
   id: string;
   title: string;
@@ -62,7 +64,7 @@ export interface LocalTicket {
   tags: string[];
   tagIds?: string[];         // 同步后的云端标签ID
   
-  // 同步状态
+  // 历史云同步字段（兼容旧数据，不参与本地业务）
   isCloudSynced: boolean;
   cloudId?: string;
   lastSyncAt?: string;
@@ -101,15 +103,6 @@ export interface LocalTag {
 export interface LocalTagsData {
   tags: LocalTag[];
   lastUpdated: string;
-  version: number;
-}
-
-// 同步状态
-export interface SyncStatus {
-  lastSyncAt?: string;
-  pendingUploads: string[];
-  pendingUpdates: string[];
-  pendingDeletes: string[];
   version: number;
 }
 
@@ -196,13 +189,5 @@ export const DEFAULT_COLLECTIONS_DATA: LocalCollectionsData = {
 export const DEFAULT_TAGS_DATA: LocalTagsData = {
   tags: [],
   lastUpdated: new Date().toISOString(),
-  version: 1,
-};
-
-// 默认同步状态
-export const DEFAULT_SYNC_STATUS: SyncStatus = {
-  pendingUploads: [],
-  pendingUpdates: [],
-  pendingDeletes: [],
   version: 1,
 };

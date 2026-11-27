@@ -66,7 +66,7 @@ export default function RootLayout() {
                 <Stack.Screen name="ticket-edit" options={{ title: "编辑票据" }} />
                 <Stack.Screen name="tags" options={{ title: "标签管理" }} />
                 <Stack.Screen name="collections" options={{ title: "合集管理" }} />
-                <Stack.Screen name="membership" options={{ title: "会员中心" }} />
+                <Stack.Screen name="membership" options={{ title: "个人版功能" }} />
                 <Stack.Screen name="settings" options={{ title: "设置" }} />
                 <Stack.Screen name="privacy-box" options={{ title: "隐私箱" }} />
                 <Stack.Screen name="privacy-password" options={{ title: "隐私密码" }} />

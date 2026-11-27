@@ -242,10 +242,12 @@ describe('启动链集成（内存文件系统）', () => {
       const { UnifiedStorageService } = await freshModules();
       const storage = new UnifiedStorageService();
 
-      // AuthContext.loadStoredUser
+      // AuthContext 初始化设备上下文
       const settings = await storage.getSettings();
       expect(settings.storageMode).toBe('local-only');
       await storage.setCurrentUser('guest');
+      // 本地个人版不再创建废弃的云同步队列文件
+      expect(mockFiles.has('file:///docs/TicketManager/sync_status.json')).toBe(false);
 
       // home：initialize + loadBaseData + fetchTickets
       await storage.initialize();
@@ -276,6 +278,121 @@ describe('启动链集成（内存文件系统）', () => {
       expect(ticketsAfter[0].title).toBe('新票据');
       const detail = await storage.getTicket(created.id);
       expect(detail?.ocrText).toBe('OCR 文本 新票据');
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '历史云同步字段与 sync_status.json 原样保留，本地读取不受影响',
+    async () => {
+      await seedLegacyData();
+      const root = 'file:///docs/TicketManager';
+      const legacySync = JSON.stringify({
+        pendingUploads: ['legacy-cloud-id'],
+        pendingUpdates: [],
+        pendingDeletes: ['legacy-deleted-id'],
+        version: 1,
+      });
+      mockFiles.set(`${root}/sync_status.json`, legacySync);
+      for (const path of [`${root}/tickets/ticket-legacy/meta.json`, `${root}/tickets/index.json`]) {
+        const data = JSON.parse(mockFiles.get(path)!);
+        if (Array.isArray(data.tickets)) {
+          data.tickets[0].isCloudSynced = true;
+          data.tickets[0].cloudId = 'legacy-cloud-id';
+        } else {
+          data.isCloudSynced = true;
+          data.cloudId = 'legacy-cloud-id';
+          if (path.endsWith('/meta.json')) {
+            data.lastSyncAt = '2026-01-02T00:00:00.000Z';
+            data.tagIds = ['legacy-tag-id'];
+            data.images[0].cloudUrl = 'https://legacy.example.com/image.jpg';
+            data.images[0].cloudThumbnailUrl = 'https://legacy.example.com/thumb.jpg';
+          }
+        }
+        mockFiles.set(path, JSON.stringify(data));
+      }
+
+      const { UnifiedStorageService } = await freshModules();
+      const storage = new UnifiedStorageService();
+      const [ticket, index] = await Promise.all([
+        storage.getTicket('ticket-legacy'),
+        storage.getTickets(),
+      ]);
+
+      expect(ticket?.isCloudSynced).toBe(true);
+      expect(ticket?.cloudId).toBe('legacy-cloud-id');
+      expect(ticket?.lastSyncAt).toBe('2026-01-02T00:00:00.000Z');
+      expect(ticket?.tagIds).toEqual(['legacy-tag-id']);
+      expect(ticket?.images[0].cloudUrl).toBe('https://legacy.example.com/image.jpg');
+      expect(index[0].isCloudSynced).toBe(true);
+      expect(index[0].cloudId).toBe('legacy-cloud-id');
+      expect(mockFiles.get(`${root}/sync_status.json`)).toBe(legacySync);
+
+      const { localTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const addedImage = await localTicketService.addImageToTicket('ticket-legacy', 'file:///docs/TicketManager/tickets/ticket-legacy/images/original_0.jpg');
+      expect(addedImage).not.toBeNull();
+      expect((await storage.getTicket('ticket-legacy'))?.isCloudSynced).toBe(true);
+      await localTicketService.removeImageFromTicket('ticket-legacy', addedImage!.id);
+      expect((await storage.getTicket('ticket-legacy'))?.isCloudSynced).toBe(true);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '合集重命名和删除不再改写票据与合集的历史云标记',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      const collection = await service.createCollection('历史合集');
+      const collectionsPath = 'file:///docs/TicketManager/collections.json';
+      const collectionsData = JSON.parse(mockFiles.get(collectionsPath)!);
+      collectionsData.collections[0].cloudId = 'legacy-collection-cloud-id';
+      collectionsData.collections[0].isCloudSynced = true;
+      mockFiles.set(collectionsPath, JSON.stringify(collectionsData));
+
+      expect(await service.updateCollection(collection.id, '重命名合集')).toBe(true);
+      expect(JSON.parse(mockFiles.get(collectionsPath)!).collections[0]).toMatchObject({
+        cloudId: 'legacy-collection-cloud-id',
+        isCloudSynced: true,
+      });
+
+      const ticket = await service.createTicket({
+        title: '合集内票据',
+        isPrivate: false,
+        collectionId: collection.id,
+        collectionName: '重命名合集',
+      }, []);
+      const metaPath = `file:///docs/TicketManager/tickets/${ticket.id}/meta.json`;
+      const metadata = JSON.parse(mockFiles.get(metaPath)!);
+      metadata.cloudId = 'legacy-ticket-cloud-id';
+      metadata.isCloudSynced = true;
+      mockFiles.set(metaPath, JSON.stringify(metadata));
+
+      expect(await service.deleteCollection(collection.id)).toBe(true);
+      const restoredTicket = await service.getTicket(ticket.id);
+      expect(restoredTicket).toMatchObject({
+        cloudId: 'legacy-ticket-cloud-id',
+        isCloudSynced: true,
+      });
+      expect(restoredTicket?.collectionId).toBeUndefined();
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '独占恢复入口有界保留合集与标签的历史云字段',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      const [collection, tag] = await service.runExclusiveOperation('测试恢复', async mutation => [
+        await mutation.createCollection('恢复合集', { isCloudSynced: true, cloudId: 'collection-cloud-id' }),
+        await mutation.createTag('恢复标签', { isCloudSynced: true, cloudId: 'tag-cloud-id' }),
+      ]);
+
+      expect(collection).toMatchObject({ isCloudSynced: true, cloudId: 'collection-cloud-id' });
+      expect(tag).toMatchObject({ isCloudSynced: true, cloudId: 'tag-cloud-id' });
+      expect(JSON.parse(mockFiles.get('file:///docs/TicketManager/collections.json')!).collections[0]).toMatchObject(collection);
+      expect(JSON.parse(mockFiles.get('file:///docs/TicketManager/tags.json')!).tags[0]).toMatchObject(tag);
     },
     TEST_TIMEOUT,
   );
@@ -323,7 +440,7 @@ describe('启动链集成（内存文件系统）', () => {
 
       const { UnifiedStorageService } = await freshModules();
       const storage = new UnifiedStorageService();
-      // 对齐 AuthContext.loadStoredUser 真实顺序：先 getSettings 再 setCurrentUser
+      // 对齐 AuthContext 真实顺序：先 getSettings 再 setCurrentUser
       await storage.getSettings();
       await storage.setCurrentUser('guest');
 
@@ -531,6 +648,40 @@ describe('启动链集成（内存文件系统）', () => {
         await mutation.createTag('嵌套写入');
       })).resolves.toBeUndefined();
       expect(writeSpy).toHaveBeenCalledTimes(2);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '独占操作内保存 WebDAV 状态复用写队列，不死锁',
+    async () => {
+      const { UnifiedStorageService } = await freshModules();
+      const { localTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const storage = new UnifiedStorageService();
+      await storage.initialize();
+      const webdav = {
+        enabled: true,
+        serverUrl: 'https://webdav.example.com',
+        username: 'ticketkeeper',
+        remotePath: '/ticketkeeper',
+        uploadAfterLocalBackup: true,
+        autoBackupOnLaunch: false,
+        autoBackupMinimumHours: 24,
+      };
+
+      await expect(localTicketService.runExclusiveOperation('上传备份', async mutation => {
+        await storage.updateSettingsWithinMutation({
+          webdav: { ...webdav, lastAttemptAt: '2026-01-01T00:00:00.000Z', lastSuccessAt: '2026-01-01T00:00:00.000Z' },
+        }, mutation);
+      })).resolves.toBeUndefined();
+
+      expect((await storage.getSettings()).webdav).toMatchObject({
+        enabled: true,
+        lastAttemptAt: '2026-01-01T00:00:00.000Z',
+        lastSuccessAt: '2026-01-01T00:00:00.000Z',
+      });
+      const persisted = JSON.parse(mockFiles.get('file:///docs/TicketManager/settings.json')!);
+      expect(persisted.webdav.lastSuccessAt).toBe('2026-01-01T00:00:00.000Z');
     },
     TEST_TIMEOUT,
   );

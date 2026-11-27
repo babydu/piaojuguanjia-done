@@ -5,7 +5,7 @@
 
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { localTicketService } from './LocalTicketService';
+import { localTicketService, type LocalTicketMutationContext } from './LocalTicketService';
 import { validateWebDavConfig } from '@/services/backup/WebDavBackupService';
 import { validateUserLlmConfig } from '@/services/ai/UserAiService';
 import {
@@ -126,6 +126,21 @@ export class UnifiedStorageService {
   }
 
   async updateSettings(newSettings: Partial<LocalSettings>): Promise<LocalSettings> {
+    return this.persistSettings(newSettings, settings => localTicketService.updateSettings(settings));
+  }
+
+  /** 独占操作内部保存设置，复用当前写队列，避免再次入队造成死锁。 */
+  async updateSettingsWithinMutation(
+    newSettings: Partial<LocalSettings>,
+    mutation: LocalTicketMutationContext,
+  ): Promise<LocalSettings> {
+    return this.persistSettings(newSettings, settings => mutation.updateSettings(settings));
+  }
+
+  private async persistSettings(
+    newSettings: Partial<LocalSettings>,
+    writeSettings: (settings: LocalSettings) => Promise<LocalSettings>,
+  ): Promise<LocalSettings> {
     await this.ensureInitialized();
     await this.ensureUserContext();
 
@@ -139,18 +154,10 @@ export class UnifiedStorageService {
     if (Platform.OS === 'web') {
       await AsyncStorage.setItem(WEB_SETTINGS_KEY, JSON.stringify(this.settings));
     } else {
-      await localTicketService.updateSettings(this.settings);
+      await writeSettings(this.settings);
     }
 
     return this.settings;
-  }
-
-  shouldSaveLocal(): boolean {
-    return true;
-  }
-
-  getStorageMode(): 'local-only' | 'cloud' {
-    return this.settings.storageMode;
   }
 
   async createTicket(
@@ -270,10 +277,9 @@ export class UnifiedStorageService {
     return localTicketService.getTicketIndex();
   }
 
-  async getStorageStats(): Promise<{ ticketCount: number; totalImages: number; pendingSync: number; estimatedSize: number }> {
+  async getStorageStats(): Promise<{ ticketCount: number; totalImages: number; estimatedSize: number }> {
     await this.ensureInitialized();
-    const localStats = await localTicketService.getStorageStats();
-    return { ...localStats, pendingSync: 0 };
+    return localTicketService.getStorageStats();
   }
 }
 

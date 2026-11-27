@@ -1,7 +1,7 @@
 # 票夹管家（TicketKeeper）开发报告
 
 > 版本：1.0.2
-> 报告日期：2026-11-27（SQLite 影子索引与发布验证批次）
+> 报告日期：2026-11-28（L17、P4 与最终复盘修复验证批次）
 > 仓库状态：`main`，跟踪 `origin/main`
 
 本文档基于对仓库全量代码的只读审查、验证基线实测与产物盘点编写，面向 GitHub 公开后接续开发维护的开发者。所有事实均来自对代码与配置的核实，凡属推测之处已显式标注。
@@ -70,8 +70,9 @@
 | 2026-09-15 | 复盘加固批次 | 索引原子替换改 bak 回滚 + 启动自愈恢复、锁定态 isPrivate 自愈、锁屏清空首页/搜索列表、彻底移除 `forBackup`、备份恢复字段白名单且拒绝伪造时间、补全 ticketId 白名单；Jest 13 套件 / 84 用例 |
 | 2026-11-27 | 深度复盘加固 | 备份/恢复全局互斥与存储独占队列、恢复 staging/回滚、私密索引占位与缓存并发安全、PBKDF2、凭据 origin 绑定、发布链与 Android 签名、云模式租户隔离/图片校验/outbox/验证码；Jest 17 套件 / 103 用例 |
 | 2026-11-27 | v1.0.2 SQLite 与瘦身 | 引入 per-owner SQLite 影子索引（事务同步、故障降级、隐私占位、回滚与启动重建测试），移除 11 个未使用运行时依赖；正式签名 Release APK 构建与签名校验通过；Jest 18 套件 / 110 用例 |
+| 2026-11-28 | L17 + P4 + 最终复盘 | 清理无调用云端同步实现并保留历史数据兼容；原生端落地 `TKB3` 分块归档、认证加密、随机读取恢复与 WebDAV 文件任务；补齐全局独占锁、资源关闭、重复提交、分享失败保留及云字段恢复边界；最终静态门禁与正式签名 APK 验证见第 10 节 |
 
-工作区同步状态：2026-11-27 v1.0.2 代码与验证已完成，修改尚未提交。
+工作区同步状态：2026-11-28 v1.0.2 + L17 + P4 + 最终复盘修复的代码与静态验证已完成，修改尚未提交。
 
 ---
 
@@ -111,7 +112,7 @@ client/
   components/            Screen、AppHeader、ImageEditor、ThemedText、DropdownPicker 等
   services/
     local-storage/       LocalTicketService、UnifiedStorageService、types、tag-utils
-    backup/              BackupCryptoService、WebDavBackupService、BackupRestoreValidation
+    backup/              BackupCryptoService、BackupStreamService、NativeBackupFileAdapter、WebDavBackupService、BackupRestoreValidation
     security/            PrivateStorageCryptoService、PrivacyPasswordService、PrivacySession、SecureCredentialStore
     ai/                  LocalOcrService、NativeLocalOcr、UserAiService、LocalTagSuggester
     image/               NativePerspectiveImage
@@ -160,7 +161,7 @@ publish/                 应用商店上架用隐私政策/用户协议静态页
 | Web 平台持久化图片存储 | 不支持，创建票据给出明确提示（仅预览用） |
 | iOS 原生构建 / iOS ML Kit | 未纳入验收范围 |
 | 会员页 | 已收敛为本地功能静态说明，无付费能力（有意为之） |
-| 备份导出/恢复内存方案 | 全量驻留内存（约原数据 4–6 倍峰值，见 P4），票据与图片总量大时有 OOM 风险 |
+| 备份导出/恢复内存方案 | 原生端已改为 256 KiB 分块文件读写（P4）；票据元数据、旧备份兼容读取和 CPU 密集处理仍保留内存/主线程成本 |
 | 索引并发 | H5 写队列 + 内存缓存已落地；写路径与切后台 / 切用户强制 flush（H10/H11 已修） |
 | 隐私会话 | 有效期内活动续期（`isPrivacySessionUnlocked` 调用即滚动 TTL）；切后台仍立即 lock |
 
@@ -191,7 +192,7 @@ publish/                 应用商店上架用隐私政策/用户协议静态页
 
 ### 5.2 备份与恢复（`client/services/backup/`）
 
-**`BackupCryptoService`**（158 行）：
+**`BackupCryptoService`**：保留旧整包信封的读写兼容；
 
 | 项 | 实际值（代码核实） |
 |---|---|
@@ -203,7 +204,9 @@ publish/                 应用商店上架用隐私政策/用户协议静态页
 
 注意：`.monkeycode/specs/localization-remediation/design.md` 中「600000 次 / AES-256-GCM / 密码 12–1024」的描述已过时（历史 specs 保留原样）；`.monkeycode/docs/INTERFACES.md` 已于 2026-09-02 与代码对齐。一切以代码与测试为准。
 
-**`WebDavBackupService`**（160 行）：配置校验强制 HTTPS、禁内嵌凭据与 `..`；上传用 Basic Auth + MKCOL 建目录 + PUT 上传，PUT 有 180 秒超时（MKCOL 无超时，见问题清单）；备份文件名白名单 `ticket-backup-*.ticketbackup`。
+**`BackupStreamService` / `NativeBackupFileAdapter`**：原生端 `TKB3` 流式归档与 Expo FileHandle 随机读写，按 256 KiB 分块处理 ZIP 明文和认证密文；无密码时使用明文包装。详细边界与跨版本限制见 11.14。
+
+**`WebDavBackupService`**：配置校验强制 HTTPS、禁内嵌凭据与 `..`；上传用 Basic Auth + MKCOL 建目录 + PUT 上传。原生端通过 Expo `createUploadTask` 直接上传 `file://`，Web/旧调用保留 fetch payload 路径；MKCOL、PUT 和原生任务均有 180 秒超时，原生超时先执行取消；备份文件名使用白名单。
 
 **`BackupRestoreValidation`**：防 zip 炸弹与资源耗尽——导入文件 ≤100MB、单条目 ≤20MB、解压总量 ≤200MB、导出源图片 ≤60MB；票据 ≤10,000、图片 ≤50,000，并校验单图与元数据大小。
 
@@ -246,7 +249,7 @@ publish/                 应用商店上架用隐私政策/用户协议静态页
 | `/privacy-box` | privacy-box（163） | 隐私箱解锁与列表 |
 | `/privacy-password` | privacy-password（105） | 设置/修改隐私密码 |
 | `/recycle-bin` | recycle-bin（228） | 恢复/永久删除 |
-| `/backup` | backup（1451） | JSZip 导出、加密、WebDAV 上传、增量恢复 |
+| `/backup` | backup（单屏编排） | 原生 `TKB3` 流式导出/恢复、Web 兼容导出、加密、WebDAV 上传、增量恢复与全局互斥 |
 | `/settings` | settings（223） | WebDAV / LLM 配置 |
 | `/themes` | themes（88） | 主题切换 |
 | `/membership` | membership（62） | 本地功能静态说明 |
@@ -333,7 +336,7 @@ LocalCollectionsData / LocalTagsData: { items: {id, name, createdAt, updatedAt}[
 | 架构 | 当前 `client/android/gradle.properties` 为 `reactNativeArchitectures=arm64-v8a`（单架构）；`app.config.ts` 与 ML Kit 插件均不再注入 ABI，历史曾配置三 ABI 后被 prebuild 重置。发版前按目标设备确认 |
 | Hermes | 启用 |
 | 签名 | Release 必须显式配置正式 keystore 属性与文件，缺失时构建失败；keystore 位于 `client/android/keystore/`（已 gitignore），CI 使用当次临时签名 |
-| 最终权限 | CAMERA、INTERNET、READ_EXTERNAL_STORAGE、ACCESS_COARSE_LOCATION、VIBRATE；Manifest + blockedPermissions 双保险移除 8 项敏感权限 |
+| 最终权限 | CAMERA、INTERNET、ACCESS_NETWORK_STATE、READ_EXTERNAL_STORAGE（maxSdkVersion=32）、ACCESS_COARSE_LOCATION、ACCESS_FINE_LOCATION、VIBRATE；Manifest + blockedPermissions 双保险移除 8 项敏感权限 |
 
 ### 8.2 ML Kit OCR 集成（三层）
 
@@ -388,13 +391,18 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 
 2026-11-27 v1.0.2 实测：客户端 TypeScript 0 错误，ESLint 0 错误 / 0 警告，Jest 18 套件 / 110 用例全部通过；Web 生产导出通过（1468 个模块、37 个资源）；frozen lockfile 安装通过。服务端 typecheck/build 通过，常规测试 23 通过、1 个 PostgreSQL 集成用例跳过（未配置测试库时），发布布局 9/9。Android Release 使用正式 keystore 构建成功，`aapt` 确认为 `versionCode=3`、`versionName=1.0.2`，`apksigner` 验证 v2/v3 签名有效；APK 52,658,964 字节（约 50.2 MiB），SHA-256 `8df804ea335d3c9a30a8c2fce34db73b7b85ed01b119a39c05f55ef2c93a2eb9`，包含 `libexpo-sqlite.so`，未包含已移除依赖的原生库。无连接 Android 设备，未执行真机安装与运行 smoke。
 
+2026-11-28 L17 + P4 最终复盘实测：客户端 TypeScript 0 错误，ESLint 0 错误 / 0 警告，Jest 21 套件 / 181 用例全部通过；Web 生产导出通过（1479 个模块、37 个资源）。Android Release 使用正式 keystore 重建成功，`aapt` 确认为 `versionCode=3`、`versionName=1.0.2`、`arm64-v8a`，`apksigner` 验证 v2/v3 签名有效；APK 52,703,380 字节（约 50.26 MiB），SHA-256 `2cefeb2e105f635cb3c994145b397d4a45d54bf54757a17ad33ccb6d96455bbf`，ZIP 完整性检查通过，包含 `libexpo-sqlite.so` 与 `libhermes.so`。证书 SHA-256 与上一正式版一致。未连接 Android 设备，未执行真机安装与运行 smoke。
+
 ### 10.2 测试覆盖
 
 | 测试文件 | 覆盖点 |
 |---|---|
 | `services/ai/UserAiService.test.ts` | LLM 配置校验、超时、输出清洗、HTTP 状态处理 |
 | `services/backup/BackupCryptoService.test.ts` | v1/v2 加解密、参数强绑定、密码边界 |
-| `services/backup/WebDavBackupService.test.ts` | 配置校验、目录创建、上传路径与文件名 |
+| `services/backup/WebDavBackupService.test.ts` | 配置校验、目录创建、原生文件任务、超时取消、上传路径与错误分类 |
+| `services/backup/BackupStreamService.test.ts` | TKB3/ZIP roundtrip、CRC、认证与防截断、ZIP 边界、分块内存上限 |
+| `services/backup/NativeBackupFileAdapter.test.ts` | FileHandle 随机读写、offset 恢复、边界与幂等关闭 |
+| `services/backup/WebBackupDownload.test.ts` | 浏览器 Blob 下载、锚点清理与 ObjectURL 释放 |
 | `services/ai/LocalTagSuggester.test.ts` | 本地标签推荐打分 |
 | `services/ai/LocalOcrService.test.ts` | 设备 OCR 编排、语言降级 |
 | `services/backup/BackupRestoreValidation.test.ts` | 导入/条目/解压总量限额 |
@@ -422,7 +430,7 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 
 以下为本次审查确认的问题，按优先级分级。修复建议见[第 16 节](#16-后续迭代路线建议)。
 
-**修复执行状态（2026-11-27）**：H1–H18、M1–M15、L16、L18、P11 与 11.8/11.9 加固已落地。M6 类型逃逸已在 v1.0.2 清理；L17 死代码链、P4/P6/P12 保留。详见 11.4–11.12。
+**修复执行状态（2026-11-27）**：H1–H18、M1–M15、L16/L17/L18、P4/P11 与 11.8/11.9 加固已落地。M6 类型逃逸已在 v1.0.2 清理；P6/P12 保留。详见 11.4–11.14。
 
 ### 11.1 高优先级
 
@@ -454,7 +462,7 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 
 ### 11.3 低优先级 / 卫生
 
-- 死代码链：`screens/login` + `app/login.tsx` + `AuthContext` 登录桩 + `LoginPrompt` + `SmartDateInput` + `utils` 云端遗留函数。
+- ~~死代码链：登录页、`AuthContext` 登录桩、`LoginPrompt` 与云同步队列~~：L17 已清理，`/login` 仅保留重定向；`SmartDateInput` / `utils` 无引用项可继续收敛。
 - `screens/themes` 主题切换页无任何导航入口（主题实际跟随系统），需接入入口或移除。
 - `USER_GUIDE.md` 曾为云端旧版说明（含登录、会员、短信重置等已移除功能），已于 2026-09-02 重写为本地优先版本。
 - 可疑未用依赖：`zod`、`buffer`、`react-native-chart-kit`、`react-native-webview`、`@react-native-masked-view/masked-view`、`@react-native-picker/picker`、`expo-auth-session`、`expo-blur`、`expo-camera`、`expo-font`、`expo-haptics`、`expo-linear-gradient`、`expo-symbols`、`expo-system-ui`、`expo-web-browser`、`dayjs` 等（移除前用 `depcheck` 复核框架隐式依赖）。
@@ -497,7 +505,7 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 | M14 | 中 | ~~备份恢复不生成缩略图~~ **已修**（见 11.7） | `LocalTicketService.ts` `ensurePublicThumbnail` |
 | M15 | 中 | ~~同 M8 无冲突处理~~ **已修**（见 11.6） | `LocalTicketService.ts` `restoreTicket` / `deleteTicket` |
 | L16 | 低 | ~~已解锁仍标「待验证」~~ **已修**（见 11.6） | `ticket-detail/index.tsx` |
-| L17 | 低 | 云端遗留仍可编译：`markTicketSynced`、首页 `isCloudSynced` 云标、`AuthContext.login` 实为 `skipLogin`、help FAQ「会员权益」文案 | 见 11.3 死代码链 |
+| L17 | 低 | ~~云端遗留仍可编译：`markTicketSynced`、首页 `isCloudSynced` 云标、`AuthContext.login` 实为 `skipLogin`、help FAQ「会员权益」文案~~ **已修**（见 11.13） | 见 11.13 死代码链清理 |
 
 ### 11.6 修复明细（2026-09-08 批次）
 
@@ -559,14 +567,14 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 
 新增单测：索引只剩 `.tmp` / 只剩 `.bak` 时的启动恢复、锁定态缺 `isPrivate` 自愈为私密且列表不泄露。
 
-仍开放：备份恢复的冲突判定仍以时间戳为准（符合增量恢复设计，已拒绝未来时间与不可信时间覆盖）；P4/P6/P12、L17 未动。
+仍开放：备份恢复的冲突判定仍以时间戳为准（符合增量恢复设计，已拒绝未来时间与不可信时间覆盖）；P4 已落地原生流式化，P6/P12 保留。
 
 ### 11.10 深度复盘加固（2026-11-27）
 
 | 面 | 已落地修复 |
 |---|---|
 | 数据完整性 | 所有公共本地写入进入统一串行队列，队列内部只调用显式 Internal 方法；备份/恢复持有独占 mutation 锁。恢复先写 staging 并构建深索引快照，逐票发布，失败顺序回滚；回滚失败保留现场。JSON/密文改为临时文件、备份与原子替换，启动可恢复中断写入 |
-| 备份安全 | ChaCha20-Poly1305 信封使用异步 PBKDF2-SHA-256 210,000 次；导出后执行 JSZip CRC 与导入侧归档/数据校验，导入同样启用 CRC32；仅打包所选票据引用的合集/标签，避免范围外私密元数据进入明文备份；补齐票数、图片数、单图、源图总量、元数据与解压总量限额 |
+| 备份安全 | 旧 ChaCha20-Poly1305 信封使用异步 PBKDF2-SHA-256 210,000 次；原生流式归档导出时逐块计算 CRC，导入时校验归档与数据；旧 JSZip 兼容路径仍启用 CRC32；仅打包所选票据引用的合集/标签，避免范围外私密元数据进入明文备份；补齐票数、图片数、单图、源图总量、元数据与解压总量限额 |
 | 隐私 | 私密索引仅持久化占位字段，解锁后内存补全；锁定态首页/搜索/回收站/标签/合集不泄露私密内容；私密图片解密与清理串行，避免锁定后明文缓存回写；私密转公开在解密后及提交前复核会话，失败清理明文副本；隐私密码 PBKDF2、串行失败计数与旧记录迁移 |
 | 凭据 | WebDAV 密码与 LLM Key 绑定 HTTPS origin；旧未绑定凭据失效并要求重输，防止恢复的恶意配置外发已有密钥 |
 | UI 竞态 | 搜索请求序号防止旧响应覆盖；OCR 取消/超时不弹过期错误；严格本地日期解析拒绝 `2026-02-29` 一类非法日期；合集名称以合集表为准；首页初始化与 Hook 依赖收口 |
@@ -593,28 +601,52 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 - 路由跳转、排序状态、FontAwesome 图标名、主题背景色映射改为显式类型；`Screen` 的 ReactElement props 改为 `Record<string, unknown>` 并做窄化，不再依赖 `any` 透传。
 - TypeScript、ESLint、18 套件 / 110 用例与 Web 导出均通过；最终正式签名 APK 已按当前工作树重建并复验。
 
+### 11.13 L17 云端遗留死代码清理（2026-11-27）
+
+- 删除无调用方的云同步队列 API（`markTicketSynced`、待上传/更新/删除队列等）；新安装不再创建 `sync_status.json`。
+- `AuthContext` 收敛为本地设备头像资料，移除 token、游客状态、验证码、一键登录、跳过登录和退出登录等空壳链；`/login` 路由继续重定向首页，保留旧深链接兼容。
+- 移除无引用的登录页表单、`LoginPrompt` 与购买/会员价格样式；首页不再展示 `isCloudSynced` 云标，票据删除统一提示移入回收站。
+- 导航与 FAQ 改为“个人版功能”，保留 `/membership` 现有页面路径；历史云字段和已有 `sync_status.json` 原样保留，避免破坏旧数据与备份兼容。
+- 新增新安装不生成同步队列、旧云字段/队列文件读取不变的回归测试；TypeScript、ESLint、18 套件 / 111 用例及 Web 导出均通过。
+
+### 11.14 P4 备份流式化（2026-11-27）
+
+- 原生端改用 Expo File/FileHandle 随机读写，按 256 KiB 分块复制图片；自定义标准 STORE ZIP 按顺序写盘并生成 central directory，不再将全部图片 Base64 与完整 ZIP 同时驻留 JS 内存。Web 端因无原生持久化文件仓库，继续使用旧 JSZip 路径，并通过 Blob/ObjectURL 触发浏览器下载，不再依赖不可用的 `file://` 分享。
+- 新导出文件采用 `TKB3` 外层格式：有密码时使用 PBKDF2-SHA-256 210,000 次派生 ChaCha20-Poly1305 密钥，ZIP 明文按块认证加密；原始 header、帧序号与密文绑定，末尾空认证帧拒绝截断。留空密码仍可导出，使用独立的明文 `TKB3` 包装。
+- 新恢复只把 manifest/data 元数据读入 JS，图片按条目直接解压到暂存目录；原增量恢复、冲突处理、staging 发布和失败回滚不变。旧 JSON + Base64 ZIP 与 v1/v2 加密信封仍可读取。
+- DocumentPicker 选中的文件先复制到应用自有缓存，确保读取期间 URI 不被系统回收；新恢复与导出仍分别处于 `runExclusive` 全局锁内。隐私前置检查、锁获取失败、解析失败与取消弹窗均会复位状态并清理资源；reader 关闭失败可重试且保留缓存副本，不误删仍打开的文件。待上传原生备份在替换、关闭结果弹窗或卸载页面时清理。
+- 原生 WebDAV 通过 `createUploadTask` 直接发送 `file://`，超时先等待原生任务取消；取消失败时明确报告“上传状态未知”，避免把可能仍在上传的任务当作普通连接错误立即重试。
+- 归档读取拒绝 ZIP64、加密/非 STORE entry、重复路径、目录穿越、重叠 local entry、缺失 manifest/data 与越界偏移；v3 加密分块固定为 256 KiB，避免极小分块放大帧数。导出逐块 CRC 校验，失败关闭句柄并删除未完成文件；close 与 delete 分别尝试，首次 close 失败不跳过文件清理。
+- 兼容边界：**旧版 App 不能读取新版 `TKB3` 备份**；含本次改动的 App 可同时读取新旧备份。归档内 `manifest.version` 仍为 2，便于归档语义兼容。
+- 剩余成本：票据元数据 JSON 与 central directory 仍随票数增长；旧备份读取、单张私密图片的 `encryptFile` 仍可能整文件读取；CRC/PBKDF2/AEAD 仍在 JS 线程。对应 P6/屏层拆分继续保留。
+- 二次复核补齐资源生命周期：旧版加密备份的确认/取消携带源 URI；未上传的原生临时目录在关闭、替换或卸载时清理；远端上传成功后的本地清理/状态写入失败不再误报为上传失败。格式探测、源图片和打开读取器失败均重试关闭，重试仍失败则保留缓存，避免误删打开中的文件。
+- 最终复盘修复：DocumentPicker 复制、格式探测与旧信封读取整体纳入全局独占锁；Android 恢复确认改为可取消 Modal，密码、恢复确认与手动 WebDAV 上传增加同步 single-flight 防重复提交；WebDAV 状态写入复用独占 mutation，避免嵌套写队列死锁；关闭待上传结果或开始新导出前等待活动上传结算后再清理缓存。
+- 归档 `closeAndVerify` 首次关闭失败可重试，成功后保留已验证标志；后续 `getInfo`、大小校验或分享失败不再删除完整备份，并明确提示重试。浏览器 ObjectURL 延迟 60 秒撤销。
+- 历史兼容：恢复票据、图片、合集和标签时有界保留旧云字段；本地图片与合集编辑不再篡改历史云标记。清洗拒绝超长/畸形值并规范时间，不触发任何云端行为。
+- 新增流式归档、加密认证、边界校验、内存适配器、原生句柄、关闭失败重试、WebDAV、浏览器下载与历史云字段回归测试；TypeScript、ESLint、21 套件 / 181 用例及 Web 导出通过。Android Release 构建与静态签名验证通过；真机大文件 smoke 仍待连接设备验收。
+
 ---
 
 ## 12. 性能审查
 
-以下为性能专项审查确认的问题（P 系列），均附代码证据。核心结论：services 层防御性设计扎实，但存在三条随数据量线性劣化的主性能债（缩略图缺失、列表未虚拟化、索引全量读改写），以及两个确定性 OOM 点（备份全量驻留内存）与主线程阻塞点（私密加解密）。
+以下为性能专项审查确认的问题（P 系列），均附代码证据。核心结论：services 层防御性设计扎实；原索引/列表/缩略图性能债已修复，原生备份全量驻留已改为分块处理，剩余重点是 JS 线程加解密与随规模增长的元数据/兼容读取成本。
 
 | # | 级别 | 问题 | 位置 |
 |---|---|---|---|
 | P1 | 高 | ~~缩略图体系缺失~~ **已修（公开票首图）**：创建 / 恢复 / 迁回公开均走 `ensurePublicThumbnail` | `LocalTicketService.ts` |
 | P2 | 高 | ~~FlatList 嵌套 ScrollView~~ **已修**（自身滚动 + `item.id` key）；`TicketCard` memo 未抽，全项目 0 处 `React.memo` | `home/index.tsx`、`search/index.tsx` |
 | P3 | 高 | ~~索引写放大~~ **已修**（缓存 + 防抖 + compact）；H10 写路径 / 切后台强制 flush 已闭合丢写窗口 | `LocalTicketService.ts` |
-| P4 | 高 | 备份导出/恢复全量驻留内存：峰值同时持有全部图片 Base64 + zip 整包 + 明文/密文/信封多份拷贝（约原数据 4–6 倍），恢复侧对称；大数据量为确定性 OOM 点 | `backup/index.tsx:415-480,629,712-716` |
+| P4 | 高 | ~~原生备份导出/恢复全量驻留内存~~ **已修**：256 KiB 分块文件读写、STORE ZIP、`TKB3` 分块认证加密、原生文件上传与逐图提取；旧读取/元数据/CPU 成本见 11.14 | `BackupStreamService.ts`、`NativeBackupFileAdapter.ts`、`backup/index.tsx` |
 | P5 | 高（复核降级） | 原判"启动链重复全库扫描、冷启动翻倍"经复核不成立：`setOwnerId` 在同 owner 且 `baseDir` 已对齐时短路，挡住二次 `initialize`。自愈扫描 recover/cleanup 已并行化；guest 根目录见 H16 | `AuthContext.tsx`、`UnifiedStorageService.ts`、`LocalTicketService.ts` `setOwnerId` |
 | P6 | 高 | 主线程 AEAD + Base64 **结构性问题保留**；Keychain 密钥 **已会话缓存**；锁屏 / TTL / 切用户已清缓存（M13） | `PrivateStorageCryptoService.ts` |
 | P7 | 中 | ~~每次 getTickets 重读元数据~~ **已修**（会话标记 `privateFlagRepairDone`）；换 owner 复位；写盘未完成不置位 | `LocalTicketService.ts` |
 | P8 | 中 | ~~隐私箱全库读~~ **已修**（先按索引 `isPrivate` 过滤）；解锁后仍解密全尺寸原图 | `privacy-box/index.tsx:69-72` |
 | P9 | 中 | ~~循环内重复 toLowerCase~~ **小写已提前**；标题未命中仍串行 `getTicket` | `LocalTicketService.ts:1763-1777` |
-| P10 | 中 | ~~useTheme 每渲染重建~~ **已 useMemo + useCallback**；`AuthContext` 仍每次新建（死代码链，不改造） | `useTheme.tsx:63-102` |
+| P10 | 中 | ~~useTheme 每渲染重建~~ **已 useMemo + useCallback**；`AuthContext` 已收敛为本地设备资料（见 11.13） | `useTheme.tsx:63-102`、`AuthContext.tsx` |
 | P11 | 中 | ~~OCR 超长整单丢弃~~ **已修**（截断到 100,000 字符） | `LocalOcrService.ts` |
 | P12 | 低 | 部分修复：备份 PBKDF2 已改为异步 210,000 次并让出 UI；JS 侧 AEAD/Base64 仍在 Hermes 线程执行，多图 OCR 串行为控制原生位图内存的有意取舍 | `BackupCryptoService.ts`、`ticket-upload/index.tsx` |
 
-**总体评价**：首页与保存路径的性能随数据量线性劣化，源头集中在 P1/P2/P3 三项叠加；私密票据详情与批量操作卡顿来自 P6；备份在数据量增长后必然触碰 P4 的内存天花板。优化主线为两条：减少重复 IO（索引内存缓存 + 批量合并写 + 缩略图落盘），以及把 CPU 密集工作移出主线程（原生 crypto / worker / 流式 zip）。
+**总体评价**：首页与保存路径的性能随数据量线性劣化，源头集中在 P1/P2/P3 三项叠加；私密票据详情与批量操作卡顿来自 P6。P4 已消除原生端图片/整包的重复驻留，但元数据规模与 JS 线程 CRC/AEAD 成本仍存在。优化主线为两条：减少重复 IO（索引内存缓存 + 批量合并写 + 缩略图落盘 + 文件分块），以及把 CPU 密集工作移出主线程（原生 crypto / worker）。
 
 ### 12.1 修复执行状态（2026-09-06 批次）
 
@@ -627,8 +659,8 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 | P6 | 部分修复 | Keychain 密钥已会话内缓存；锁屏 / TTL / 切用户清缓存（M13）。Base64 双编解码 + 主线程同步 AEAD 的结构性问题保留，中期迁移原生 streaming crypto 或 worker |
 | P7 | 已修复 | `isPrivate` 自愈加会话内完成标记，成功后置位不再重复读元数据；写盘失败保持未置位，下次查询自动重试 |
 | P9 | 已修复 | 关键词小写提前计算，与 H4 锁定态私密过滤同批次完成 |
-| P10 | 部分修复 | `useTheme` value 已 `useMemo` + setter `useCallback`（全树最大消费面，消除下游 createStyles 级联重建）；`AuthContext` 属死代码链（见 11.3），随清理移除而非改造 |
-| P4 | 保留 | 完整流式化需改造 zip / 上传架构（见 16.4），保守优化收益过小，未做表面改动 |
+| P10 | 已修复 | `useTheme` value 已 `useMemo` + setter `useCallback`（全树最大消费面，消除下游 createStyles 级联重建）；`AuthContext` 已收敛为设备头像资料并移除认证死链（见 11.13） |
+| P4 | 已修复（原生） | 256 KiB 分块 STORE ZIP + 认证加密 + 随机读取恢复 + 原生 WebDAV 文件任务；Web 保留旧路径，边界见 11.14 |
 | P11 | 已修复 | 超长 OCR 文本截断到 100,000 字符，保留前缀 |
 | P12 | 部分修复 | PBKDF2 已异步化并提升到 210,000 次；AEAD/Base64 仍在 JS 线程，保留后续 worker/原生化空间 |
 
@@ -663,6 +695,8 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 | 搜索覆盖有限 | 服务层锁定态过滤私密票；解锁后搜索页与首页均可命中。无倒排/模糊匹配 |
 | 无图表统计 | `react-native-chart-kit` 已装但未使用 |
 | 无自动化发布 | versionCode 手动递增；CI 仅验证 Release 打包流程，不生成或推送正式发布包 |
+| 备份跨版本 | 旧 App 不能读取原生端新生成的 `TKB3` 备份；新 App 保留旧备份读取。Web 仍为旧导出格式 |
+| 备份 CPU / 元数据 | CRC、PBKDF2 与 AEAD 仍在 JS 线程；元数据 JSON 和 central directory 随票数增长，P4 不等于恒定内存 |
 
 ---
 
@@ -711,20 +745,20 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 ### 16.1 第一优先级（发布前）
 
 1. 处理[第 15 节](#15-github-发布前必办事项)全部事项（凭据历史清理为最高优先）。
-2. ~~修复 H1–H13、M1–M5/M7–M15、L16、P11、11.8 隐私/丢数高优~~（09-06 / 09-08 / 09-11 / 11-27）。下一优先：L17 死代码链、P4 备份流式化、P6 主线程 AEAD。
-3. 清理死代码链（login / LoginPrompt / SmartDateInput / utils 遗留）。vim swap 已移出。
+2. ~~修复 H1–H13、M1–M5/M7–M15、L16、P11、11.8 隐私/丢数高优~~（09-06 / 09-08 / 09-11 / 11-27）。L17 与 P4 已落地；下一优先：P6 主线程 AEAD。
+3. 继续清理其余无引用工具与旧组件，保留路由和备份兼容边界。
 4. 用 `depcheck` 复核并裁剪未用依赖。
 
 ### 16.2 第二优先级（性能，短期收益最大）
 
-> P1 / P2 / P3 / P5 / P6（密钥缓存部分）/ P7 / P9 / P10 / P11 已完成，见 12.1；P6 的原生 streaming crypto / worker 迁移、P4 流式化（见 16.4）与 P12 保留。锁屏 / TTL / 切用户已清密钥缓存（M13）。
+> P1 / P2 / P3 / P4（原生）/ P5 / P6（密钥缓存部分）/ P7 / P9 / P10 / P11 已完成，见 12.1；P6 的原生 streaming crypto / worker 迁移与 P12 保留。锁屏 / TTL / 切用户已清密钥缓存（M13）。
 
 ### 16.3 第三优先级（工程化与一致性）
 
 1. **千行屏拆解（Q1/Q4）**：抽 `useBackupExport`/`useOcrRecognize` 等 hook，备份屏的打包/加密/上传下沉为 `services/backup` 门面（`createBackup/restoreBackup`），屏内只剩进度态。
 2. **统一工具模块（Q2/Q6/Q7）**：日期格式化收敛到 `utils/dateParser`（补测试）；权限请求抽 `useMediaPermission`；URL 校验共享；凭据键名常量化。
 3. **错误处理规范（Q3/Q5）**：定义 `AppError(code, userMessage)` 基类替代字符串判型；加载失败必须 Toast 降级、消灭纯 console 吞错；`JSON.parse` 后统一走结构校验。
-4. **M 系列残留**：M6 类型逃逸已清理；L17 死代码链保留。M1–M15 已落地。
+4. **M 系列残留**：M6 类型逃逸与 L17 死代码链已清理。M1–M15 已落地。
 5. 依赖管理与 CI（同原路线）：统一包管理器、根 `tsconfig.json` 补全、GitHub Actions（tsc + jest + eslint + `export:web` + `assembleRelease`）。
 
 ### 16.4 第四优先级（产品与远期）
@@ -732,7 +766,7 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 1. **产品体验**：批量移动/打标签落地（替代「敬请期待」）、主题切换页接入导航或移除、图片编辑器批量矫正。
 2. **结构化提取**：基于 OCR 文本识别金额/日期/商家预填表单；统计看板（激活 `react-native-chart-kit`）。
 3. **i18n 基础（Q8）**：至少先把 Toast/Alert 文案收敛为常量出口，为国际化留唯一改点。
-4. **备份流式化（P4）**：zip 流式写盘 + 文件句柄上传/分段下载，消除 OOM 天花板。
+4. ~~**备份流式化（P4）**~~：原生导出/上传/恢复已落地，见 11.14；后续观察真机大文件耗时、低存储与中断恢复。
 5. **远期**：iOS 原生适配、WebDAV 双向同步（含冲突策略）、Web IndexedDB 持久化、搜索倒排索引/中文分词。
 
 ---

@@ -31,7 +31,7 @@ const MENU_ITEMS = [
   { icon: 'tags', label: '标签管理', route: '/tags' },
   { icon: 'cloud-arrow-up', label: '数据备份', route: '/backup' },
   { icon: 'gear', label: '设置', route: '/settings' },
-  { icon: 'crown', label: '会员中心', route: '/membership' },
+  { icon: 'mobile-screen-button', label: '个人版功能', route: '/membership' },
   { icon: 'circle-question', label: '帮助反馈', route: '/help' },
 ];
 

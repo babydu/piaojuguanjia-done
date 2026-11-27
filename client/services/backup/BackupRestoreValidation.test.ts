@@ -8,6 +8,9 @@ import {
   validateBackupExportCounts,
   validateBackupExportEntrySize,
   validateBackupExportMetadataSize,
+  readRestoredLegacyCloudFields,
+  readRestoredLegacyImageFields,
+  readRestoredLegacyTicketFields,
 } from './BackupRestoreValidation';
 
 describe('BackupRestoreValidation', () => {
@@ -56,5 +59,57 @@ describe('BackupRestoreValidation', () => {
     } as Uint8Array);
     expect(() => validateBackupExportMetadataSize('{}')).toThrow('待备份元数据超出大小限制');
     encodeSpy.mockRestore();
+  });
+
+  it('有界保留合集与标签共用的历史云字段', () => {
+    expect(readRestoredLegacyCloudFields({ isCloudSynced: true, cloudId: 'collection-cloud-id' })).toEqual({
+      isCloudSynced: true,
+      cloudId: 'collection-cloud-id',
+    });
+    expect(readRestoredLegacyCloudFields({ isCloudSynced: 1, cloudId: 'x'.repeat(513) })).toEqual({
+      isCloudSynced: false,
+      cloudId: undefined,
+    });
+    expect(readRestoredLegacyCloudFields(null)).toEqual({ isCloudSynced: false, cloudId: undefined });
+  });
+
+  it('恢复时有界保留历史云字段，并规范时间格式', () => {
+    expect(readRestoredLegacyTicketFields({
+      isCloudSynced: true,
+      cloudId: 'legacy-cloud-id',
+      lastSyncAt: '2026-01-02T08:00:00+08:00',
+      tagIds: ['cloud-tag-1', 'cloud-tag-2'],
+    })).toEqual({
+      isCloudSynced: true,
+      cloudId: 'legacy-cloud-id',
+      lastSyncAt: '2026-01-02T00:00:00.000Z',
+      tagIds: ['cloud-tag-1', 'cloud-tag-2'],
+    });
+    expect(readRestoredLegacyImageFields({
+      cloudUrl: 'https://legacy.example.com/image.jpg',
+      cloudThumbnailUrl: 'https://legacy.example.com/thumb.jpg',
+    })).toEqual({
+      cloudUrl: 'https://legacy.example.com/image.jpg',
+      cloudThumbnailUrl: 'https://legacy.example.com/thumb.jpg',
+    });
+  });
+
+  it('丢弃畸形、超长或未来时间的兼容字段', () => {
+    const future = new Date(Date.now() + 86_400_000).toISOString();
+    expect(readRestoredLegacyTicketFields({
+      isCloudSynced: 'true',
+      cloudId: 'x'.repeat(513),
+      lastSyncAt: future,
+      tagIds: ['valid', 42, 'x'.repeat(201)],
+    })).toEqual({
+      isCloudSynced: false,
+      cloudId: undefined,
+      lastSyncAt: undefined,
+      tagIds: ['valid'],
+    });
+    expect(readRestoredLegacyImageFields({ cloudUrl: 'x'.repeat(2049) })).toEqual({
+      cloudUrl: undefined,
+      cloudThumbnailUrl: undefined,
+    });
   });
 });
