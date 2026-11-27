@@ -1,0 +1,189 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Frozen install and checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.0.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install with frozen lockfile
+        run: pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
+
+      - name: Ensure installation did not mutate manifests or lockfile
+        run: git diff --exit-code -- package.json client/package.json server/package.json pnpm-lock.yaml
+
+      - name: Client typecheck
+        run: pnpm --dir client typecheck
+
+      - name: Client tests
+        run: pnpm --dir client test -- --runInBand
+
+      - name: Client lint
+        run: pnpm --dir client lint
+
+      - name: Server typecheck
+        run: pnpm --dir server typecheck
+
+      - name: Server build
+        run: pnpm --dir server build
+
+      - name: Server tests
+        run: pnpm --dir server test
+
+      - name: Check patch whitespace
+        run: git diff --check
+
+  android-release:
+    name: Android Release assemble
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.0.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install Android dependencies with frozen lockfile
+        run: pnpm install --frozen-lockfile --filter ticketkeeper-app... --registry=https://registry.npmjs.org
+
+      - name: Ensure Android install did not mutate manifests or lockfile
+        run: git diff --exit-code -- package.json client/package.json server/package.json pnpm-lock.yaml
+
+      - name: Prepare native OCR patch
+        run: pnpm --dir client prepare-native-ocr
+
+      - name: Verify secure window flag remains enabled
+        run: grep -F "window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)" client/android/app/src/main/java/com/ticketkeeper/app/MainActivity.kt
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager --licenses < <(yes) >/dev/null
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" \
+            "ndk;27.1.12297006" "cmake;3.22.1"
+
+      - name: Verify Release rejects missing signing configuration
+        working-directory: client/android
+        run: |
+          set +e
+          output=$(./gradlew :app:validateReleaseSigning --no-daemon --max-workers=2 2>&1)
+          status=$?
+          set -e
+          printf '%s\n' "$output"
+          if [ "$status" -eq 0 ]; then
+            echo "Release signing validation unexpectedly succeeded without a keystore" >&2
+            exit 1
+          fi
+          printf '%s\n' "$output" | grep -F "Release 构建缺少正式签名配置"
+
+      - name: Create temporary CI signing key
+        run: |
+          mkdir -p "$RUNNER_TEMP/android-release"
+          keytool -genkeypair -noprompt \
+            -keystore "$RUNNER_TEMP/android-release/ticketkeeper-ci.keystore" \
+            -storepass android-ci -keypass android-ci -alias ticketkeeper-ci \
+            -dname "CN=TicketKeeper CI,O=CI,C=US" \
+            -keyalg RSA -keysize 2048 -validity 1
+
+      - name: Assemble signed Release APK
+        working-directory: client/android
+        env:
+          NODE_ENV: production
+        run: |
+          ./gradlew :app:assembleRelease --no-daemon --max-workers=2 \
+            -Pandroid.releaseKeystoreFile="$RUNNER_TEMP/android-release/ticketkeeper-ci.keystore" \
+            -Pandroid.releaseKeystoreStorePassword=android-ci \
+            -Pandroid.releaseKeystoreKeyAlias=ticketkeeper-ci \
+            -Pandroid.releaseKeystoreKeyPassword=android-ci
+
+      - name: Verify APK signature and versionCode
+        run: |
+          APK="client/android/app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep "versionCode='2'"
+
+      - name: Remove temporary signing key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/android-release"
+
+  server-docker:
+    name: Server Docker build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build server image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/Dockerfile
+          push: false
+          load: true
+          tags: ticketkeeper-server:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test local mode without database configuration
+        run: |
+          docker run -d --name ticketkeeper-server-local \
+            -e SYNC_MODE=local -e NODE_ENV=production -e PORT=5000 \
+            -p 127.0.0.1::5000 ticketkeeper-server:ci
+          host_port=$(docker port ticketkeeper-server-local 5000/tcp | cut -d: -f2)
+          curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 \
+            "http://127.0.0.1:${host_port}/api/v1/health" | grep -F '"status":"ok"'
+          docker logs ticketkeeper-server-local 2>&1 | grep -F "本地模式跳过数据库迁移"
+          docker rm -f ticketkeeper-server-local
+
+      - name: Remove local-mode smoke-test container
+        if: always()
+        run: docker rm -f ticketkeeper-server-local || true
