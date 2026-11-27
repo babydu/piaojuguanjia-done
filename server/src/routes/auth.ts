@@ -1,9 +1,11 @@
 import express from "express";
 import multer from "multer";
-import crypto from "crypto";
 import { getSupabaseClient } from "../storage/database/supabase-client.js";
-import { generateToken, authMiddleware } from "../middleware/auth.js";
+import { generateToken, authMiddleware, getAuthenticatedUserId } from "../middleware/auth.js";
 import { generateCode, storeCode, verifyCode } from "../services/verification-code.js";
+import { generateAliyunSignature } from "../services/aliyun-signature.js";
+import { inspectImageBuffer, ImageValidationError } from "../utils/image-security.js";
+import { isSmsConfigured, isDevelopmentSmsCodeEnabled, sendSmsVerificationCode } from "../services/sms.js";
 import { logger, maskPhone, maskToken, maskUserId } from "../utils/logger.js";
 import { globalStorage } from "../storage/global-storage.js";
 import { getConfiguredStorageKey } from "../storage/storage-key.js";
@@ -45,12 +47,21 @@ const ALIYUN_ACCESS_KEY_SECRET = (process.env.ALIYUN_ACCESS_KEY_SECRET || "").tr
 const ALIYUN_FUSION_SCHEME_CODE = (process.env.ALIYUN_FUSION_SCHEME_CODE || process.env.FUSION_SCHEME_CODE || "").trim();
 const ALIYUN_FUSION_PACKAGE_NAME = (process.env.ALIYUN_FUSION_PACKAGE_NAME || process.env.APP_PACKAGE_NAME || "").trim();
 const ALIYUN_FUSION_PACKAGE_SIGN = (process.env.ALIYUN_FUSION_PACKAGE_SIGN || process.env.APP_PACKAGE_SIGNATURE || "").trim();
-const ALIYUN_FUSION_SIGN_NAME = (process.env.ALIYUN_FUSION_SIGN_NAME || process.env.FUSION_SIGN_NAME || "").trim();
-const ALIYUN_FUSION_TEMPLATE_CODE = (process.env.ALIYUN_FUSION_TEMPLATE_CODE || process.env.FUSION_TEMPLATE_CODE || "").trim();
+
+// 匿名融合认证会消耗第三方配额，默认关闭，必须由运维显式启用。
+const ANONYMOUS_FUSION_AUTH_ENABLED = process.env.ENABLE_ANONYMOUS_FUSION_AUTH === "true";
 
 // 配置检查
 const FUSION_AUTH_CONFIGURED = ALIYUN_ACCESS_KEY_ID && ALIYUN_ACCESS_KEY_SECRET && ALIYUN_FUSION_SCHEME_CODE;
-const SMS_AUTH_CONFIGURED = FUSION_AUTH_CONFIGURED && ALIYUN_FUSION_SIGN_NAME && ALIYUN_FUSION_TEMPLATE_CODE;
+const SMS_AUTH_CONFIGURED = isSmsConfigured();
+
+function anonymousFusionAuthGuard(_req: express.Request, res: express.Response, next: express.NextFunction): void {
+  if (!ANONYMOUS_FUSION_AUTH_ENABLED) {
+    res.status(404).json({ error: "匿名融合认证未启用" });
+    return;
+  }
+  next();
+}
 
 if (FUSION_AUTH_CONFIGURED) {
   logger.info("[融合认证] 阿里云融合认证服务已配置");
@@ -63,64 +74,16 @@ if (FUSION_AUTH_CONFIGURED) {
   logger.warn("[融合认证] 警告: 阿里云融合认证服务未完整配置");
 }
 
-// 短信服务配置：优先使用短信认证服务，否则本地模式
-const SMS_PROVIDER = SMS_AUTH_CONFIGURED ? "fusion" : (process.env.SMS_PROVIDER || "local");
-logger.info(`[短信] 当前短信服务提供商: ${SMS_PROVIDER}${SMS_AUTH_CONFIGURED ? "（短信认证-赠送签名）" : ""}`);
+logger.info(`[短信] 当前短信服务提供商: ${SMS_AUTH_CONFIGURED ? "fusion" : "local-development"}`);
 
 // 使用全局 S3 存储实例（已在 index.ts 启动时验证配置）
 const storage = globalStorage;
 
 // ============================================================
-// 阿里云 OpenAPI 签名算法
-// ============================================================
-
-function generateAliyunSignature(
-  accessKeyId: string,
-  accessKeySecret: string,
-  action: string,
-  params: Record<string, any>
-): { url: string; body: string; headers: Record<string, string> } {
-  const endpoint = "dypnsapi.aliyuncs.com";
-  const version = "2017-05-25";
-  const timestamp = new Date().toISOString().replace(/\.\d{3}/, '');
-  const nonce = crypto.randomUUID();
-
-  const allParams: Record<string, any> = {
-    Action: action,
-    Version: version,
-    Format: "JSON",
-    AccessKeyId: accessKeyId,
-    SignatureMethod: "HMAC-SHA1",
-    SignatureVersion: "1.0",
-    SignatureNonce: nonce,
-    Timestamp: timestamp,
-    ...params
-  };
-
-  const canonicalizedQueryString = Object.keys(allParams)
-    .sort()
-    .map(key => `${encodeURIComponent(key)}=${encodeURIComponent(allParams[key])}`)
-    .join('&');
-
-  const stringToSign = `POST&${encodeURIComponent('/')}&${encodeURIComponent(canonicalizedQueryString)}`;
-  const signature = crypto.createHmac('sha1', `${accessKeySecret}&`).update(stringToSign).digest('base64');
-  const body = `Signature=${encodeURIComponent(signature)}&${canonicalizedQueryString}`;
-
-  return {
-    url: `https://${endpoint}/`,
-    body,
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      'Accept': 'application/json'
-    }
-  };
-}
-
-// ============================================================
 // 融合认证 - 获取鉴权Token
 // ============================================================
 
-router.post("/fusion/token", fusionAuthLimiter, async (req, res) => {
+router.post("/fusion/token", anonymousFusionAuthGuard, fusionAuthLimiter, async (req, res) => {
   try {
     const parsed = fusionTokenSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -172,7 +135,7 @@ router.post("/fusion/token", fusionAuthLimiter, async (req, res) => {
 
     logger.info(`[融合认证] 获取鉴权Token: platform=${platform}`);
 
-    const response = await fetch(url, { method: 'POST', headers, body });
+    const response = await fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(10_000) });
     const result = await response.json() as any;
 
     if (result.Code === "OK" && result.Model) {
@@ -191,7 +154,7 @@ router.post("/fusion/token", fusionAuthLimiter, async (req, res) => {
 // 融合认证 - 验证Token获取手机号
 // ============================================================
 
-router.post("/fusion/verify", fusionAuthLimiter, async (req, res) => {
+router.post("/fusion/verify", anonymousFusionAuthGuard, fusionAuthLimiter, async (req, res) => {
   try {
     const parsed = fusionVerifySchema.safeParse(req.body);
     if (!parsed.success) {
@@ -212,7 +175,7 @@ router.post("/fusion/verify", fusionAuthLimiter, async (req, res) => {
 
     logger.info(`[融合认证] 验证Token: ${maskToken(verifyToken)}`);
 
-    const response = await fetch(url, { method: 'POST', headers, body });
+    const response = await fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(10_000) });
     const result = await response.json() as any;
 
     if (result.Code === "OK" && result.Model?.VerifyResult === "PASS") {
@@ -292,7 +255,7 @@ router.post("/fusion/verify", fusionAuthLimiter, async (req, res) => {
 // 复用融合认证逻辑，但接受 token 参数名
 // ============================================================
 
-router.post("/verify-one-click", fusionAuthLimiter, async (req, res) => {
+router.post("/verify-one-click", anonymousFusionAuthGuard, fusionAuthLimiter, async (req, res) => {
   try {
     const parsed = oneClickVerifySchema.safeParse(req.body);
     if (!parsed.success) {
@@ -318,7 +281,7 @@ router.post("/verify-one-click", fusionAuthLimiter, async (req, res) => {
 
     logger.info(`[一键登录] 验证Token: ${maskToken(actualToken)} operator=${operator || 'unknown'}`);
 
-    const response = await fetch(url, { method: 'POST', headers, body });
+    const response = await fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(10_000) });
     const result = await response.json() as any;
 
     if (result.Code === "OK" && result.Model?.VerifyResult === "PASS") {
@@ -402,6 +365,7 @@ router.get("/fusion/status", async (req, res) => {
   res.json({
     success: true,
     configured,
+    enabled: ANONYMOUS_FUSION_AUTH_ENABLED,
     platform: "Android"
   });
 });
@@ -423,92 +387,29 @@ router.post("/send-code", verificationCodeLimiter, async (req, res) => {
       return res.status(400).json({ error: "手机号格式不正确" });
     }
 
-    const code = generateCode();
-    storeCode(phone, code);
-
-    // 根据短信服务提供商选择发送方式
-    if (SMS_PROVIDER === "fusion") {
-      return await sendSmsViaFusionAuth(phone, code, res);
+    const smsConfigured = isSmsConfigured();
+    if (!smsConfigured && !isDevelopmentSmsCodeEnabled()) {
+      return res.status(503).json({ error: "短信服务未配置，无法发送验证码" });
     }
-    
-    // 本地模式（仅开发环境返回明文验证码）
-    return sendLocalCode(phone, code, res);
+    const code = smsConfigured ? await sendSmsVerificationCode(phone, "login") : generateCode();
+    storeCode(phone, code, "login");
+
+    if (!smsConfigured) {
+      return res.json({
+        success: true,
+        message: "开发模式：短信未发送，验证码仅保存在本地",
+        provider: "local-development",
+        smsSent: false,
+        _devCode: code,
+      });
+    }
+    return res.json({ success: true, message: "验证码已发送，请查收短信", smsSent: true });
   } catch (error) {
     logger.error("发送验证码失败:", error);
     // 验证码发送失败时，不返回明文验证码，仅返回错误信息
     res.status(500).json({ error: "发送验证码失败" });
   }
 });
-
-// ============================================================
-// 本地验证码模式
-// ============================================================
-
-function sendLocalCode(phone: string, code: string, res: any) {
-  // 安全考虑：仅开发环境返回明文验证码
-  // 生产环境应通过真实短信发送验证码
-  if (process.env.NODE_ENV !== 'production') {
-    logger.debug(`[短信] 本地验证码模式`, { phone, code });
-    return res.json({ success: true, message: "验证码已发送", _devCode: code });
-  }
-  // 生产环境不返回验证码
-  return res.json({ success: true, message: "验证码已发送" });
-}
-
-// ============================================================
-// 阿里云短信认证服务发送验证码
-// ============================================================
-
-async function sendSmsViaFusionAuth(phone: string, code: string, res: any) {
-  if (!ALIYUN_ACCESS_KEY_ID || !ALIYUN_ACCESS_KEY_SECRET) {
-    logger.warn("[短信] 阿里云 AccessKey 未配置，降级到本地验证码模式");
-    return sendLocalCode(phone, code, res);
-  }
-
-  if (!ALIYUN_FUSION_SIGN_NAME || !ALIYUN_FUSION_TEMPLATE_CODE) {
-    logger.warn("[短信] 赠送签名或模板未配置，降级到本地验证码模式");
-    return sendLocalCode(phone, code, res);
-  }
-
-  try {
-    const validTime = 5;
-    const params: Record<string, any> = {
-      PhoneNumber: phone,
-      SignName: ALIYUN_FUSION_SIGN_NAME,
-      TemplateCode: ALIYUN_FUSION_TEMPLATE_CODE,
-      TemplateParam: JSON.stringify({ code: "##code##", min: String(validTime) }),
-      CodeLength: 6,
-      CodeType: 1,
-      ValidTime: validTime * 60,
-      ReturnVerifyCode: true
-    };
-
-    const { url, body, headers } = generateAliyunSignature(
-      ALIYUN_ACCESS_KEY_ID,
-      ALIYUN_ACCESS_KEY_SECRET,
-      "SendSmsVerifyCode",
-      params
-    );
-
-    logger.sensitive('[短信] 短信认证发送验证码', { phone });
-
-    const response = await fetch(url, { method: 'POST', headers, body });
-    const result = await response.json() as any;
-
-    if (result.Code === "OK" && result.Model?.VerifyCode) {
-      const smsVerifyCode = String(result.Model.VerifyCode);
-      storeCode(phone, smsVerifyCode);
-      logger.sensitive('[短信] 验证码已通过短信认证发送', { phone });
-      return res.json({ success: true, message: "验证码已发送，请查收短信" });
-    } else {
-      logger.error("[短信] 短信认证发送失败:", result);
-      return sendLocalCode(phone, code, res);
-    }
-  } catch (error: any) {
-    logger.error("[短信] 短信认证发送异常:", error.message);
-    return sendLocalCode(phone, code, res);
-  }
-}
 
 // ============================================================
 // 登录/注册
@@ -523,7 +424,7 @@ router.post("/login", loginLimiter, async (req, res) => {
     }
 
     // 使用共享验证码服务验证
-    const { valid, error } = verifyCode(phone, code);
+    const { valid, error } = verifyCode(phone, code, "login");
     if (!valid) {
       return res.status(400).json({ error: error || "验证码错误" });
     }
@@ -597,7 +498,7 @@ router.post("/login", loginLimiter, async (req, res) => {
 
 router.get("/me", authMiddleware, async (req, res) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const client = getSupabaseClient();
     const { data: user, error } = await client
@@ -649,12 +550,13 @@ router.get("/me", authMiddleware, async (req, res) => {
 
 router.post("/avatar", authMiddleware, uploadLimiter, upload.single("avatar"), async (req, res) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     if (!req.file) {
       return res.status(400).json({ error: "请选择图片" });
     }
 
+    await inspectImageBuffer(req.file.buffer, req.file.mimetype);
     // 生成唯一的文件 key
     const safeOriginalName = req.file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_");
     const key = `avatars/${userId}/${Date.now()}_${safeOriginalName}`;
@@ -666,7 +568,7 @@ router.post("/avatar", authMiddleware, uploadLimiter, upload.single("avatar"), a
       contentType: req.file.mimetype,
     });
     const fileKey = getConfiguredStorageKey(uploadedFileKey);
-    if (!fileKey) throw new Error("对象存储返回了无效的文件 key");
+    if (!fileKey || !fileKey.startsWith(`avatars/${userId}/`)) throw new Error("对象存储返回了无效的文件 key");
 
     // 只存储 avatar_key（不存储预签名 URL，避免过期）
     const client = getSupabaseClient();
@@ -688,6 +590,7 @@ router.post("/avatar", authMiddleware, uploadLimiter, upload.single("avatar"), a
 
     res.json({ success: true, avatarUrl });
   } catch (error) {
+    if (error instanceof ImageValidationError) return res.status(400).json({ error: error.message });
     console.error("上传头像失败:", error);
     res.status(500).json({ error: "上传头像失败" });
   }

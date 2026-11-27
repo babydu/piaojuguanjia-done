@@ -12,6 +12,9 @@ export function getJwtSecrets(): { primary: string; all: string[] } {
     if (!secret) {
       throw new Error('[FATAL] 生产环境必须配置 JWT_SECRET 环境变量');
     }
+    if (secret === defaultSecret) {
+      throw new Error('[FATAL] 生产环境不得使用公开的默认 JWT 密钥');
+    }
     if (secret.length < 32) {
       throw new Error('[FATAL] JWT_SECRET 长度必须至少 32 个字符');
     }
@@ -54,6 +57,14 @@ export interface JwtPayload {
   exp: number;
 }
 
+// JWT 载荷来自不可信输入，不能仅依赖 TypeScript 的类型断言。
+export function isValidUserId(value: unknown): value is string {
+  return typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 128 &&
+    /^[a-zA-Z0-9._-]+$/.test(value);
+}
+
 // 扩展 Request 类型
 declare global {
   namespace Express {
@@ -68,6 +79,9 @@ declare global {
  * 生成 JWT Token（使用主密钥）
  */
 export function generateToken(userId: string): string {
+  if (!isValidUserId(userId)) {
+    throw new Error('Invalid user ID for token');
+  }
   return jwt.sign({ userId }, JWT_SECRETS.primary, { expiresIn: JWT_EXPIRES_IN });
 }
 
@@ -79,8 +93,11 @@ export function verifyToken(token: string): string | null {
   // 尝试用所有密钥验证（支持平滑迁移）
   for (const secret of JWT_SECRETS.all) {
     try {
-      const decoded = jwt.verify(token, secret) as JwtPayload;
-      return decoded.userId;
+      const decoded = jwt.verify(token, secret) as Partial<JwtPayload> | string;
+      if (typeof decoded === 'object' && decoded !== null && isValidUserId(decoded.userId)) {
+        return decoded.userId;
+      }
+      return null;
     } catch (error) {
       // 继续尝试下一个密钥
     }
@@ -131,6 +148,17 @@ export function optionalAuthMiddleware(req: Request, res: Response, next: NextFu
 }
 
 /**
+ * 获取已经过 authMiddleware 认证的用户 ID。
+ * 路由处理器不能用可选 req.userId 直接调用要求 string 的服务。
+ */
+export function getAuthenticatedUserId(req: Request): string {
+  if (!isValidUserId(req.userId)) {
+    throw new Error('Authentication required');
+  }
+  return req.userId;
+}
+
+/**
  * 获取用户偏好设置（带请求级缓存）
  * 避免在同一请求中重复查询用户偏好设置
  * @param req Express Request 对象
@@ -143,10 +171,7 @@ export async function getUserPreferences(req: Request, client: any): Promise<any
     return req.userPreferences;
   }
   
-  const userId = req.userId;
-  if (!userId) {
-    return {};
-  }
+  const userId = getAuthenticatedUserId(req);
   
   // 查询用户偏好设置
   const { data: userData } = await client
@@ -169,7 +194,7 @@ export async function getUserPreferences(req: Request, client: any): Promise<any
  */
 export function extractUserId(req: Request): string | null {
   // 仅使用中间件已验证的 userId
-  return req.userId || null;
+  return isValidUserId(req.userId) ? req.userId : null;
 }
 
 /**
@@ -180,12 +205,11 @@ export function extractUserId(req: Request): string | null {
  * 例如：ADMIN_USER_IDS=user1,user2,user3
  */
 export function adminMiddleware(req: Request, res: Response, next: NextFunction): void {
-  const userId = req.userId;
-  
-  if (!userId) {
+  if (!isValidUserId(req.userId)) {
     res.status(401).json({ error: '未登录' });
     return;
   }
+  const userId = req.userId;
   
   // 如果没有配置管理员列表，开发环境允许所有用户访问
   if (ADMIN_USER_IDS.length === 0) {

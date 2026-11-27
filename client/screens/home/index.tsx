@@ -29,6 +29,8 @@ import {
   TicketIndexItem, 
   LocalTicket,
 } from '@/services/local-storage';
+import { subscribePrivacySession } from '@/services/security/PrivacySession';
+import { parseLocalDate } from '@/utils/dateParser';
 import { createStyles } from './styles';
 
 interface Ticket {
@@ -115,24 +117,6 @@ export default function HomeScreen() {
   const hasInitializedRef = useRef(false);
   const isFirstFocusRef = useRef(true); // 标记是否是首次获得焦点
 
-  // 初始化：并行加载本地数据（不等待认证）
-  useEffect(() => {
-    const initAndLoad = async () => {
-      // 防止重复初始化
-      if (hasInitializedRef.current) return;
-      hasInitializedRef.current = true;
-      
-      // 初始化存储服务
-      await unifiedStorageService.initialize();
-      
-      // 立即加载本地数据（不等待认证）
-      loadBaseData();
-      fetchTickets(true);
-    };
-    
-    initAndLoad();
-  }, []); // 只在挂载时执行一次
-
   // 加载基础数据（标签、合集）
   const loadBaseData = useCallback(async () => {
     try {
@@ -199,6 +183,26 @@ export default function HomeScreen() {
     }
   }, [selectedTag, selectedCollection, sortBy]);
 
+  // 初始化：并行加载本地数据（不等待认证）
+  useEffect(() => {
+    const initAndLoad = async () => {
+      if (hasInitializedRef.current) return;
+      hasInitializedRef.current = true;
+
+      try {
+        await unifiedStorageService.initialize();
+        loadBaseData();
+        fetchTickets(true);
+      } catch (error) {
+        hasInitializedRef.current = false;
+        setIsLoading(false);
+        console.error('初始化本地存储失败:', error);
+      }
+    };
+
+    initAndLoad();
+  }, [loadBaseData, fetchTickets]);
+
   // 搜索票据
   const handleSearch = useCallback(async () => {
     const keyword = searchText.trim();
@@ -211,10 +215,12 @@ export default function HomeScreen() {
 
     setIsSearching(true);
     Keyboard.dismiss();
+    const requestId = ++latestTicketRequestRef.current;
 
     try {
       // 使用统一存储服务搜索
       const results = await unifiedStorageService.searchTickets(keyword);
+      if (requestId !== latestTicketRequestRef.current) return;
       
       const ticketsData: Ticket[] = results.map(item => ({
         id: item.id,
@@ -245,12 +251,13 @@ export default function HomeScreen() {
         Toast.show({ type: 'info', text1: '未找到相关票据', position: 'top' });
       }
     } catch (error) {
+      if (requestId !== latestTicketRequestRef.current) return;
       console.error('搜索失败:', error);
-      Toast.show({ type: 'error', text1: '搜索失败', text2: '请检查网络后重试' });
+      Toast.show({ type: 'error', text1: '搜索失败', text2: '请稍后重试' });
     } finally {
-      setIsSearching(false);
+      if (requestId === latestTicketRequestRef.current) setIsSearching(false);
     }
-  }, [searchText, selectedTag, selectedCollection, sortBy, fetchTickets]);
+  }, [searchText, fetchTickets]);
 
   // 清除搜索
   const clearSearch = () => {
@@ -272,6 +279,25 @@ export default function HomeScreen() {
       fetchTickets(true);
     }, [loadBaseData, fetchTickets])
   );
+
+  // 隐私会话 TTL 到期时清除已解锁数据，并让进行中的请求失效。
+  useEffect(() => {
+    const unsubscribe = subscribePrivacySession(unlocked => {
+      latestTicketRequestRef.current += 1;
+      setIsSearching(false);
+      if (!unlocked) {
+        setTickets([]);
+        setSelectMode(false);
+        setSelectedIds(new Set());
+        setShowActionMenu(false);
+        setIsLoading(false);
+      } else {
+        loadBaseData();
+        fetchTickets(true);
+      }
+    });
+    return unsubscribe;
+  }, [loadBaseData, fetchTickets]);
 
   // 隐私会话切后台即锁定：立刻清空列表并在回到前台时重新拉取，
   // 避免已解锁私密票据的标题残留在屏幕上
@@ -322,7 +348,8 @@ export default function HomeScreen() {
 
   // 格式化日期
   const formatDate = (dateStr: string) => {
-    const date = new Date(dateStr);
+    const date = parseLocalDate(dateStr);
+    if (!date) return '';
     return `${date.getMonth() + 1}月${date.getDate()}日`;
   };
 

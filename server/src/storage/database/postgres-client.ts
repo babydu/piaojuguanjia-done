@@ -69,8 +69,17 @@ function getPostgresConfig(): PostgresConfig {
       '  POSTGRES_DATABASE: 数据库名\n' +
       '  POSTGRES_USER: 用户名\n' +
       '  POSTGRES_PASSWORD: 密码\n' +
-      '  POSTGRES_SSL: 是否启用SSL（可选，默认false）'
+      '  POSTGRES_SSL: 是否启用SSL（可选，默认false）\n' +
+      '  POSTGRES_SSL_REJECT_UNAUTHORIZED: 仅开发环境可显式设为false以关闭证书校验'
     );
+  }
+
+  const sslEnabled = process.env.POSTGRES_SSL === 'true';
+  const developmentInsecureTls = sslEnabled &&
+    process.env.NODE_ENV !== 'production' &&
+    process.env.POSTGRES_SSL_REJECT_UNAUTHORIZED === 'false';
+  if (developmentInsecureTls) {
+    console.warn('[PostgreSQL] 警告: 开发环境显式关闭了 TLS 证书校验');
   }
 
   console.log('[PostgreSQL] 使用自定义数据库配置');
@@ -80,7 +89,7 @@ function getPostgresConfig(): PostgresConfig {
     database,
     user,
     password,
-    ssl: process.env.POSTGRES_SSL === 'true' ? { rejectUnauthorized: false } : false,
+    ssl: sslEnabled ? { rejectUnauthorized: !developmentInsecureTls } : false,
   };
 }
 

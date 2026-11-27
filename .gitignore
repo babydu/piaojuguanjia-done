@@ -2,6 +2,7 @@ node_modules
 node_modules/
 dist/
 build/
+.kotlin/
 .expo/
 .expo-shared/
 .eslintcache
@@ -12,6 +13,8 @@ logs/
 *.tsbuildinfo
 *.swp
 *.swo
+__pycache__/
+*.py[cod]
 .coze
 .cozeproj/reduction
 .codegraph

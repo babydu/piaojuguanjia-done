@@ -17,6 +17,18 @@ import json
 import base64
 from typing import Optional, Tuple, List
 
+MAX_OUTPUT_DIMENSION = 4000
+MAX_OUTPUT_PIXELS = 12_000_000
+
+
+def limit_output_image(image: np.ndarray) -> np.ndarray:
+    h, w = image.shape[:2]
+    scale = min(1.0, MAX_OUTPUT_DIMENSION / max(h, w), np.sqrt(MAX_OUTPUT_PIXELS / (h * w)))
+    if scale >= 1.0:
+        return image
+    return cv2.resize(image, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+
+
 def load_image_from_base64(base64_str: str) -> np.ndarray:
     """从 Base64 字符串加载图片"""
     # 移除 data:image/xxx;base64, 前缀
@@ -73,9 +85,14 @@ def four_point_transform(image: np.ndarray, pts: np.ndarray) -> np.ndarray:
     heightB = np.sqrt(((tl[0] - bl[0]) ** 2) + ((tl[1] - bl[1]) ** 2))
     maxHeight = max(int(heightA), int(heightB))
     
-    # 确保最小尺寸
+    # 确保最小尺寸并限制输出像素
     maxWidth = max(maxWidth, 100)
     maxHeight = max(maxHeight, 100)
+    scale = min(1.0, MAX_OUTPUT_DIMENSION / max(maxWidth, maxHeight),
+                np.sqrt(MAX_OUTPUT_PIXELS / (maxWidth * maxHeight)))
+    if scale < 1.0:
+        maxWidth = max(1, int(maxWidth * scale))
+        maxHeight = max(1, int(maxHeight * scale))
     
     # 目标点
     dst = np.array([
@@ -512,7 +529,8 @@ def process_ticket_image(
     else:
         return {'success': False, 'error': f'Unknown mode: {mode}'}
     
-    # 转换为 Base64
+    # 转换为 Base64 前限制输出像素
+    processed = limit_output_image(processed)
     result['image'] = image_to_base64(processed)
     result['original_size'] = {'width': image.shape[1], 'height': image.shape[0]}
     result['processed_size'] = {'width': processed.shape[1], 'height': processed.shape[0]}
@@ -553,6 +571,11 @@ def perspective_transform_with_points(
     
     try:
         pts = np.array(points, dtype="float32")
+        if pts.shape != (4, 2) or not np.isfinite(pts).all():
+            return {'success': False, 'error': 'Invalid points'}
+        height, width = image.shape[:2]
+        if np.any(pts[:, 0] < 0) or np.any(pts[:, 0] > width) or np.any(pts[:, 1] < 0) or np.any(pts[:, 1] > height):
+            return {'success': False, 'error': 'Points outside image bounds'}
         warped = four_point_transform(image, pts)
         
         # 只有明确要求时才增强
@@ -560,6 +583,7 @@ def perspective_transform_with_points(
             result_image = enhance_image(warped)
         else:
             result_image = warped
+        result_image = limit_output_image(result_image)
         
         return {
             'success': True,

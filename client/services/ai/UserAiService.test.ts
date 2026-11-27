@@ -1,9 +1,13 @@
-jest.mock('@/services/security/SecureCredentialStore', () => ({ getCredential: jest.fn() }), { virtual: true });
+jest.mock('@/services/security/SecureCredentialStore', () => ({
+  getCredential: jest.fn(),
+  getEndpointCredential: jest.fn(),
+}), { virtual: true });
 
 import { requestLlmCompletion, requestLlmTicketOrganization } from './UserAiService';
 import type { UserLlmConfig } from '@/services/local-storage/types';
 
 const getCredential = jest.requireMock('@/services/security/SecureCredentialStore').getCredential as jest.Mock;
+const getEndpointCredential = jest.requireMock('@/services/security/SecureCredentialStore').getEndpointCredential as jest.Mock;
 const config: UserLlmConfig = { enabled: true, baseUrl: 'https://api.example.test/v1', model: 'test-model', timeoutMs: 1_000 };
 const jsonResponse = (payload: unknown) => ({
   ok: true,
@@ -16,6 +20,7 @@ describe('requestLlmTicketOrganization', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     getCredential.mockResolvedValue('secret');
+    getEndpointCredential.mockResolvedValue('secret');
   });
 
   it('校验结构化整理结果并保留允许字段', async () => {
@@ -69,7 +74,7 @@ describe('requestLlmTicketOrganization', () => {
   });
 
   it('拒绝包含内部控制字符的 LLM API Key，且不会进入网络层', async () => {
-    getCredential.mockResolvedValue('secret\nvalue');
+    getEndpointCredential.mockResolvedValue('secret\nvalue');
 
     await expect(requestLlmTicketOrganization(config, { ocrText: '行程信息' })).rejects.toThrow('LLM API Key 格式无效');
     expect(global.fetch).not.toHaveBeenCalled();

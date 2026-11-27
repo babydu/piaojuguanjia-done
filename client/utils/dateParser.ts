@@ -82,19 +82,11 @@ export function parseDate(dateStr: string | null | undefined): string | null {
     }
   }
   
-  // 尝试使用Date对象解析
-  try {
-    const date = new Date(trimmed);
-    if (!isNaN(date.getTime())) {
-      const year = date.getFullYear();
-      const month = padZero(String(date.getMonth() + 1));
-      const day = padZero(String(date.getDate()));
-      return `${year}-${month}-${day}`;
-    }
-  } catch {
-    // 忽略解析错误
-  }
-  
+  // 仅接受严格的 ISO 日期时间格式，并仍按其中的年月日校验。
+  const isoDateTime = trimmed.match(/^(\d{4}-\d{1,2}-\d{1,2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?$/);
+  if (isoDateTime) return parseDate(isoDateTime[1]);
+
+  // 不再交给 Date 兜底：不同引擎会接受 2 月 31 日等非法日期并静默滚动。
   return null;
 }
 
@@ -132,13 +124,26 @@ function isValidDate(dateStr: string): boolean {
  * @param dateStr ISO日期字符串
  * @returns 格式化后的日期字符串
  */
+/** 将票据日期解析为本地日期，避免 YYYY-MM-DD 被 UTC 解析后跨时区偏移一天。 */
+export function parseLocalDate(dateStr: string | null | undefined): Date | null {
+  const normalized = parseDate(dateStr);
+  if (!normalized) return null;
+  const match = normalized.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+}
+
+/** 返回可排序的时间戳；无效日期不参与比较。 */
+export function ticketDateTimestamp(dateStr: string | null | undefined): number | null {
+  return parseLocalDate(dateStr)?.getTime() ?? null;
+}
+
 export function formatDateDisplay(dateStr: string | null | undefined): string {
   if (!dateStr) return '';
   
   try {
-    const date = new Date(dateStr);
-    if (isNaN(date.getTime())) return '';
-    
+    const date = parseLocalDate(dateStr);
+    if (!date) return '';
     return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
   } catch {
     return '';

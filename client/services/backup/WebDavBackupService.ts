@@ -1,6 +1,6 @@
 import type { WebDavBackupConfig } from '@/services/local-storage/types';
 import { Base64 } from 'js-base64';
-import { getCredential } from '@/services/security/SecureCredentialStore';
+import { getEndpointCredential } from '@/services/security/SecureCredentialStore';
 
 const MAX_AUTO_BACKUP_INTERVAL_HOURS = 24 * 30;
 const UPLOAD_TIMEOUT_MS = 180_000;
@@ -147,7 +147,7 @@ export async function uploadWebDavBackup(config: WebDavBackupConfig, upload: Web
   }
   validateWebDavBackupUpload(upload);
 
-  const password = await getCredential('webdav-password');
+  const password = await getEndpointCredential('webdav-password', validatedConfig.serverUrl);
   if (!password) {
     throw new Error('WebDAV 备份未配置密码');
   }

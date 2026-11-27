@@ -20,23 +20,28 @@ if (fs.existsSync(envPath)) {
   });
 }
 
+const sslEnabled = envVars.POSTGRES_SSL === 'true' || process.env.POSTGRES_SSL === 'true';
+const rejectUnauthorized = !(
+  process.env.NODE_ENV !== 'production' &&
+  (envVars.POSTGRES_SSL_REJECT_UNAUTHORIZED || process.env.POSTGRES_SSL_REJECT_UNAUTHORIZED) === 'false'
+);
+
 const pool = new Pool({
   host: envVars.POSTGRES_HOST || process.env.POSTGRES_HOST,
   port: parseInt(envVars.POSTGRES_PORT || process.env.POSTGRES_PORT || '5432'),
   database: envVars.POSTGRES_DATABASE || process.env.POSTGRES_DATABASE,
   user: envVars.POSTGRES_USER || process.env.POSTGRES_USER,
   password: envVars.POSTGRES_PASSWORD || process.env.POSTGRES_PASSWORD,
-  ssl: envVars.POSTGRES_SSL === 'true' || process.env.POSTGRES_SSL === 'true' 
-    ? { rejectUnauthorized: false } 
-    : false,
+  ssl: sslEnabled ? { rejectUnauthorized } : false,
 });
 
 async function migrate() {
   const client = await pool.connect();
   
   try {
-    // 先设置 search_path
+    // 先设置 search_path，并确保结构变更与验证处于同一事务
     await client.query('SET search_path TO public');
+    await client.query('BEGIN');
     
     // 检查列是否存在
     const checkResult = await client.query(`
@@ -68,20 +73,13 @@ async function migrate() {
     `);
     
     console.log('验证结果:', verifyResult.rows);
-    
-    // 测试 UPDATE
-    const testResult = await client.query(`
-      UPDATE users 
-      SET avatar_url = 'migration_test', updated_at = NOW() 
-      WHERE id = (SELECT id FROM users LIMIT 1) 
-      RETURNING id, avatar_url
-    `);
-    console.log('UPDATE 测试结果:', testResult.rows);
+    await client.query('COMMIT');
     console.log('✅ 迁移完成！');
     
   } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
     console.error('迁移失败:', error.message);
-    process.exit(1);
+    process.exitCode = 1;
   } finally {
     client.release();
     await pool.end();

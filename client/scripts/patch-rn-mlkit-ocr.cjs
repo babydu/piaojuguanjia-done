@@ -16,16 +16,15 @@ if (source.includes(structuredResult)) {
   );
 }
 
-const failureHandler = `          .addOnFailureListener { e ->
-             promise.reject("ERR_OCR", e.message ?: "OCR failed", e)
-           }`;
+const failureHandler = /\.addOnFailureListener\s*\{\s*e\s*->\s*promise\.reject\("ERR_OCR", e\.message \?: "OCR failed", e\)\s*\}/;
 if (!source.includes('.addOnCompleteListener { recognizer.close() }')) {
-  if (!source.includes(failureHandler)) {
+  const failureHandlerMatch = source.match(failureHandler);
+  if (!failureHandlerMatch) {
     throw new Error('Unsupported rn-mlkit-ocr Android source layout');
   }
   source = source.replace(
     failureHandler,
-    `${failureHandler}
+    `${failureHandlerMatch[0]}
           .addOnCompleteListener { recognizer.close() }`,
   );
 }

@@ -18,10 +18,20 @@ logs
 npm-debug.log*
 pnpm-debug.log*
 
-# Environment files
+# Environment files and signing material
 .env
 .env.local
 .env.*.local
+**/.env
+**/.env.*
+!**/.env.example
+client/android/keystore
+**/*.keystore
+**/credentials.txt
+
+# Generated caches
+**/__pycache__
+**/*.py[cod]
 
 # IDE
 .git

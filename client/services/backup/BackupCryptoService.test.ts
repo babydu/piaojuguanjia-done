@@ -15,13 +15,15 @@ import { pbkdf2 } from '@noble/hashes/pbkdf2.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Base64 } from 'js-base64';
 
+jest.setTimeout(30_000);
+
 describe('BackupCryptoService', () => {
   it('使用正确密码解密加密备份', async () => {
     const envelope = await encryptBackupPayload('backup content', 'a-strong-backup-password');
 
     expect(envelope.version).toBe(2);
     expect(envelope.encryption.algorithm).toBe('ChaCha20-Poly1305');
-    expect(envelope.encryption.kdf.iterations).toBe(10_000);
+    expect(envelope.encryption.kdf.iterations).toBe(210_000);
     await expect(decryptBackupPayload(envelope, 'a-strong-backup-password')).resolves.toBe('backup content');
   });
 

@@ -10,7 +10,7 @@
 ## 功能特性
 
 - **拍照存档**：相机拍摄或相册选择票据图片（多图，附图像编辑：裁剪 / 旋转 / 透视矫正 / 增强强度调节）
-- **OCR 识别**：Android 设备端 Google ML Kit 中文 + 拉丁文离线识别，支持用户自配 HTTPS OCR 回退
+- **OCR 识别**：Android 设备端 Google ML Kit 中文 + 拉丁文离线识别
 - **智能整理**：可选接入用户自配的 OpenAI 兼容 LLM，发送前确认、结果预览后应用
 - **标签 / 合集**：本地标签与合集管理、标签合并、自动去空白去重
 - **快速查找**：标题 / 正文 / 标签 / 合集关键词检索
@@ -18,6 +18,8 @@
 - **回收站**：软删除、恢复、30 天过期自动清理
 - **加密备份**：加密导出 / 恢复，可上传至用户自配 WebDAV
 - **主题换肤**：浅色 / 深色 / 跟随系统
+
+备份/恢复通过统一的全局独占锁串行化：操作执行期间禁止操作 App 其他功能，并暂停票据及标签/合集等写操作，避免恢复流程与其他写入互相干扰；操作结束后自动解锁并恢复后续写入。
 
 ## 技术栈
 
@@ -31,7 +33,7 @@
 
 ```bash
 # 安装依赖（根目录，pnpm monorepo）
-pnpm install
+pnpm install --frozen-lockfile
 
 # 启动开发（iOS / Android，根目录别名 pnpm dev）
 pnpm dev
@@ -43,22 +45,37 @@ pnpm --dir client start:web
 ## 验证
 
 ```bash
-cd client
-npx tsc --noEmit        # 类型检查
-npm test -- --runInBand # 单元测试
-npm run lint            # 代码规范
-npm run export:web      # Web 导出验证（产物 client/dist/）
+pnpm --dir client typecheck      # 类型检查
+pnpm --dir client test -- --runInBand # 单元测试
+pnpm --dir client lint           # 代码规范
+pnpm --dir client export:web     # Web 导出验证（产物 client/dist/）
+pnpm --dir server typecheck      # 兼容服务端类型检查
+pnpm --dir server build          # 兼容服务端构建
+pnpm --dir server test           # 服务端测试（含发布布局）
 ```
+
+GitHub Actions（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）在 push / PR 上执行上述检查，并额外验证 Android Release 签名打包与 `server/Dockerfile` 镜像构建。
 
 ## Android 发布构建
 
 ```bash
+pnpm --dir client prepare-native-ocr
 cd client/android
 NODE_ENV=production ./gradlew :app:assembleRelease
 ```
 
-产物：`client/android/app/build/outputs/apk/release/app-release.apk`
-（正式签名 keystore 在 `client/android/keystore/`，已 gitignore，缺失时回退 debug 签名。）
+正式签名属性必须通过 `~/.gradle/gradle.properties` 或命令行注入：
+
+- `android.releaseKeystoreFile`
+- `android.releaseKeystoreStorePassword`
+- `android.releaseKeystoreKeyAlias`
+- `android.releaseKeystoreKeyPassword`
+
+keystore 文件本身也应置于已 gitignore 的 `client/android/keystore/`。相对路径以 `client/android/` 为基准，例如 `android.releaseKeystoreFile=keystore/ticketkeeper-release.keystore`。缺少任一属性或文件时，Release 构建会直接失败，不会回退 debug 签名。Android CI 会生成仅用于当次流水线的临时 keystore，验证 Release 打包与签名流程，不产出可发布安装包。
+
+产物：`client/android/app/build/outputs/apk/release/app-release.apk`（当前 `versionCode=2`，`versionName=1.0.1`）。
+
+依赖安装不会自动修改 manifest；原生 Android 构建前需显式执行 `pnpm --dir client prepare-native-ocr` 应用 `rn-mlkit-ocr` 补丁。
 
 ## 文档
 
@@ -75,7 +92,7 @@ NODE_ENV=production ./gradlew :app:assembleRelease
 
 ## 安全说明
 
-- 业务数据存设备本地；WebDAV、OCR、LLM 均为用户显式配置的外部服务
+- 业务数据存设备本地；WebDAV、LLM 均为用户显式配置的外部服务，OCR 使用设备端离线识别
 - 私密票据与备份包均经认证加密，密钥/密码存系统安全存储
 - 外部请求发送前均有用户确认
 

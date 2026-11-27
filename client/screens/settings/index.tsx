@@ -10,7 +10,7 @@ import AppHeader from '@/components/AppHeader';
 import { unifiedStorageService, type LocalSettings } from '@/services/local-storage';
 import { validateWebDavConfig } from '@/services/backup/WebDavBackupService';
 import { validateUserApiKey, validateUserLlmConfig } from '@/services/ai/UserAiService';
-import { getCredential, removeCredential, saveCredential } from '@/services/security/SecureCredentialStore';
+import { getEndpointCredential, removeCredential, saveEndpointCredential } from '@/services/security/SecureCredentialStore';
 import { useSafeRouter } from '@/hooks/useSafeRouter';
 import type { Theme } from '@/constants/theme';
 import type { UserLlmConfig, WebDavBackupConfig } from '@/services/local-storage/types';
@@ -59,8 +59,8 @@ export default function SettingsScreen() {
         llm: current.llm ?? DEFAULT_LLM,
       });
       const [savedWebDavPassword, savedLlmKey] = await Promise.all([
-        getCredential('webdav-password'),
-        getCredential('llm-api-key'),
+        current.webdav?.serverUrl ? getEndpointCredential('webdav-password', current.webdav.serverUrl) : Promise.resolve(null),
+        current.llm?.baseUrl ? getEndpointCredential('llm-api-key', current.llm.baseUrl) : Promise.resolve(null),
       ]);
       setHasWebDavPassword(Boolean(savedWebDavPassword));
       setHasLlmApiKey(Boolean(savedLlmKey));
@@ -83,12 +83,16 @@ export default function SettingsScreen() {
       const webdav = settings.webdav.enabled ? validateWebDavConfig(settings.webdav) : settings.webdav;
       const llm = settings.llm.enabled ? validateUserLlmConfig(settings.llm) : settings.llm;
       const savedLlmApiKey = llmApiKey ? validateUserApiKey(llmApiKey, 'LLM') : '';
-      if (webdav.enabled && !webDavPassword && !hasWebDavPassword) throw new Error('请填写 WebDAV 密码');
-      if (llm.enabled && !savedLlmApiKey && !hasLlmApiKey) throw new Error('请填写 LLM API Key');
+      const [boundWebDavPassword, boundLlmApiKey] = await Promise.all([
+        webdav.enabled ? getEndpointCredential('webdav-password', webdav.serverUrl) : Promise.resolve(null),
+        llm.enabled ? getEndpointCredential('llm-api-key', llm.baseUrl) : Promise.resolve(null),
+      ]);
+      if (webdav.enabled && !webDavPassword && !boundWebDavPassword) throw new Error('请填写 WebDAV 密码');
+      if (llm.enabled && !savedLlmApiKey && !boundLlmApiKey) throw new Error('请填写 LLM API Key');
 
       await Promise.all([
-        webdav.enabled ? (webDavPassword ? saveCredential('webdav-password', webDavPassword) : Promise.resolve()) : removeCredential('webdav-password'),
-        llm.enabled ? (savedLlmApiKey ? saveCredential('llm-api-key', savedLlmApiKey) : Promise.resolve()) : removeCredential('llm-api-key'),
+        webdav.enabled ? (webDavPassword ? saveEndpointCredential('webdav-password', webdav.serverUrl, webDavPassword) : Promise.resolve()) : removeCredential('webdav-password'),
+        llm.enabled ? (savedLlmApiKey ? saveEndpointCredential('llm-api-key', llm.baseUrl, savedLlmApiKey) : Promise.resolve()) : removeCredential('llm-api-key'),
       ]);
       await unifiedStorageService.updateSettings({
         storageMode: 'local-only',

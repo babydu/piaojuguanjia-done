@@ -1,7 +1,8 @@
 import express, { type Request, type Response } from "express";
 import { getSupabaseClient } from "../storage/database/supabase-client.js";
-import { authMiddleware } from "../middleware/auth.js";
+import { authMiddleware, getAuthenticatedUserId } from "../middleware/auth.js";
 import { z } from "zod";
+import { getPool } from "../storage/database/postgres-client.js";
 
 const router = express.Router();
 const tagNameSchema = z.object({
@@ -14,7 +15,7 @@ const tagNameSchema = z.object({
  */
 router.get("/", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const client = getSupabaseClient();
 
@@ -25,7 +26,7 @@ router.get("/", authMiddleware, async (req: Request, res: Response) => {
         SELECT t.*, COUNT(DISTINCT tt.ticket_id) as ticket_count
         FROM tags t
         LEFT JOIN ticket_tags tt ON t.id = tt.tag_id
-        LEFT JOIN tickets tk ON tt.ticket_id = tk.id AND tk.id NOT IN (SELECT ticket_id FROM recycle_bin WHERE user_id = $1)
+        LEFT JOIN tickets tk ON tt.ticket_id = tk.id AND tk.user_id = tt.user_id AND tk.id NOT IN (SELECT ticket_id FROM recycle_bin WHERE user_id = $1)
         WHERE t.user_id = $1
         GROUP BY t.id
         ORDER BY t.created_at DESC
@@ -57,7 +58,7 @@ router.get("/", authMiddleware, async (req: Request, res: Response) => {
  */
 router.post("/", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const parsed = tagNameSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -114,7 +115,7 @@ router.post("/", authMiddleware, async (req: Request, res: Response) => {
  */
 router.put("/:id", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const { id } = req.params;
     const parsed = tagNameSchema.safeParse(req.body);
@@ -157,7 +158,7 @@ router.put("/:id", authMiddleware, async (req: Request, res: Response) => {
  */
 router.delete("/:id", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const { id } = req.params;
     const client = getSupabaseClient();
@@ -187,7 +188,7 @@ router.delete("/:id", authMiddleware, async (req: Request, res: Response) => {
  */
 router.post("/merge", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const { sourceTagId, targetTagId } = req.body;
 
@@ -199,88 +200,45 @@ router.post("/merge", authMiddleware, async (req: Request, res: Response) => {
       return res.status(400).json({ error: "不能合并同一个标签" });
     }
 
-    const client = getSupabaseClient();
-
-    // 验证源标签和目标标签都属于当前用户
-    const { data: sourceTag, error: sourceError } = await client
-      .from("tags")
-      .select("id, user_id")
-      .eq("id", sourceTagId)
-      .single();
-
-    const { data: targetTag, error: targetError } = await client
-      .from("tags")
-      .select("id, user_id")
-      .eq("id", targetTagId)
-      .single();
-
-    // 验证标签存在
-    if (sourceError || !sourceTag) {
-      return res.status(404).json({ error: "源标签不存在" });
+    if (typeof sourceTagId !== "string" || typeof targetTagId !== "string") {
+      return res.status(400).json({ error: "标签参数无效" });
     }
-
-    if (targetError || !targetTag) {
-      return res.status(404).json({ error: "目标标签不存在" });
-    }
-
-    // 验证标签归属（关键安全校验）
-    if (sourceTag.user_id !== userId) {
-      console.error(`[安全警告] 用户 ${userId} 尝试合并不属于他的标签 ${sourceTagId}`);
-      return res.status(403).json({ error: "无权操作此标签" });
-    }
-
-    if (targetTag.user_id !== userId) {
-      console.error(`[安全警告] 用户 ${userId} 尝试合并不属于他的标签 ${targetTagId}`);
-      return res.status(403).json({ error: "无权操作此标签" });
-    }
-
-    // 获取源标签的所有票据关联
-    const { data: sourceTagLinks, error: fetchError } = await client
-      .from("ticket_tags")
-      .select("ticket_id")
-      .eq("tag_id", sourceTagId);
-
-    if (fetchError) {
-      console.error("获取标签关联失败:", fetchError);
-      return res.status(500).json({ error: "合并失败" });
-    }
-
-    // 批量更新票据标签关联
-    for (const link of sourceTagLinks || []) {
-      // 检查是否已存在目标标签关联
-      const { data: existing } = await client
-        .from("ticket_tags")
-        .select("id")
-        .eq("ticket_id", link.ticket_id)
-        .eq("tag_id", targetTagId)
-        .single();
-
-      if (!existing) {
-        // 创建新关联
-        await client.from("ticket_tags").insert({
-          ticket_id: link.ticket_id,
-          tag_id: targetTagId,
-        });
+    const transaction = await getPool().connect();
+    try {
+      await transaction.query("BEGIN");
+      const { rows: tags } = await transaction.query(
+        `SELECT id FROM tags WHERE id = ANY($1::text[]) AND user_id = $2
+         ORDER BY id FOR UPDATE`, [[sourceTagId, targetTagId], userId],
+      );
+      if (tags.length !== 2) {
+        await transaction.query("ROLLBACK");
+        return res.status(404).json({ error: "标签不存在或无权访问" });
       }
+      // 锁住源标签关联，避免与票据更新并发产生部分合并。
+      await transaction.query(
+        `SELECT tt.ticket_id FROM ticket_tags tt
+         JOIN tickets t ON t.id = tt.ticket_id AND t.user_id = tt.user_id
+         WHERE tt.tag_id = $1 AND tt.user_id = $2 FOR UPDATE OF tt`,
+        [sourceTagId, userId],
+      );
+      await transaction.query(
+        `INSERT INTO ticket_tags (ticket_id, tag_id, user_id)
+         SELECT tt.ticket_id, $2::varchar, $3::varchar FROM ticket_tags tt
+         JOIN tickets t ON t.id = tt.ticket_id AND t.user_id = tt.user_id
+         WHERE tt.tag_id = $1 AND tt.user_id = $3
+         ON CONFLICT DO NOTHING`,
+        [sourceTagId, targetTagId, userId],
+      );
+      await transaction.query("DELETE FROM ticket_tags WHERE tag_id = $1 AND user_id = $2", [sourceTagId, userId]);
+      await transaction.query("DELETE FROM tags WHERE id = $1 AND user_id = $2", [sourceTagId, userId]);
+      await transaction.query("COMMIT");
+      res.json({ success: true, message: "标签合并成功" });
+    } catch (error) {
+      await transaction.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      transaction.release();
     }
-
-    // 删除源标签的所有关联
-    await client
-      .from("ticket_tags")
-      .delete()
-      .eq("tag_id", sourceTagId);
-
-    // 删除源标签
-    await client
-      .from("tags")
-      .delete()
-      .eq("id", sourceTagId)
-      .eq("user_id", userId);
-
-    res.json({
-      success: true,
-      message: "标签合并成功",
-    });
   } catch (error) {
     console.error("合并标签失败:", error);
     res.status(500).json({ error: "合并标签失败" });

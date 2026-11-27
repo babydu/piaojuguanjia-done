@@ -5,8 +5,7 @@
   "scripts": {
     "dev": "pnpm --dir client start",
     "build": "pnpm --dir client export:web",
-    "start": "pnpm --dir client start",
-    "preinstall": "npx only-allow pnpm"
+    "start": "pnpm --dir client start"
   },
   "dependencies": {},
   "devDependencies": {},

@@ -27,7 +27,7 @@ import { Spacing, BorderRadius } from '@/constants/theme';
 import Toast from 'react-native-toast-message';
 import { unifiedStorageService, LocalTicket } from '@/services/local-storage';
 import { getPrivacyPasswordStatus, verifyPrivacyPassword } from '@/services/security/PrivacyPasswordService';
-import { isPrivacySessionUnlocked, unlockPrivacySession } from '@/services/security/PrivacySession';
+import { isPrivacySessionUnlocked, subscribePrivacySession, unlockPrivacySession } from '@/services/security/PrivacySession';
 import { createStyles } from './styles';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
@@ -205,6 +205,18 @@ export default function TicketDetailScreen() {
   };
 
   useEffect(() => {
+    const unsubscribe = subscribePrivacySession(unlocked => {
+      if (unlocked) return;
+      setTicket(currentTicket => {
+        if (!currentTicket?.isPrivate) return currentTicket;
+        setNeedPrivacyVerify(true);
+        return null;
+      });
+      setPrivacyUnlocked(false);
+      setPrivacyPassword('');
+      setLightboxVisible(false);
+      setLightboxZoomed(false);
+    });
     const subscription = AppState.addEventListener('change', state => {
       if (state !== 'active') {
         setTicket(currentTicket => {
@@ -218,7 +230,10 @@ export default function TicketDetailScreen() {
         setLightboxZoomed(false);
       }
     });
-    return () => subscription.remove();
+    return () => {
+      subscription.remove();
+      unsubscribe();
+    };
   }, []);
 
   // 加载票据详情

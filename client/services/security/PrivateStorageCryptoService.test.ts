@@ -5,6 +5,9 @@ jest.mock('expo-file-system/legacy', () => ({
   EncodingType: { Base64: 'base64', UTF8: 'utf8' },
   readAsStringAsync: jest.fn(),
   writeAsStringAsync: jest.fn(),
+  getInfoAsync: jest.fn(),
+  moveAsync: jest.fn(),
+  deleteAsync: jest.fn(),
 }), { virtual: true });
 jest.mock('./SecureCredentialStore', () => ({ getCredential: jest.fn(), saveCredential: jest.fn() }));
 jest.mock('@noble/ciphers/aes.js', () => ({
@@ -23,6 +26,9 @@ describe('PrivateStorageCryptoService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     resetKeyCacheForTest();
+    mockFileSystem.getInfoAsync.mockResolvedValue({ exists: false });
+    mockFileSystem.moveAsync.mockResolvedValue(undefined);
+    mockFileSystem.deleteAsync.mockResolvedValue(undefined);
   });
 
   it('解密时缺少密钥不会生成替代密钥', async () => {
@@ -53,5 +59,19 @@ describe('PrivateStorageCryptoService', () => {
 
     expect(mockCredentialStore.saveCredential).toHaveBeenCalledTimes(1);
     expect(mockFileSystem.writeAsStringAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('原子替换失败时恢复原密文并清理临时文件', async () => {
+    mockCredentialStore.getCredential.mockResolvedValue(null);
+    mockFileSystem.readAsStringAsync.mockResolvedValue('AA==');
+    mockFileSystem.getInfoAsync.mockResolvedValue({ exists: true });
+    mockFileSystem.moveAsync.mockImplementation(async ({ from }: { from: string }) => {
+      if (from === 'target.enc.tmp') throw new Error('replace failed');
+    });
+
+    await expect(encryptFile('source.jpg', 'target.enc')).rejects.toThrow('replace failed');
+    expect(mockFileSystem.moveAsync).toHaveBeenCalledWith({ from: 'target.enc', to: 'target.enc.bak' });
+    expect(mockFileSystem.moveAsync).toHaveBeenCalledWith({ from: 'target.enc.bak', to: 'target.enc' });
+    expect(mockFileSystem.deleteAsync).toHaveBeenCalledWith('target.enc.tmp', { idempotent: true });
   });
 });

@@ -1,101 +1,93 @@
 /**
- * 验证码服务
- * 提供短信验证码的生成、存储和验证功能
+ * 验证码服务。
+ *
+ * 当前实现为进程内存储，验证码按 phone + purpose 隔离，避免登录验证码与
+ * 隐私箱重置验证码互相覆盖。部署时必须保持单实例；多实例/无状态部署需将
+ * 此服务替换为数据库或 Redis 存储，并使用原子验证消费，不能依赖本地 Map。
  */
 
 import crypto from 'crypto';
 
-// 验证码缓存：phone -> { code, expiresAt }
-const verificationCodes = new Map<string, { code: string; expiresAt: number }>();
+export type VerificationPurpose = 'login' | 'privacy-reset';
 
-// 验证码有效期（毫秒）
-const CODE_EXPIRE_TIME = 5 * 60 * 1000; // 5分钟
+type VerificationEntry = { code: string; expiresAt: number; attempts: number };
+const verificationCodes = new Map<string, VerificationEntry>();
+const CODE_EXPIRE_TIME = 5 * 60 * 1000;
+const MAX_VERIFY_ATTEMPTS = 5;
 
-/**
- * 生成验证码（6位数字，使用加密安全的随机数）
- */
-export function generateCode(): string {
-  // 使用 crypto.randomInt 生成 100000-999999 之间的安全随机数
-  const code = crypto.randomInt(100000, 1000000);
-  return code.toString();
+function cacheKey(phone: string, purpose: VerificationPurpose): string {
+  return `${purpose}:${phone}`;
 }
 
-/**
- * 存储验证码
- */
-export function storeCode(phone: string, code: string): void {
-  verificationCodes.set(phone, {
+export function isVerificationPurpose(value: unknown): value is VerificationPurpose {
+  return value === 'login' || value === 'privacy-reset';
+}
+
+export function generateCode(): string {
+  return crypto.randomInt(100000, 1000000).toString();
+}
+
+export function storeCode(phone: string, code: string, purpose: VerificationPurpose = 'login'): void {
+  if (!isVerificationPurpose(purpose) || !/^1[3-9]\d{9}$/.test(phone) || !/^\d{6}$/.test(code)) {
+    throw new Error('Invalid verification code entry');
+  }
+  verificationCodes.set(cacheKey(phone, purpose), {
     code,
     expiresAt: Date.now() + CODE_EXPIRE_TIME,
+    attempts: 0,
   });
 }
 
-/**
- * 验证验证码
- * @returns true 验证成功，false 验证失败
- */
-export function verifyCode(phone: string, inputCode: string): { valid: boolean; error?: string } {
-  const cachedData = verificationCodes.get(phone);
-  
-  if (!cachedData) {
-    return { valid: false, error: "验证码不存在，请重新获取" };
-  }
-  
+export function verifyCode(
+  phone: string,
+  inputCode: string,
+  purpose: VerificationPurpose = 'login',
+): { valid: boolean; error?: string } {
+  if (!isVerificationPurpose(purpose)) return { valid: false, error: '验证码用途无效' };
+  const key = cacheKey(phone, purpose);
+  const cachedData = verificationCodes.get(key);
+  if (!cachedData) return { valid: false, error: '验证码不存在，请重新获取' };
   if (Date.now() > cachedData.expiresAt) {
-    verificationCodes.delete(phone);
-    return { valid: false, error: "验证码已过期，请重新获取" };
+    verificationCodes.delete(key);
+    return { valid: false, error: '验证码已过期，请重新获取' };
   }
-  
-  if (cachedData.code !== inputCode) {
-    return { valid: false, error: "验证码错误" };
+  const expected = Buffer.from(cachedData.code);
+  const actual = Buffer.from(typeof inputCode === 'string' ? inputCode : '');
+  if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
+    cachedData.attempts += 1;
+    if (cachedData.attempts >= MAX_VERIFY_ATTEMPTS) {
+      verificationCodes.delete(key);
+      return { valid: false, error: '验证码错误次数过多，请重新获取' };
+    }
+    return { valid: false, error: '验证码错误' };
   }
-  
-  // 验证成功后删除验证码（一次性使用）
-  verificationCodes.delete(phone);
-  
+  verificationCodes.delete(key);
   return { valid: true };
 }
 
-/**
- * 获取缓存中的验证码（用于调试）
- */
-export function getCode(phone: string): { code: string; expiresAt: number } | undefined {
-  return verificationCodes.get(phone);
+/** 仅用于开发调试；生产代码不应读取验证码明文。 */
+export function getCode(phone: string, purpose: VerificationPurpose = 'login'): VerificationEntry | undefined {
+  if (!isVerificationPurpose(purpose)) return undefined;
+  return verificationCodes.get(cacheKey(phone, purpose));
 }
 
-/**
- * 清理过期验证码
- */
 export function cleanupExpiredCodes(): void {
   const now = Date.now();
-  for (const [phone, data] of verificationCodes.entries()) {
-    if (now > data.expiresAt) {
-      verificationCodes.delete(phone);
-    }
+  for (const [key, data] of verificationCodes.entries()) {
+    if (now > data.expiresAt) verificationCodes.delete(key);
   }
 }
 
-// 定时器句柄（用于可控的启动和清理）
 let cleanupTimer: NodeJS.Timeout | null = null;
 
-/**
- * 启动定时清理（由 index.ts 在启动时显式调用）
- * 返回清理函数，用于停止定时器
- */
 export function startCleanupTimer(): () => void {
-  if (cleanupTimer) {
-    return stopCleanupTimer;
-  }
+  if (cleanupTimer) return stopCleanupTimer;
   cleanupTimer = setInterval(cleanupExpiredCodes, 10 * 60 * 1000);
-  // 使用 unref() 避免阻止进程退出
   cleanupTimer.unref();
   console.log('[VerificationCode] 清理定时器已启动');
   return stopCleanupTimer;
 }
 
-/**
- * 停止清理定时器
- */
 export function stopCleanupTimer(): void {
   if (cleanupTimer) {
     clearInterval(cleanupTimer);

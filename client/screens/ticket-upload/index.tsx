@@ -30,6 +30,7 @@ import { requestLlmTicketOrganization } from '@/services/ai/UserAiService';
 import { recognizeLocalOcrText } from '@/services/ai/LocalOcrService';
 import { suggestTagsFromText } from '@/services/ai/LocalTagSuggester';
 import { getPrivacyPasswordStatus } from '@/services/security/PrivacyPasswordService';
+import { parseLocalDate } from '@/utils/dateParser';
 
 interface Collection {
   id: string;
@@ -71,6 +72,14 @@ const COMMON_TAGS = ['证件', '门票', '车票', '发票', '收据', '合同',
  * - MM月DD日（默认当年）
  * - 其他常见格式
  */
+const createStrictLocalDate = (year: number, month: number, day: number): Date | null => {
+  const date = new Date(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
+    return null;
+  }
+  return date;
+};
+
 const parseDateFromOcr = (dateStr: string): Date | null => {
   if (!dateStr || typeof dateStr !== 'string') return null;
   
@@ -83,7 +92,7 @@ const parseDateFromOcr = (dateStr: string): Date | null => {
     const month = parseInt(chineseFormat[2], 10);
     const day = parseInt(chineseFormat[3], 10);
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return new Date(year, month - 1, day);
+      return createStrictLocalDate(year, month, day);
     }
   }
   
@@ -94,7 +103,7 @@ const parseDateFromOcr = (dateStr: string): Date | null => {
     const month = parseInt(isoFormat[2], 10);
     const day = parseInt(isoFormat[3], 10);
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return new Date(year, month - 1, day);
+      return createStrictLocalDate(year, month, day);
     }
   }
   
@@ -105,7 +114,7 @@ const parseDateFromOcr = (dateStr: string): Date | null => {
     const month = parseInt(shortChineseFormat[1], 10);
     const day = parseInt(shortChineseFormat[2], 10);
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return new Date(currentYear, month - 1, day);
+      return createStrictLocalDate(currentYear, month, day);
     }
   }
   
@@ -116,17 +125,12 @@ const parseDateFromOcr = (dateStr: string): Date | null => {
     const month = parseInt(shortFormat[1], 10);
     const day = parseInt(shortFormat[2], 10);
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return new Date(currentYear, month - 1, day);
+      return createStrictLocalDate(currentYear, month, day);
     }
   }
   
-  // 尝试直接解析
-  const parsed = new Date(str);
-  if (!isNaN(parsed.getTime())) {
-    return parsed;
-  }
-  
-  return null;
+  // 仅接受严格的本地日期格式，避免 ISO 日期被按 UTC 解析后偏移一天。
+  return parseLocalDate(str);
 };
 
 export default function TicketUploadScreen() {
@@ -532,6 +536,7 @@ export default function TicketUploadScreen() {
         text2: ocrSummary,
       });
     } catch (error) {
+      if (!isCurrentRun()) return;
       console.error('OCR识别失败:', error);
       // 根据错误类型提供不同的提示信息
       let errorMessage = '设备端 OCR 无法识别图片';
@@ -587,6 +592,8 @@ export default function TicketUploadScreen() {
     setIsOrganizing(true);
     try {
       const settings = await unifiedStorageService.getSettings();
+      // 等待设置期间用户可能切换隐私开关；发送前再次确认，不能依赖闭包旧值。
+      if (isPrivateRef.current || abortController.signal.aborted) return;
       if (!settings.llm?.enabled) throw new Error('请先在设置中启用 LLM 服务');
       const result = await requestLlmTicketOrganization(settings.llm, {
         title,
@@ -1149,12 +1156,12 @@ export default function TicketUploadScreen() {
               </ThemedText>
             </View>
             <TouchableOpacity
-              style={[styles.switch, isPrivate && styles.switchActive, isOcrLoading && { opacity: 0.5 }]}
+              style={[styles.switch, isPrivate && styles.switchActive, (isOcrLoading || isOrganizing) && { opacity: 0.5 }]}
                onPress={() => setIsPrivate(current => {
                 isPrivateRef.current = !current;
                 return !current;
                })}
-              disabled={isOcrLoading}
+              disabled={isOcrLoading || isOrganizing}
             >
               <View style={[styles.switchThumb, isPrivate && styles.switchThumbActive]} />
             </TouchableOpacity>

@@ -10,8 +10,7 @@ import { useSafeRouter } from '@/hooks/useSafeRouter';
 import AppHeader from '@/components/AppHeader';
 import { LocalTicket, unifiedStorageService } from '@/services/local-storage';
 import { getPrivacyPasswordStatus, verifyPrivacyPassword } from '@/services/security/PrivacyPasswordService';
-import { lockPrivacySession, unlockPrivacySession } from '@/services/security/PrivacySession';
-import { clearPrivateStorageKeyCache } from '@/services/security/PrivateStorageCryptoService';
+import { isPrivacySessionUnlocked, lockPrivacySession, subscribePrivacySession, unlockPrivacySession } from '@/services/security/PrivacySession';
 import { localTicketService } from '@/services/local-storage/LocalTicketService';
 import { createStyles } from './styles';
 
@@ -36,21 +35,24 @@ export default function PrivacyBoxScreen() {
   const [privateTickets, setPrivateTickets] = useState<PrivateTicketItem[]>([]);
 
   useEffect(() => {
+    const clearSensitiveState = () => {
+      setIsUnlocked(false);
+      setPrivateTickets([]);
+      setPassword('');
+    };
+    const unsubscribe = subscribePrivacySession(unlocked => {
+      if (!unlocked) clearSensitiveState();
+    });
     const subscription = AppState.addEventListener('change', (state) => {
       if (state !== 'active') {
         lockPrivacySession();
-        clearPrivateStorageKeyCache();
-        void localTicketService.clearPrivateImageCache();
-        setIsUnlocked(false);
-        setPrivateTickets([]);
-        setPassword('');
+        clearSensitiveState();
       }
     });
     return () => {
       subscription.remove();
+      unsubscribe();
       lockPrivacySession();
-      clearPrivateStorageKeyCache();
-      void localTicketService.clearPrivateImageCache();
     };
   }, []);
 
@@ -73,19 +75,18 @@ export default function PrivacyBoxScreen() {
       // 先按索引 isPrivate 过滤，避免为非私密票据读取/解密元数据
       const privateItems = index.filter((item) => item.isPrivate);
       const tickets = await Promise.all(privateItems.map((item) => unifiedStorageService.getTicket(item.id)));
-      setPrivateTickets(
-        (await Promise.all(tickets
-          .filter((ticket): ticket is LocalTicket => Boolean(ticket?.isPrivate && 'localPath' in ticket))
-          .map(async (ticket) => ({
-            id: ticket.id,
-            title: ticket.title,
-            ticketDate: ticket.ticketDate,
-            tags: ticket.tags,
-            thumbnailUri: ticket.images[0]
-              ? await localTicketService.resolveTicketImageUri(ticket.id, ticket.images[0].thumbnailPath || ticket.images[0].localPath)
-              : undefined,
-          }))))
-      );
+      const items = await Promise.all(tickets
+        .filter((ticket): ticket is LocalTicket => Boolean(ticket?.isPrivate && 'localPath' in ticket))
+        .map(async (ticket) => ({
+          id: ticket.id,
+          title: ticket.title,
+          ticketDate: ticket.ticketDate,
+          tags: ticket.tags,
+          thumbnailUri: ticket.images[0]
+            ? await localTicketService.resolveTicketImageUri(ticket.id, ticket.images[0].thumbnailPath || ticket.images[0].localPath)
+            : undefined,
+        })));
+      if (isPrivacySessionUnlocked()) setPrivateTickets(items);
     } catch {
       Toast.show({ type: 'error', text1: '无法读取本地私密票据' });
     } finally {

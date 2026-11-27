@@ -102,7 +102,7 @@ export const uploadLimiter: RequestHandler = rateLimit({
  */
 export const fusionAuthLimiter: RequestHandler = rateLimit({
   windowMs: 60 * 1000,
-  max: 10,
+  max: 5,
   message: {
     success: false,
     error: '认证请求过于频繁，请稍后再试',

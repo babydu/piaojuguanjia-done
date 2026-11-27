@@ -2,7 +2,10 @@ import express, { type Request, type Response } from "express";
 import { z } from "zod";
 import { getSupabaseClient } from "../storage/database/supabase-client.js";
 import { generateCode, storeCode, verifyCode } from "../services/verification-code.js";
-import { authMiddleware } from "../middleware/auth.js";
+import { isSmsConfigured, isDevelopmentSmsCodeEnabled, sendSmsVerificationCode } from "../services/sms.js";
+import { mergeUserPreferences } from "../services/user-preferences.js";
+import { authMiddleware, getAuthenticatedUserId } from "../middleware/auth.js";
+import { passwordResetLimiter, verificationCodeLimiter } from "../middleware/rate-limit.js";
 import crypto from "crypto";
 import { logger, maskPhone } from "../utils/logger.js";
 
@@ -84,7 +87,7 @@ function verifyPasswordHash(password: string, storedHash: string): boolean {
  */
 router.get("/", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const client = getSupabaseClient();
     const { data: user, error } = await client
@@ -114,6 +117,9 @@ router.get("/", authMiddleware, async (req: Request, res: Response) => {
         privacy: {
           hasPassword: !!user.privacyPassword,
           passwordHint: user.passwordHint || null,
+          e2ee: false,
+          cloudStorage: "server-managed",
+          notice: "当前云私密票据不是端到端加密，服务端可读取内容",
         },
       },
       // 同时保留扁平结构以兼容旧代码
@@ -136,42 +142,19 @@ router.get("/", authMiddleware, async (req: Request, res: Response) => {
  */
 router.put("/preferences", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
     const parsed = preferencesSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "偏好设置参数无效" });
     const { ocrMode, cloudBackup, cloudOcrEnabled, allowPrivateCloudStorage, aiServiceEnabled, theme } = parsed.data;
 
-    const client = getSupabaseClient();
-
-    // 获取当前偏好设置
-    const { data: user } = await client
-      .from("users")
-      .select("preferences")
-      .eq("id", userId)
-      .single();
-
-    const currentPreferences = (user?.preferences as any) || {};
-
-    // 合并新的偏好设置
-    const newPreferences = {
-      ...currentPreferences,
+    const newPreferences = await mergeUserPreferences(userId, {
       ...(ocrMode && { ocrMode }),
       ...(cloudBackup !== undefined && { cloudBackup }),
       ...(cloudOcrEnabled !== undefined && { cloudOcrEnabled }),
       ...(allowPrivateCloudStorage !== undefined && { allowPrivateCloudStorage }),
       ...(aiServiceEnabled !== undefined && { aiServiceEnabled }),
       ...(theme && { theme }),
-    };
-
-    const { error } = await client
-      .from("users")
-      .update({ preferences: newPreferences })
-      .eq("id", userId);
-
-    if (error) {
-      console.error("更新设置失败:", error);
-      return res.status(500).json({ error: "更新设置失败" });
-    }
+    });
 
     res.json({ success: true, preferences: newPreferences });
   } catch (error) {
@@ -187,42 +170,19 @@ router.put("/preferences", authMiddleware, async (req: Request, res: Response) =
  */
 router.put("/", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
     const parsed = preferencesSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "偏好设置参数无效" });
     const { ocrMode, cloudBackup, cloudOcrEnabled, allowPrivateCloudStorage, aiServiceEnabled, theme } = parsed.data;
 
-    const client = getSupabaseClient();
-
-    // 获取当前偏好设置
-    const { data: user } = await client
-      .from("users")
-      .select("preferences")
-      .eq("id", userId)
-      .single();
-
-    const currentPreferences = (user?.preferences as any) || {};
-
-    // 合并新的偏好设置
-    const newPreferences = {
-      ...currentPreferences,
+    const newPreferences = await mergeUserPreferences(userId, {
       ...(ocrMode && { ocrMode }),
       ...(cloudBackup !== undefined && { cloudBackup }),
       ...(cloudOcrEnabled !== undefined && { cloudOcrEnabled }),
       ...(allowPrivateCloudStorage !== undefined && { allowPrivateCloudStorage }),
       ...(aiServiceEnabled !== undefined && { aiServiceEnabled }),
       ...(theme && { theme }),
-    };
-
-    const { error } = await client
-      .from("users")
-      .update({ preferences: newPreferences })
-      .eq("id", userId);
-
-    if (error) {
-      console.error("更新设置失败:", error);
-      return res.status(500).json({ error: "更新设置失败" });
-    }
+    });
 
     res.json({ success: true, preferences: newPreferences });
   } catch (error) {
@@ -255,7 +215,7 @@ router.put("/storage", authMiddleware, async (req: Request, res: Response) => {
  */
 router.post("/privacy-password", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
     const { password, oldPassword, passwordHint } = req.body;
 
     if (!password || password.length < 4) {
@@ -327,7 +287,7 @@ router.post("/privacy-password", authMiddleware, async (req: Request, res: Respo
  */
 router.post("/privacy-password/verify", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
     const { password } = req.body;
 
     if (!password) {
@@ -370,9 +330,9 @@ router.post("/privacy-password/verify", authMiddleware, async (req: Request, res
  * Body: {}
  * 注意：此接口需要用户已登录，验证码发送到用户绑定的手机号
  */
-router.post("/privacy-password/send-reset-code", authMiddleware, async (req: Request, res: Response) => {
+router.post("/privacy-password/send-reset-code", authMiddleware, verificationCodeLimiter, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const client = getSupabaseClient();
 
@@ -391,20 +351,25 @@ router.post("/privacy-password/send-reset-code", authMiddleware, async (req: Req
       return res.status(400).json({ error: "您还未绑定手机号，请先绑定手机号" });
     }
 
-    // 生成并存储验证码
-    const code = generateCode();
-    storeCode(user.phone, code);
-
-    // 安全考虑：仅在开发环境记录日志，不打印明文验证码
-    if (process.env.NODE_ENV !== 'production') {
-      logger.debug(`[隐私箱] 重置验证码已生成`, { phone: maskPhone(user.phone) });
+    const smsConfigured = isSmsConfigured();
+    if (!smsConfigured && !isDevelopmentSmsCodeEnabled()) {
+      return res.status(503).json({ error: "短信服务未配置，无法发送隐私箱重置验证码" });
     }
 
-    // 生产环境不返回验证码
-    res.json({ 
-      success: true, 
-      message: "验证码已发送"
-    });
+    const code = smsConfigured ? await sendSmsVerificationCode(user.phone, "privacy-reset") : generateCode();
+    storeCode(user.phone, code, "privacy-reset");
+
+    if (!smsConfigured) {
+      logger.debug(`[隐私箱] 开发模式重置验证码已生成，短信未发送`, { phone: maskPhone(user.phone) });
+      return res.json({
+        success: true,
+        message: "开发模式：短信未发送，验证码仅保存在本地",
+        provider: "local-development",
+        smsSent: false,
+        _devCode: code,
+      });
+    }
+    res.json({ success: true, message: "验证码已发送，请查收短信", smsSent: true });
   } catch (error) {
     console.error("发送重置验证码失败:", error);
     res.status(500).json({ error: "发送验证码失败" });
@@ -417,9 +382,9 @@ router.post("/privacy-password/send-reset-code", authMiddleware, async (req: Req
  * Body: { newPassword, passwordHint?, verifyCode }
  * 注意：此接口需要用户已登录，需要短信验证码验证身份
  */
-router.post("/privacy-password/reset", authMiddleware, async (req: Request, res: Response) => {
+router.post("/privacy-password/reset", authMiddleware, passwordResetLimiter, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     // 注意：变量名 smsCode 是为了避免与导入的 verifyCode 函数冲突
     const { newPassword, passwordHint, verifyCode: smsCode } = req.body;
@@ -456,7 +421,7 @@ router.post("/privacy-password/reset", authMiddleware, async (req: Request, res:
     }
 
     // 使用共享验证码服务验证
-    const { valid, error: verifyError } = verifyCode(user.phone, smsCode);
+    const { valid, error: verifyError } = verifyCode(user.phone, smsCode, "privacy-reset");
     if (!valid) {
       return res.status(400).json({ error: verifyError || "验证码错误" });
     }
@@ -495,7 +460,7 @@ router.post("/privacy-password/reset", authMiddleware, async (req: Request, res:
  */
 router.put("/biometric", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
     const { enabled } = req.body;
 
     if (typeof enabled !== 'boolean') {
@@ -548,7 +513,7 @@ router.get("/terms-of-service", async (req: Request, res: Response) => {
  */
 router.get("/notifications", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const client = getSupabaseClient();
     const { data: user } = await client
@@ -580,7 +545,7 @@ router.get("/notifications", authMiddleware, async (req: Request, res: Response)
  */
 router.put("/notifications", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
     const { expiryReminder, newFeatures, marketing } = req.body;
 
     const client = getSupabaseClient();

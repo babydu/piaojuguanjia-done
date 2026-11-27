@@ -16,6 +16,21 @@ import json
 import base64
 from typing import Optional, Tuple, List, Dict
 
+MAX_OUTPUT_DIMENSION = 4000
+MAX_OUTPUT_PIXELS = 12_000_000
+
+
+def limit_output_image(image: np.ndarray) -> np.ndarray:
+    """在编码/返回前限制输出尺寸，避免异常点坐标导致超大内存分配。"""
+    h, w = image.shape[:2]
+    scale = min(1.0, MAX_OUTPUT_DIMENSION / max(h, w), np.sqrt(MAX_OUTPUT_PIXELS / (h * w)))
+    if scale >= 1.0:
+        return image
+    new_w = max(1, int(w * scale))
+    new_h = max(1, int(h * scale))
+    return cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_AREA)
+
+
 def debug_print(msg: str):
     """输出调试信息到 stderr，避免污染 stdout 的 JSON 输出"""
     print(msg, file=sys.stderr)
@@ -49,7 +64,7 @@ def load_image_from_base64(base64_str: str, max_size: int = 2000) -> Optional[np
         return None
 
 
-def load_image_from_path(path: str, max_size: int = 2000) -> Optional[np.ndarray]:
+def load_image_from_path(path: str, max_size: Optional[int] = None) -> Optional[np.ndarray]:
     """
     从文件路径加载图片
     优化：自动缩放超大图片，防止内存溢出
@@ -61,7 +76,7 @@ def load_image_from_path(path: str, max_size: int = 2000) -> Optional[np.ndarray
         
         # 检查图片尺寸，如果超过 max_size 则缩放
         h, w = img.shape[:2]
-        if max(h, w) > max_size:
+        if max_size is not None and max(h, w) > max_size:
             scale = max_size / max(h, w)
             new_w, new_h = int(w * scale), int(h * scale)
             img = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
@@ -173,6 +188,11 @@ def four_point_transform(image: np.ndarray, pts: np.ndarray, preserve_order: boo
     heightA = np.sqrt(((tr[0] - br[0]) ** 2) + ((tr[1] - br[1]) ** 2))
     heightB = np.sqrt(((tl[0] - bl[0]) ** 2) + ((tl[1] - bl[1]) ** 2))
     maxHeight = max(int(heightA), int(heightB), 100)
+    scale = min(1.0, MAX_OUTPUT_DIMENSION / max(maxWidth, maxHeight),
+                np.sqrt(MAX_OUTPUT_PIXELS / (maxWidth * maxHeight)))
+    if scale < 1.0:
+        maxWidth = max(1, int(maxWidth * scale))
+        maxHeight = max(1, int(maxHeight * scale))
     
     dst = np.array([
         [0, 0],
@@ -760,10 +780,17 @@ def main():
             sys.exit(1)
         
         pts = np.array(points, dtype="float32")
+        if pts.shape != (4, 2) or not np.isfinite(pts).all():
+            print(json.dumps({'success': False, 'error': 'Invalid points'}))
+            sys.exit(1)
+        height, width = image.shape[:2]
+        if np.any(pts[:, 0] < 0) or np.any(pts[:, 0] > width) or np.any(pts[:, 1] < 0) or np.any(pts[:, 1] > height):
+            print(json.dumps({'success': False, 'error': 'Points outside image bounds'}))
+            sys.exit(1)
         debug_print(f"[Scanner] Transform 输入点: {pts.tolist()}")
         
         # four_point_transform 会自动使用 order_points 对点进行正确排序
-        warped = four_point_transform(image, pts)
+        warped = limit_output_image(four_point_transform(image, pts))
         
         debug_print(f"[Scanner] Transform 输出尺寸: {warped.shape[1]}x{warped.shape[0]}")
         
@@ -794,7 +821,7 @@ def main():
         # 因为用户已经在编辑阶段完成过矫正
         if enhance_mode == 'enhance':
             # 直接应用图像增强（清晰化），不进行边缘检测和透视变换
-            result_image = enhance_image(image, 'enhance')
+            result_image = limit_output_image(enhance_image(image, 'enhance'))
             result = {
                 'success': True,
                 'image': image_to_base64(result_image),
@@ -806,7 +833,7 @@ def main():
         elif enhance_mode == 'skip':
             # 快速模式：跳过所有处理，仅做轻量级亮度调整
             # 适用于：图片质量已经足够好，不需要复杂处理
-            result_image = enhance_image(image, 'quick')
+            result_image = limit_output_image(enhance_image(image, 'quick'))
             result = {
                 'success': True,
                 'image': image_to_base64(result_image),
@@ -821,6 +848,7 @@ def main():
                 auto_transform=True,
                 enhance_mode=enhance_mode
             )
+            result_image = limit_output_image(result_image)
             
             result = {
                 'success': True,

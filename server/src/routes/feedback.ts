@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import { getSupabaseClient } from '../storage/database/supabase-client.js';
-import { authMiddleware } from '../middleware/auth.js';
+import { authMiddleware, getAuthenticatedUserId } from '../middleware/auth.js';
 import { sendFeedbackEmail, sendUserConfirmationEmail, isSmtpConfigured } from '../services/email.js';
 
 const router = Router();
@@ -11,7 +11,7 @@ type FeedbackType = 'bug' | 'suggestion' | 'other';
 // 创建反馈
 router.post('/', authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const { type, content, contact } = req.body;
 
@@ -78,7 +78,7 @@ router.post('/', authMiddleware, async (req: Request, res: Response) => {
 // 获取用户反馈列表
 router.get('/my', authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
     if (!userId) {
       return res.status(401).json({ success: false, error: '未授权' });
     }
@@ -106,7 +106,7 @@ router.get('/my', authMiddleware, async (req: Request, res: Response) => {
 // 获取反馈详情
 router.get('/:id', authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
     const { id } = req.params;
 
     if (!userId) {

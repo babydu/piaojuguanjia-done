@@ -43,7 +43,7 @@
 | 数据层 | `expo-file-system/legacy` 文件存储 + JSON 索引 + `expo-secure-store` 凭据 |
 | 加密 | `@noble/ciphers`、`@noble/hashes`（纯 JS，兼容 Hermes） |
 | 设备端 AI | Google ML Kit 文本识别（latin + chinese 离线模型，仅 Android） |
-| 外部 AI | 用户自配 OpenAI 兼容 LLM、自配 HTTPS OCR 回退 |
+| 外部 AI | 用户自配 OpenAI 兼容 LLM；OCR 仅使用设备端 ML Kit 离线识别 |
 | 发布目标 | Android Release APK；Web 导出用于预览；iOS 未纳入验收 |
 
 仓库为 pnpm monorepo（`pnpm-workspace.yaml`），同时包含一个仅作为历史兼容层的 Express 服务端。个人版 App 的开发、构建、运行**不依赖**该服务端。
@@ -68,8 +68,9 @@
 | 2026-09-11 | 中优修复批次 | 落地 M1/M2/M3/M4/M5/M7/M12/M13（部分）/M14、P11；Jest 13 套件 / 81 用例 |
 | 2026-09-11 | 隐私与丢数高优 | 备份禁明文私密导出、锁定态列表/合集过滤、guest 固定根目录、索引 tmp+rename、锁屏清密钥、ticketId 白名单；Jest 13 套件 / 81 用例 |
 | 2026-09-15 | 复盘加固批次 | 索引原子替换改 bak 回滚 + 启动自愈恢复、锁定态 isPrivate 自愈、锁屏清空首页/搜索列表、彻底移除 `forBackup`、备份恢复字段白名单且拒绝伪造时间、补全 ticketId 白名单；Jest 13 套件 / 84 用例 |
+| 2026-11-27 | 深度复盘加固 | 备份/恢复全局互斥与存储独占队列、恢复 staging/回滚、私密索引占位与缓存并发安全、PBKDF2、凭据 origin 绑定、发布链与 Android 签名、云模式租户隔离/图片校验/outbox/验证码；Jest 17 套件 / 103 用例 |
 
-工作区同步状态：09-15 复盘加固已改代码并提交，待推送。
+工作区同步状态：2026-11-27 深度复盘加固已完成代码与验证，修改尚未提交。
 
 ---
 
@@ -83,7 +84,6 @@ flowchart LR
     Uni --> Local["LocalTicketService(本地票据仓库)"]
     Local --> FS["设备文件与JSON索引"]
     UI --> OCR["LocalOcrService(设备端ML Kit)"]
-    OCR -. 失败回退 .-> UOCR["用户自配OCR服务"]
     UI --> LLM["UserAiService(用户自配LLM)"]
     UI --> SEC["Security(加密/会话/凭据)"]
     UI --> BAK["Backup(加密备份/WebDAV)"]
@@ -113,7 +113,7 @@ client/
     ai/                  LocalOcrService、NativeLocalOcr、UserAiService、LocalTagSuggester
     image/               NativePerspectiveImage
   plugins/               withAndroidMlKitOcr.js（Expo config plugin）
-  scripts/               patch-rn-mlkit-ocr.cjs、install-missing-deps.js
+  scripts/               patch-rn-mlkit-ocr.cjs（原生构建前显式执行）
   android/               Expo prebuild 产物 + ML Kit OCR 原生模块（构建链见第 8 节）
 server/                  Express 历史兼容层（个人版不构建、不部署）
   src/                   index、config、middleware、routes、services、storage、utils
@@ -193,31 +193,31 @@ publish/                 应用商店上架用隐私政策/用户协议静态页
 |---|---|
 | 当前写入版本 | v2：**ChaCha20-Poly1305**，AAD `ticketkeeper-backup:v2`，12 字节 nonce |
 | 兼容读 | v1：AES-256-GCM，AAD `ticketkeeper-backup:v1`（版本/算法/AAD 强绑定校验） |
-| KDF | PBKDF2-SHA-256，32 字节随机盐，dkLen 32，**迭代 10,000 次** |
+| KDF | PBKDF2-SHA-256，32 字节随机盐，dkLen 32，**迭代 210,000 次**（异步执行） |
 | 接受区间 | 解密时要求迭代数 ∈ [10,000, 1,000,000] |
-| 密码长度 | 4–1024 字符 |
+| 密码长度 | 新备份 8–1024 字符；兼容导入 1–1024 字符 |
 
 注意：`.monkeycode/specs/localization-remediation/design.md` 中「600000 次 / AES-256-GCM / 密码 12–1024」的描述已过时（历史 specs 保留原样）；`.monkeycode/docs/INTERFACES.md` 已于 2026-09-02 与代码对齐。一切以代码与测试为准。
 
 **`WebDavBackupService`**（160 行）：配置校验强制 HTTPS、禁内嵌凭据与 `..`；上传用 Basic Auth + MKCOL 建目录 + PUT 上传，PUT 有 180 秒超时（MKCOL 无超时，见问题清单）；备份文件名白名单 `ticket-backup-*.ticketbackup`。
 
-**`BackupRestoreValidation`**（41 行）：防 zip 炸弹限额——导入文件 ≤100MB、单条目 ≤20MB、解压总量 ≤200MB、导出源图片 ≤60MB。
+**`BackupRestoreValidation`**：防 zip 炸弹与资源耗尽——导入文件 ≤100MB、单条目 ≤20MB、解压总量 ≤200MB、导出源图片 ≤60MB；票据 ≤10,000、图片 ≤50,000，并校验单图与元数据大小。
 
 ### 5.3 安全层（`client/services/security/`）
 
 **`PrivateStorageCryptoService`**：私密票据元数据与图片用 AES-256-GCM（AAD `ticketkeeper-private-storage:v1`），设备密钥为 32 字节随机数存 SecureStore（`private-storage-key.v1`），密钥缺失时解密直接报错、绝不生成替代钥。会话内缓存密钥（P6），`lockPrivacySession` / `setOwnerId` 不清缓存（见 M13）。整文件 Base64 读入内存加解密（大图内存峰值约为原图 2.4 倍）。
 
-**`PrivacyPasswordService`**：隐私箱密码验证器为加盐 SHA-256（盐为 UUID），记录存 SecureStore（`privacy-password.v1`）；防爆破状态机为内存态——5 次失败锁 30 秒，重启即重置；密码长度 12–128，提示语 ≤100。
+**`PrivacyPasswordService`**：隐私箱密码验证器为 PBKDF2-SHA-256（210,000 次，随机盐），记录存 SecureStore（`privacy-password.v1`）；旧版单轮 SHA-256 记录验证成功后自动迁移。防爆破状态机为内存态——串行验证、5 次失败锁 30 秒，重启即重置；密码长度 12–128，提示语 ≤100。
 
 **`PrivacySession`**：内存态解锁会话，TTL 5 分钟，惰性过期；应用切后台、隐私箱卸载、私密页失焦时锁定并清理解密缓存。
 
-**`SecureCredentialStore`**：SecureStore 封装，key 前缀 `ticketkeeper.credentials.`，名称白名单，值 ≤4096 字节，`WHEN_UNLOCKED_THIS_DEVICE_ONLY`。消费方：私密存储密钥、隐私密码记录、`webdav-password`、`llm-api-key`。
+**`SecureCredentialStore`**：SecureStore 封装，key 前缀 `ticketkeeper.credentials.`，名称白名单，值 ≤8192 字符，`WHEN_UNLOCKED_THIS_DEVICE_ONLY`。服务凭据绑定 HTTPS origin，恢复的恶意配置无法把已有密钥发往其他主机。消费方：私密存储密钥、隐私密码记录、`webdav-password`、`llm-api-key`。
 
 ### 5.4 AI 服务（`client/services/ai/`）
 
 **`LocalOcrService`**（112 行）：设备端 OCR 编排——长边超 1600px 先缩放（JPEG 0.9），中文模型优先、拉丁文兜底，文本上限 100,000 字符，临时缩放图 finally 清理。依赖原生模块 `NativeLocalOcr`。
 
-**`NativeLocalOcr`**（31 行）：Android `LocalMlKitOcrModule` 的类型化封装；非 Android 平台抛中文错误。原生模块由 `patch-rn-mlkit-ocr.cjs` 在 postinstall 改写（纯文本结果、recognizer 防泄漏、1600px 降采样防 OOM）。
+**`NativeLocalOcr`**（31 行）：Android `LocalMlKitOcrModule` 的类型化封装；非 Android 平台抛中文错误。原生模块由 `patch-rn-mlkit-ocr.cjs` 在原生构建前显式改写（纯文本结果、recognizer 防泄漏、1600px 降采样防 OOM）；依赖安装不再执行该脚本或自动安装依赖。
 
 **`UserAiService`**（302 行）：OpenAI 兼容 `/chat/completions`。输入裁剪（ocrText 6000 / 标题 500 / 摘要 2000 / notes 4000 / 标签 20 / 合集候选 50）；私密票据必须 `allowLlmProcessing === true`；输出清洗拒绝控制字符，合集名白名单二次校验；双层超时 + 64KB 响应上限；`max_tokens: 2048`。
 
@@ -305,13 +305,13 @@ LocalCollectionsData / LocalTagsData: { items: {id, name, createdAt, updatedAt}[
 | 备份包 | v2 ChaCha20-Poly1305 / v1 AES-256-GCM 兼容读；PBKDF2-SHA-256 派生密钥；信封含盐值、nonce、迭代参数、AAD |
 | 隐私会话 | 内存态，5 分钟 TTL，后台自动上锁并清理解密缓存 |
 | 凭据存储 | `expo-secure-store`，仅本设备解锁态可读；普通设置与日志零凭据 |
-| 隐私密码 | 加盐 SHA-256 验证器 + 内存防爆破锁（5 次 / 30 秒） |
+| 隐私密码 | PBKDF2-SHA-256 210,000 次验证器 + 串行内存防爆破锁（5 次 / 30 秒），旧记录验证后迁移 |
 | 外部访问 | 仅 HTTPS；LLM/OCR 发送前确认；错误摘要不含凭据；日志只记操作类别与状态码 |
 | 回收站隐私 | 锁定态私密票据返回不泄露内容的占位（标题「私密票据」） |
 | 启动自愈 | 崩溃残留临时文件启动即清理；私密迁移中断可恢复 |
 | 导入防线 | 100MB / 20MB 条目 / 200MB 解压总量三重限额，路径穿越校验 |
 
-**设计权衡（需知悉）**：备份密码下限 4 字符 + PBKDF2 10,000 次迭代对离线爆破偏弱；隐私密码为单轮 SHA-256；防爆破锁仅内存态。这些是有意的性能/安全取舍，但评估高强度威胁场景时应提升参数。
+**设计权衡（需知悉）**：备份密码下限 8 字符，新包使用 210,000 次 PBKDF2；为兼容历史包仍接受最低 10,000 次迭代。隐私密码防爆破锁仅内存态，重启后重置。这些是有意的兼容/性能取舍，评估高强度威胁场景时应进一步提升参数并将失败计数持久化。
 
 ---
 
@@ -322,16 +322,16 @@ LocalCollectionsData / LocalTagsData: { items: {id, name, createdAt, updatedAt}[
 | 项 | 值 |
 |---|---|
 | applicationId / namespace | `com.ticketkeeper.app` |
-| versionCode / versionName | 1 / 1.0.1（versionCode 需手动递增） |
+| versionCode / versionName | 2 / 1.0.1（versionCode 需手动递增） |
 | SDK | 由 Expo SDK 54 version catalog 注入；`newArchEnabled=true`（Reanimated 4 依赖） |
 | 架构 | 当前 `client/android/gradle.properties` 为 `reactNativeArchitectures=arm64-v8a`（单架构）；`app.config.ts` 与 ML Kit 插件均不再注入 ABI，历史曾配置三 ABI 后被 prebuild 重置。发版前按目标设备确认 |
 | Hermes | 启用 |
-| 签名 | release 缺失 gradle 属性时回退 debug 签名；正式 keystore 在 `client/android/keystore/`（已 gitignore） |
+| 签名 | Release 必须显式配置正式 keystore 属性与文件，缺失时构建失败；keystore 位于 `client/android/keystore/`（已 gitignore），CI 使用当次临时签名 |
 | 最终权限 | CAMERA、INTERNET、READ_EXTERNAL_STORAGE、ACCESS_COARSE_LOCATION、VIBRATE；Manifest + blockedPermissions 双保险移除 8 项敏感权限 |
 
 ### 8.2 ML Kit OCR 集成（三层）
 
-1. `client/plugins/withAndroidMlKitOcr.js`（config plugin）：注入 `newArchEnabled`、`nodeExecutableAndArgs`、monorepo `entryFile`、离线模型 `ocrModels=["latin","chinese"]`、禁用 rn-mlkit-ocr codegen。
+1. `client/plugins/withAndroidMlKitOcr.js`（config plugin）：注入 `newArchEnabled`、pnpm monorepo 绝对 `entryFile`、离线模型 `ocrModels=["latin","chinese"]`、禁用 rn-mlkit-ocr codegen；保留 Expo 自动 workspace 检测。
 2. Maven 依赖 `com.google.mlkit:text-recognition:16.0.1` + `text-recognition-chinese:16.0.1`。
 3. `rn-mlkit-ocr@0.3.1` + `patch-rn-mlkit-ocr.cjs` 运行时补丁。
 
@@ -352,7 +352,7 @@ ANDROID_HOME=/usr/lib/android-sdk \
 client/android/app/build/outputs/apk/release/app-release.apk
 ```
 
-已知摩擦点：本工作区 `client/node_modules` 为指向全局依赖的符号链接，Metro 通过 `metro.config.js` 的 watchFolders + `EXPO_NO_METRO_WORKSPACE_ROOT=1` 解析；`@expo/image-utils` 的 sharp 可用性检测存在 bug，需一次性修补后才可 prebuild 图标（详见 `.monkeycode/MEMORY.md`）。
+pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.config.js` 不再手动覆盖 `watchFolders` / `nodeModulesPaths`；Android 使用 `layout.projectDirectory.file("../../index.js")` 传入绝对入口，Web 直接使用 package `main: expo-router/entry`。`@expo/image-utils` 的 sharp 可用性检测存在历史 bug，首次 prebuild 图标可能仍需一次性修补（详见 `.monkeycode/MEMORY.md`）。
 
 ---
 
@@ -363,10 +363,10 @@ client/android/app/build/outputs/apk/release/app-release.apk
 - `SYNC_MODE` 默认 `local`：仅注册 `/api/v1/health`、`/api/v1/config-status`（生产 404）。
 - `SYNC_MODE=cloud`：动态注册 12 组路由（auth / tickets / tags / collections / ocr / upload / membership / settings / backup / feedback / image / cleanup），启动前校验 S3 配置，注册每天 3:00 的对象生命周期清理定时任务。
 - 存储对象生命周期：`storage_objects` 登记 → 无引用对象入 `storage_delete_outbox` → 清理任务 `FOR UPDATE SKIP LOCKED` 领单、双检后删除、失败指数退避重试，并按已关联对象聚合更新 `users.storage_used`。
-- 数据库迁移：容器每次启动执行 `run-migrations.cjs`（基线 `000_initial_schema` + 5 个增量 SQL，`schema_migrations` 去重）。
+- 数据库迁移：容器每次启动执行 `run-migrations.cjs`（基线 `000_initial_schema` + 7 个增量 SQL，`schema_migrations` 去重）；`SYNC_MODE=local` 或无云模式配置时跳过迁移。
 - Docker 拓扑：`postgres:15-alpine` → app（Node 20 + Python OCR）→ nginx（HTTPS 反代 + Web 静态）。
 
-**维护注意项**：验证码内存态（多实例失效）、`cleanupOldSessions` 空实现、JWT 默认密钥兜底、express-rate-limit `max` 过时别名、`ws`/`opencv.js`/`dayjs` 零引用依赖、`SKIP_COZE_ENV` 文档与实现不符、`.coze` entrypoint 指向不存在的 `server.js`。这些均在云端模式使用前应修复。
+**维护注意项**：截至 2026-11-27，租户隔离、图片内容校验、验证码用途隔离、短信返回码校验、outbox 租约与 JWT 生产环境强制配置已落地。仍开放：验证码进程内 Map（多实例前需 Redis/数据库原子存储）、`cleanupOldSessions` 空实现、`ws`/`opencv.js`/`dayjs` 零引用依赖、根 `tsconfig.json` 为空对象、`.coze` entrypoint 指向不存在的 `server.js`。
 
 ---
 
@@ -380,7 +380,7 @@ client/android/app/build/outputs/apk/release/app-release.apk
 | jest-expo `--runInBand` | 13 套件 / 78 用例 | 13 套件 / 79 用例 | 13 套件 / 81 用例（信封 nonce + OCR 截断） |
 | ESLint | 0 错误 / 3 警告 | 改动文件 0 错误 | 未全仓重跑；tsc 通过 |
 
-2026-09-11 中优修复批次后实测：tsc 0 错误，Jest 13 套件 / 81 用例全部通过。
+2026-11-27 加固后实测：客户端 TypeScript 0 错误，ESLint 0 错误 / 0 警告，Jest 17 套件 / 103 用例全部通过；服务端 typecheck/build 通过，常规测试 23 通过、1 个 PostgreSQL 集成用例跳过（未配置测试库时），发布布局 8/8。最终 Docker 镜像构建成功，并在容器内完成 local-mode health 200、云路由 404、迁移跳过日志验证；本机 Docker 发布端口访问被环境重置，未将其计为通过。
 
 ### 10.2 测试覆盖
 
@@ -397,14 +397,17 @@ client/android/app/build/outputs/apk/release/app-release.apk
 | `services/local-storage/UnifiedStorageService.test.ts` | 门面只走本地、不触发网络 |
 | `services/security/PrivateStorageCryptoService.test.ts` | 私密文件加解密 |
 | `services/security/PrivacySession.test.ts` | 会话 TTL 与锁定 |
+| `services/security/PrivacyPasswordService.test.ts` | PBKDF2 验证、并发失败锁定、旧版本迁移 |
+| `services/security/SecureCredentialStore.test.ts` | 凭据名称/长度、HTTPS origin 绑定 |
+| `contexts/AppOperationContext.test.tsx` | 备份/恢复全局互斥、遮罩与 Android 返回键拦截 |
+| `utils/dateParser.test.ts` | 严格本地日期与非法日期拒绝 |
 | `services/local-storage/tag-utils.test.ts` | 标签规范化 |
 | `components/ImageEditor/ImageEditorModal.test.ts` | 图像编辑器逻辑（crop-utils） |
 
 ### 10.3 测试盲区
 
-- `PrivacyPasswordService`、`SecureCredentialStore`、`NativeLocalOcr`、`NativePerspectiveImage` 无直接单测。
-- `LocalTicketService` 的回收站 / 私密迁移 / 恢复事务等关键路径无独立单测（仅 startup-chain 间接覆盖）。
-- 无端到端 / 组件渲染测试（`react-test-renderer` 已装未用）。
+- `NativeLocalOcr`、`NativePerspectiveImage` 无直接单测。
+- 真机/低存储空间故障注入、WebDAV 与 LLM 外部服务集成尚未自动化。
 
 ---
 
@@ -455,7 +458,7 @@ client/android/app/build/outputs/apk/release/app-release.apk
 - vim 交换文件已移出仓库（原 `.UnifiedStorageService.ts.swp` 不再被跟踪）。
 - `LocalTicketService.ts` 约 2060 行，建议按职责拆分（索引/隐私/回收站/迁移/恢复）。
 - 过时注释：`getTickets` 声称避免 N+1，实际索引读取仍为并发 N+1。
-- `server`：验证码内存态、`cleanupOldSessions` 空实现、`ws`/`opencv.js`/`dayjs` 冗余、`max`→`limit` 过时别名、JWT 默认密钥兜底、根 `tsconfig.json` 为空对象、`client/package-lock.json` 与 pnpm 并存。
+- `server`：验证码内存态（多实例前需替换）、`cleanupOldSessions` 空实现、`ws`/`opencv.js`/`dayjs` 冗余、根 `tsconfig.json` 为空对象、`client/package-lock.json` 与 pnpm 并存。
 
 ### 11.4 修复明细（2026-09-06 批次）
 
@@ -551,6 +554,20 @@ client/android/app/build/outputs/apk/release/app-release.apk
 
 仍开放：备份恢复的冲突判定仍以时间戳为准（符合增量恢复设计，已拒绝未来时间与不可信时间覆盖）；P4/P6/P12、M6/L17 未动。
 
+### 11.10 深度复盘加固（2026-11-27）
+
+| 面 | 已落地修复 |
+|---|---|
+| 数据完整性 | 所有公共本地写入进入统一串行队列，队列内部只调用显式 Internal 方法；备份/恢复持有独占 mutation 锁。恢复先写 staging 并构建深索引快照，逐票发布，失败顺序回滚；回滚失败保留现场。JSON/密文改为临时文件、备份与原子替换，启动可恢复中断写入 |
+| 备份安全 | ChaCha20-Poly1305 信封使用异步 PBKDF2-SHA-256 210,000 次；导出后执行 JSZip CRC 与导入侧归档/数据校验，导入同样启用 CRC32；仅打包所选票据引用的合集/标签，避免范围外私密元数据进入明文备份；补齐票数、图片数、单图、源图总量、元数据与解压总量限额 |
+| 隐私 | 私密索引仅持久化占位字段，解锁后内存补全；锁定态首页/搜索/回收站/标签/合集不泄露私密内容；私密图片解密与清理串行，避免锁定后明文缓存回写；私密转公开在解密后及提交前复核会话，失败清理明文副本；隐私密码 PBKDF2、串行失败计数与旧记录迁移 |
+| 凭据 | WebDAV 密码与 LLM Key 绑定 HTTPS origin；旧未绑定凭据失效并要求重输，防止恢复的恶意配置外发已有密钥 |
+| UI 竞态 | 搜索请求序号防止旧响应覆盖；OCR 取消/超时不弹过期错误；严格本地日期解析拒绝 `2026-02-29` 一类非法日期；合集名称以合集表为准；首页初始化与 Hook 依赖收口 |
+| 发布链 | pnpm frozen lockfile 与完整性校验恢复；移除安装期自动变异脚本；原生 OCR patch 幂等并限制输入；Android Release 签名 fail-closed、versionCode 2、keystore 相对路径统一；CI 覆盖客户端、服务端、Android Release 与 Docker local-mode health |
+| 云模式 | JWT userId 运行时校验与路由认证收口；ticket/image/collection/tag/trash 租户隔离与数据库复合外键；真实图片内容校验、配额行锁、staged-upload 宽限期；outbox 租约/fencing/并发引用保护；验证码用途隔离与短信提供商返回码校验；融合认证默认关闭 |
+
+验证基线：客户端 17 套件 / 103 用例，TypeScript 与 ESLint 零错误/零警告；服务端 23 通过、1 个 PostgreSQL 集成用例在未配置测试库时跳过，另已使用一次性 PostgreSQL 完成 8/8 集成验证；发布布局 9/9。最终 Docker 镜像已构建并完成容器内 local-mode smoke。Android Release 已在本机完整构建并通过 `aapt` / `apksigner` 校验：56 MB，`versionCode=2`、`versionName=1.0.1`，v2/v3 签名有效（验证使用临时 CI 密钥，不是正式发布密钥）。Web 生产导出已通过：1467 个模块、37 个资源；pnpm monorepo 依赖解析阻塞已解除。
+
 ---
 
 ## 12. 性能审查
@@ -570,7 +587,7 @@ client/android/app/build/outputs/apk/release/app-release.apk
 | P9 | 中 | ~~循环内重复 toLowerCase~~ **小写已提前**；标题未命中仍串行 `getTicket` | `LocalTicketService.ts:1763-1777` |
 | P10 | 中 | ~~useTheme 每渲染重建~~ **已 useMemo + useCallback**；`AuthContext` 仍每次新建（死代码链，不改造） | `useTheme.tsx:63-102` |
 | P11 | 中 | ~~OCR 超长整单丢弃~~ **已修**（截断到 100,000 字符） | `LocalOcrService.ts` |
-| P12 | 低 | 备份 PBKDF2 10k 轮同步阻塞主线程约 0.5–1.5s（仅一次 yield）；多图 OCR 串行为控制原生位图内存的有意取舍 | `BackupCryptoService.ts:76-78`、`ticket-upload/index.tsx:436-450` |
+| P12 | 低 | 部分修复：备份 PBKDF2 已改为异步 210,000 次并让出 UI；JS 侧 AEAD/Base64 仍在 Hermes 线程执行，多图 OCR 串行为控制原生位图内存的有意取舍 | `BackupCryptoService.ts`、`ticket-upload/index.tsx` |
 
 **总体评价**：首页与保存路径的性能随数据量线性劣化，源头集中在 P1/P2/P3 三项叠加；私密票据详情与批量操作卡顿来自 P6；备份在数据量增长后必然触碰 P4 的内存天花板。优化主线为两条：减少重复 IO（索引内存缓存 + 批量合并写 + 缩略图落盘），以及把 CPU 密集工作移出主线程（原生 crypto / worker / 流式 zip）。
 
@@ -588,7 +605,7 @@ client/android/app/build/outputs/apk/release/app-release.apk
 | P10 | 部分修复 | `useTheme` value 已 `useMemo` + setter `useCallback`（全树最大消费面，消除下游 createStyles 级联重建）；`AuthContext` 属死代码链（见 11.3），随清理移除而非改造 |
 | P4 | 保留 | 完整流式化需改造 zip / 上传架构（见 16.4），保守优化收益过小，未做表面改动 |
 | P11 | 已修复 | 超长 OCR 文本截断到 100,000 字符，保留前缀 |
-| P12 | 保留 | PBKDF2 主线程阻塞未改 |
+| P12 | 部分修复 | PBKDF2 已异步化并提升到 210,000 次；AEAD/Base64 仍在 JS 线程，保留后续 worker/原生化空间 |
 
 ## 13. 代码质量审查
 
@@ -597,12 +614,12 @@ client/android/app/build/outputs/apk/release/app-release.apk
 | # | 级别 | 问题 | 位置 |
 |---|---|---|---|
 | Q1 | 高 | 千行屏组件：`BackupScreen` 单函数约 1281 行，直接编排加解密、JSZip、WebDAV、权限与 5 个 service 模块（加解密与文件操作泄漏进 UI 层）；`TicketUploadScreen` 约 1193 行；屏层直连 `expo-file-system/legacy` 绕过 service 层（3 处） | `backup/index.tsx:171,29-43`、`ticket-upload/index.tsx:132`、`profile/index.tsx:12` |
-| Q2 | 高 | `formatDate` 五套实现四种输出格式（home/search/ticket-detail/ticket-edit/ticket-upload 各一套），`utils/dateParser.ts` 已有完整实现却零引用；`parseDate` 另有三套，OCR 增强版解析（含中文日期正则）被锁死在 upload 屏内 | `home/index.tsx:308`、`search/index.tsx:165`、`ticket-detail/index.tsx:368`、`ticket-edit/index.tsx:143`、`ticket-upload/index.tsx:74,739`、`utils/dateParser.ts` |
+| Q2 | 高 | ~~日期解析与格式化分散~~ **部分已修**：日期显示/编辑/OCR/搜索统一使用严格本地解析，非法日期不再滚动；OCR 中文日期增强解析仍在 upload 屏内 | `utils/dateParser.ts`、`search/index.tsx`、`ticket-edit/index.tsx`、`ticket-upload/index.tsx` |
 | Q3 | 高 | 错误处理三姿势混用：16 处 catch 仅 `console.error` 吞掉（加载类全静默）、117 处 Toast、14 处 Alert 并存；自定义 Error 类 0 个，错误判型靠 `error.message.includes('timeout')` 字符串匹配 | `ticket-upload/index.tsx:539` 及各屏 |
 | Q4 | 高 | useEffect 内 setState 链做派生 state：每次输入触发"state → effect → 二次 setState"双跳重渲染 | `ticket-edit/index.tsx:286-288` |
 | Q5 | 中 | 类型逃逸热点：`Screen.tsx` 键盘感知包装器靠 `(element as any).props/.type` 反射（5 处）；`PrivateStorageCryptoService.ts:64` `JSON.parse` 后直接信任为信封类型（对照 `PrivacyPasswordService.ts:36` 同场景有字段校验，双标）；`UserAiService.ts:165` LLM 响应裸 cast，`choices[0]` 缺失时静默产出空串 | `components/Screen.tsx:94,119,173,240-241` |
 | Q6 | 中 | 重复实现：媒体权限请求块三处复制且判定写法漂移；HTTPS URL 校验两套、错误文案近似；16 个 `styles.ts` 从零复制 `container/header` 基础结构 | `profile/index.tsx:112-115`、`ticket-upload/index.tsx:271-275,324-328`、`UserAiService.ts:36-45`、`WebDavBackupService.ts:19-28` |
-| Q7 | 中 | 凭据键名 `'llm-api-key'` 三处硬编码（service 与屏各持一半），拼写漂移即丢凭据 | `UserAiService.ts:167`、`settings/index.tsx:63,91` |
+| Q7 | 中 | ~~凭据键名分散硬编码~~ **已修**：LLM/WebDAV 消费方统一走端点绑定凭据接口，密钥不进入普通设置 | `UserAiService.ts`、`WebDavBackupService.ts`、`settings/index.tsx`、`SecureCredentialStore.ts` |
 | Q8 | 中 | i18n 缺位：全部 UI 文案直写中文（backup 屏 1855 个中文字符、ticket-upload 1410），无统一出口常量，后续国际化需全量改造 | 全部 screens |
 | Q9 | 中 | 硬编码：`#FFFFFF` 直写 23 处未走 theme 色板；魔法数字散布屏层（图片 15/20MB 双档、`extraHeight: 100`、`setTimeout 1000`）；对照 services 层常量化标准明显更好 | `home/index.tsx` 等、`ticket-upload/index.tsx:293,302` |
 | Q10 | 中 | 数组索引作 key：图片列表（存在删除/重排）等 4 处，复用定位失真 | `ticket-upload/index.tsx:815,1053,1078`、`ticket-detail/index.tsx:566` |
@@ -620,7 +637,7 @@ client/android/app/build/outputs/apk/release/app-release.apk
 | 单机单用户 | 本地仓库按 ownerId 分目录，但个人版无多用户切换入口，多用户逻辑为历史遗留 |
 | 搜索覆盖有限 | 服务层锁定态过滤私密票；解锁后搜索页与首页均可命中。无倒排/模糊匹配 |
 | 无图表统计 | `react-native-chart-kit` 已装但未使用 |
-| 无自动化发布 | versionCode 手动递增，APK 构建无 CI |
+| 无自动化发布 | versionCode 手动递增；CI 仅验证 Release 打包流程，不生成或推送正式发布包 |
 
 ---
 

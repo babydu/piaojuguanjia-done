@@ -1,7 +1,8 @@
 import express, { type Request, type Response } from "express";
 import { getSupabaseClient } from "../storage/database/supabase-client.js";
-import { authMiddleware } from "../middleware/auth.js";
+import { authMiddleware, getAuthenticatedUserId } from "../middleware/auth.js";
 import { z } from "zod";
+import { getPool } from "../storage/database/postgres-client.js";
 
 const router = express.Router();
 const collectionNameSchema = z.object({
@@ -14,7 +15,7 @@ const collectionNameSchema = z.object({
  */
 router.get("/", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const client = getSupabaseClient();
 
@@ -41,10 +42,10 @@ router.get("/", authMiddleware, async (req: Request, res: Response) => {
       const result = await client.raw(`
         SELECT collection_id, COUNT(*) as count 
         FROM tickets 
-        WHERE collection_id IN (${placeholders})
+        WHERE collection_id IN (${placeholders}) AND user_id = $${collectionIds.length + 1}
           AND id NOT IN (SELECT ticket_id FROM recycle_bin WHERE user_id = $${collectionIds.length + 1})
         GROUP BY collection_id
-      `, [...collectionIds, userId]);
+      `, [...collectionIds, userId, userId]);
       
       if (result && result.rows) {
         result.rows.forEach((row: any) => {
@@ -74,7 +75,7 @@ router.get("/", authMiddleware, async (req: Request, res: Response) => {
  */
 router.post("/", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const parsed = collectionNameSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -131,7 +132,7 @@ router.post("/", authMiddleware, async (req: Request, res: Response) => {
  */
 router.put("/:id", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const { id } = req.params;
     const parsed = collectionNameSchema.safeParse(req.body);
@@ -154,6 +155,9 @@ router.put("/:id", authMiddleware, async (req: Request, res: Response) => {
       console.error("更新合集失败:", error);
       return res.status(500).json({ error: "更新合集失败" });
     }
+    if (!collection) {
+      return res.status(404).json({ error: "合集不存在" });
+    }
 
     res.json({
       success: true,
@@ -174,23 +178,29 @@ router.put("/:id", authMiddleware, async (req: Request, res: Response) => {
  */
 router.delete("/:id", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const { id } = req.params;
-    const client = getSupabaseClient();
-
-    const { error } = await client
-      .from("collections")
-      .delete()
-      .eq("id", id)
-      .eq("user_id", userId);
-
-    if (error) {
-      console.error("删除合集失败:", error);
-      return res.status(500).json({ error: "删除合集失败" });
+    const transaction = await getPool().connect();
+    try {
+      await transaction.query("BEGIN");
+      const { rowCount } = await transaction.query(
+        "SELECT 1 FROM collections WHERE id = $1 AND user_id = $2 FOR UPDATE", [id, userId],
+      );
+      if (rowCount !== 1) {
+        await transaction.query("ROLLBACK");
+        return res.status(404).json({ error: "合集不存在" });
+      }
+      await transaction.query("UPDATE tickets SET collection_id = NULL WHERE collection_id = $1 AND user_id = $2", [id, userId]);
+      await transaction.query("DELETE FROM collections WHERE id = $1 AND user_id = $2", [id, userId]);
+      await transaction.query("COMMIT");
+      res.json({ success: true });
+    } catch (error) {
+      await transaction.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      transaction.release();
     }
-
-    res.json({ success: true });
   } catch (error) {
     console.error("删除合集失败:", error);
     res.status(500).json({ error: "删除合集失败" });

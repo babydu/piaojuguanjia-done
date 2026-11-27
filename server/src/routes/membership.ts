@@ -1,6 +1,6 @@
 import express, { type Request, type Response } from "express";
 import { getSupabaseClient } from "../storage/database/supabase-client.js";
-import { authMiddleware } from "../middleware/auth.js";
+import { authMiddleware, getAuthenticatedUserId } from "../middleware/auth.js";
 
 const router = express.Router();
 
@@ -53,7 +53,7 @@ router.get("/benefits", async (req: Request, res: Response) => {
  */
 router.get("/status", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const client = getSupabaseClient();
 
@@ -216,7 +216,7 @@ router.get("/status", authMiddleware, async (req: Request, res: Response) => {
  */
 router.post("/trial", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const client = getSupabaseClient();
 
@@ -297,7 +297,7 @@ router.post("/purchase", authMiddleware, async (_req: Request, res: Response) =>
  */
 router.get("/subscriptions", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const client = getSupabaseClient();
 

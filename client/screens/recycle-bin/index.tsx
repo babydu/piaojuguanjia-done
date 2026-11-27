@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { useFocusEffect, useRouter } from 'expo-router';
 import {
   ScrollView,
@@ -18,7 +18,7 @@ import AppHeader from '@/components/AppHeader';
 import { Image } from 'expo-image';
 import { Spacing } from '@/constants/theme';
 import { localTicketService, type LocalTicket } from '@/services/local-storage';
-import { isPrivacySessionUnlocked } from '@/services/security/PrivacySession';
+import { isPrivacySessionUnlocked, subscribePrivacySession } from '@/services/security/PrivacySession';
 import { createStyles } from './styles';
 
 export default function RecycleBinScreen() {
@@ -28,6 +28,11 @@ export default function RecycleBinScreen() {
   const [deletedTickets, setDeletedTickets] = useState<LocalTicket[]>([]);
   const [loading, setLoading] = useState(true);
   const [actioningId, setActioningId] = useState<string | null>(null);
+  const [, setPrivacyRevision] = useState(0);
+
+  useEffect(() => subscribePrivacySession(() => {
+    setPrivacyRevision(revision => revision + 1);
+  }), []);
 
   // 未解锁的私密票据需要先前往隐私箱解锁
   const requirePrivacyUnlock = (item: LocalTicket): boolean =>

@@ -9,8 +9,8 @@
 
 | 依赖 | 版本 | 说明 |
 |---|---|---|
-| Node.js | 18+（推荐 20） | 运行时 |
-| pnpm | 8+ | monorepo 包管理器 |
+| Node.js | 20.19+（推荐 20 LTS） | 运行时 |
+| pnpm | 9（锁定为 9.0.0） | monorepo 包管理器 |
 | Expo CLI | SDK 54 | 移动端开发 |
 | JDK 17 | Android 构建 | 仅发布 APK 时需要 |
 | Android SDK | 含 platform-tools | 仅 Android 构建/真机验收时需要 |
@@ -21,7 +21,7 @@
 
 ```bash
 # 1. 安装工作区依赖（根目录）
-pnpm install
+pnpm install --frozen-lockfile
 
 # 2. 启动开发（Expo 原生 Metro，面向 iOS/Android）
 pnpm dev                 # 等价 pnpm --dir client start
@@ -30,18 +30,16 @@ pnpm dev                 # 等价 pnpm --dir client start
 pnpm --dir client start:web
 ```
 
-> 当前工作区 `client/node_modules` 是指向全局依赖的符号链接，Metro 通过 `client/metro.config.js` 的 watchFolders + `EXPO_NO_METRO_WORKSPACE_ROOT=1` 解析。若在干净环境（真实 `node_modules`）运行，无此特殊处理。
->
-> 注意：该符号链接未被根 `.gitignore` 的 `node_modules/` 规则覆盖（尾斜杠不匹配 symlink），上传 GitHub 前需在 `.gitignore` 增加 `node_modules` 或确认不纳入版本控制，详见 `DEVELOPMENT_REPORT.md` 第 15.2 节。
+> 项目使用 pnpm workspace 隔离依赖。Expo SDK 54 自动识别 monorepo workspace root，并由 `client/metro.config.js` 保留 OCR 模块的定向 React Native 解析；不要手动覆盖 `watchFolders` / `nodeModulesPaths` 或设置 `EXPO_NO_METRO_WORKSPACE_ROOT=1`，否则会破坏 pnpm 依赖解析。
 
 ## 常用命令
 
 ```bash
 # 类型检查（提交前必跑）
-cd client && npx tsc --noEmit
+pnpm --dir client typecheck
 
 # 单元测试（提交前必跑）
-cd client && npm test -- --runInBand
+pnpm --dir client test -- --runInBand
 
 # Lint（提交前必跑）
 cd client && npm run lint
@@ -71,7 +69,7 @@ client/
     ai/                本地 OCR / 用户 LLM / 标签推荐
     image/             Android 原生透视矫正封装
   plugins/             withAndroidMlKitOcr.js（Expo config plugin）
-  scripts/             patch-rn-mlkit-ocr.cjs / install-missing-deps.js
+  scripts/             patch-rn-mlkit-ocr.cjs（显式执行，不在安装时变更 manifest）
   android/             prebuild 原生工程 + ML Kit OCR 模块
 server/                历史云端兼容层（个人版不使用）
 eslint-plugins/        本地 ESLint 插件
@@ -83,7 +81,7 @@ publish/               应用商店上架法律页
 ```
 页面 → UnifiedStorageService（门面） → LocalTicketService（本地仓库） → 设备文件
 设置与凭据：settings.json（非敏感） + expo-secure-store（密码/Key）
-外部能力：本地 ML Kit OCR（Android）→ 失败回退用户自配 OCR；LLM 用户自配；备份用户自配 WebDAV
+外部能力：本地 ML Kit OCR（Android 离线）；LLM 用户自配；备份用户自配 WebDAV。备份/恢复期间全局写操作锁定，流程结束后自动解除
 ```
 
 ## 开发规范
@@ -111,6 +109,7 @@ CI=1 npx expo prebuild -p android --no-install
 ### Release 构建
 
 ```bash
+pnpm --dir client prepare-native-ocr
 cd client/android
 NODE_ENV=production \
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 \
@@ -123,7 +122,8 @@ ANDROID_HOME=/usr/lib/android-sdk \
 ### 签名
 
 - 正式 keystore：`client/android/keystore/ticketkeeper-release.keystore`（alias `ticketkeeper`），密码在同目录 `credentials.txt`（该目录已 gitignore，**严禁入库**）。
-- 签名属性经 `~/.gradle/gradle.properties` 注入（`android.releaseKeystore*`）；缺失时 `build.gradle` 自动回退 debug 签名，仅供内部测试。
+- 相对路径以 `client/android/` 为基准，例如 `android.releaseKeystoreFile=keystore/ticketkeeper-release.keystore`。
+- `android.releaseKeystoreFile`、`android.releaseKeystoreStorePassword`、`android.releaseKeystoreKeyAlias`、`android.releaseKeystoreKeyPassword` 必须全部经 `~/.gradle/gradle.properties` 或命令行注入；缺失配置或 keystore 文件时 `assembleRelease` 失败，不再回退 debug 签名。
 - 商店首发后 keystore 不可更换，请妥善保管。
 
 ### 权限治理
@@ -134,14 +134,15 @@ ANDROID_HOME=/usr/lib/android-sdk \
 
 ## 测试
 
-Jest（preset `jest-expo`）。当前基线：13 套件 / 84 用例。关键覆盖：
+Jest（preset `jest-expo`）。当前基线：17 套件 / 103 用例。关键覆盖：
 
 - 加密备份 v1/v2 与参数绑定、WebDAV 校验、恢复限额
-- 本地存储门面（只走本地、不触发网络）、启动自愈链、设置规范化、标签规范化
+- 本地存储门面（只走本地、不触发网络）、启动自愈链、独占写队列、设置规范化、标签规范化
 - LLM 配置/清洗/超时、本地 OCR 编排、标签推荐
-- 私密文件加解密、隐私会话
+- 私密文件加解密、隐私会话、隐私密码失败锁定与旧版本迁移、凭据端点绑定
+- 备份/恢复全局操作锁、Android 返回键拦截、日期严格解析
 
-已知盲区（建议补测）：`PrivacyPasswordService`、`SecureCredentialStore`、`LocalTicketService` 回收站/私密迁移/恢复事务、原生模块封装。
+已知盲区（建议补测）：原生模块封装、真机/低存储空间故障注入、WebDAV 与 LLM 外部服务集成。
 
 ## 已知问题速览
 
@@ -157,7 +158,8 @@ Jest（preset `jest-expo`）。当前基线：13 套件 / 84 用例。关键覆�
 
 - 开发：`cd server && pnpm dev`（默认 local 模式，仅 health/config-status 两个路由）。
 - 云端模式：`SYNC_MODE=cloud`，需配置 PostgreSQL + S3 + 讯飞凭据。
-- 数据库迁移：容器启动自动跑 `server/scripts/run-migrations.cjs`。
+- 数据库迁移：容器工作目录为 `/app`，启动时自动运行 `/app/scripts/run-migrations.cjs`，并读取 `/app/init-db/01-init.sql`。
+- CI：`.github/workflows/ci.yml` 覆盖 frozen install、客户端 typecheck/test/lint、服务端 typecheck/build/test、Android Release assemble 和服务端 Docker build。
 - 已知待修项：验证码内存态、JWT 默认密钥兜底、`ws`/`opencv.js`/`dayjs` 冗余依赖、`.coze` entrypoint 指向不存在的 `server.js` 等（见报告 11.3 与 9 节）。
 
 ## 相关文档

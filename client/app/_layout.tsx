@@ -5,10 +5,10 @@ import { StatusBar } from 'expo-status-bar';
 import { AppState, LogBox } from 'react-native';
 import Toast from 'react-native-toast-message';
 import { AuthProvider } from "@/contexts/AuthContext";
+import { AppOperationProvider } from '@/contexts/AppOperationContext';
 import { ColorSchemeProvider } from '@/hooks/useColorScheme';
 import { ThemeProvider } from '@/hooks/useTheme';
 import { lockPrivacySession } from '@/services/security/PrivacySession';
-import { clearPrivateStorageKeyCache } from '@/services/security/PrivateStorageCryptoService';
 import { localTicketService } from '@/services/local-storage/LocalTicketService';
 
 // 过滤掉 React Native 内部的文本节点警告
@@ -38,9 +38,8 @@ export default function RootLayout() {
     const subscription = AppState.addEventListener('change', state => {
       if (state !== 'active') {
         lockPrivacySession();
-        clearPrivateStorageKeyCache();
-        void localTicketService.flushTicketIndex();
-        void localTicketService.clearPrivateImageCache();
+        void localTicketService.flushTicketIndex()
+          .catch(error => console.error('[LocalStorage] 后台索引落盘失败:', error));
       }
     });
     return () => subscription.remove();
@@ -50,7 +49,8 @@ export default function RootLayout() {
     <AuthProvider>
       <ColorSchemeProvider>
         <ThemeProvider>
-          <GestureHandlerRootView style={{ flex: 1 }}>
+          <AppOperationProvider>
+            <GestureHandlerRootView style={{ flex: 1 }}>
               <StatusBar style="auto" />
               <Stack
                 screenOptions={{
@@ -78,7 +78,8 @@ export default function RootLayout() {
                 <Stack.Screen name="privacy-policy" options={{ title: "隐私政策" }} />
               </Stack>
               <Toast />
-          </GestureHandlerRootView>
+            </GestureHandlerRootView>
+          </AppOperationProvider>
         </ThemeProvider>
       </ColorSchemeProvider>
     </AuthProvider>

@@ -17,6 +17,7 @@ export interface TicketIndexItem {
   ownerId?: string;  // 数据归属用户标识（guest 或 userId）
   isCloudCached?: boolean;  // 标记为云端缓存（仅索引，图片未下载到本地）
   collectionId?: string;  // 所属合集 ID（用于列表显示）
+  metadataPending?: boolean; // 私密索引占位项，解锁后需要从密文元数据补全
 }
 
 // 票据索引

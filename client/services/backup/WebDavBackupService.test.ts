@@ -1,5 +1,6 @@
 jest.mock('@/services/security/SecureCredentialStore', () => ({
   getCredential: jest.fn(),
+  getEndpointCredential: jest.fn(),
 }), { virtual: true });
 
 jest.mock('js-base64', () => ({
@@ -15,6 +16,7 @@ import {
 import type { WebDavBackupConfig } from '@/services/local-storage/types';
 
 const getCredential = jest.requireMock('@/services/security/SecureCredentialStore').getCredential as jest.Mock;
+const getEndpointCredential = jest.requireMock('@/services/security/SecureCredentialStore').getEndpointCredential as jest.Mock;
 
 const config: WebDavBackupConfig = {
   enabled: true,
@@ -29,6 +31,7 @@ describe('WebDavBackupService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     getCredential.mockResolvedValue('password');
+    getEndpointCredential.mockResolvedValue('password');
     global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 201 });
   });
 
@@ -106,7 +109,7 @@ describe('WebDavBackupService', () => {
   });
 
   it('在缺少 WebDAV 密码时阻止网络请求', async () => {
-    getCredential.mockResolvedValue(undefined);
+    getEndpointCredential.mockResolvedValue(undefined);
     const payload = 'encrypted';
 
     await expect(uploadWebDavBackup(config, {

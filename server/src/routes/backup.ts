@@ -1,6 +1,7 @@
 import express, { type Request, type Response } from "express";
 import { getSupabaseClient } from "../storage/database/supabase-client.js";
-import { authMiddleware } from "../middleware/auth.js";
+import { authMiddleware, getAuthenticatedUserId } from "../middleware/auth.js";
+import { mergeUserPreferences } from "../services/user-preferences.js";
 
 const router = express.Router();
 
@@ -10,7 +11,7 @@ const router = express.Router();
  */
 router.get("/status", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const client = getSupabaseClient();
 
@@ -71,27 +72,13 @@ router.get("/status", authMiddleware, async (req: Request, res: Response) => {
  */
 router.post("/toggle", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const { enabled } = req.body;
     if (typeof enabled !== "boolean") {
       return res.status(400).json({ error: "enabled 必须为布尔值" });
     }
-    const client = getSupabaseClient();
-
-    const { data: user } = await client
-      .from("users")
-      .select("preferences")
-      .eq("id", userId)
-      .single();
-
-    const currentPrefs = (user?.preferences as any) || {};
-    const newPrefs = { ...currentPrefs, cloudBackup: enabled };
-
-    await client
-      .from("users")
-      .update({ preferences: newPrefs })
-      .eq("id", userId);
+    await mergeUserPreferences(userId, { cloudBackup: enabled });
 
     res.json({ success: true });
   } catch (error) {

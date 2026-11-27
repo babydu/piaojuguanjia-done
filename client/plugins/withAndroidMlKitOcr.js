@@ -36,34 +36,25 @@ function withAndroidMlKitOcr(config) {
       return gradleConfig;
     }
 
-    const bundleBlock = `
-${BUNDLE_START}
-    // Keep Metro scoped to the Expo client inside this workspace.
-    nodeExecutableAndArgs = ["env", "EXPO_NO_METRO_WORKSPACE_ROOT=1", "node"]
-${BUNDLE_END}`;
-    const contents = gradleConfig.modResults.contents;
-    gradleConfig.modResults.contents = contents.includes(BUNDLE_START)
-      ? contents.replace(
-          new RegExp(`${BUNDLE_START}[\\s\\S]*?${BUNDLE_END}`),
-          bundleBlock,
-        )
-      : contents.replace(
-          'react {',
-          `react {\n${bundleBlock}`,
-        );
+    // Let Expo detect the pnpm workspace root automatically. Explicitly
+    // disabling workspace detection breaks isolated pnpm dependency resolution.
+    const contentsWithoutLegacyBundleBlock = gradleConfig.modResults.contents.replace(
+      new RegExp(`${BUNDLE_START}[\\s\\S]*?${BUNDLE_END}\\n?`),
+      '',
+    );
 
     const entryBlock = `${ENTRY_START}
-    // Keep the bundle entry inside the project when dependencies are linked.
-    entryFile = file("../../index.js")
+    // Resolve the absolute entry from the monorepo workspace root while keeping
+    // Expo's automatic watchFolders and pnpm resolver paths.
+    entryFile = layout.projectDirectory.file("../../index.js")
 ${ENTRY_END}`;
-    const updatedContents = gradleConfig.modResults.contents;
     const generatedEntryPattern = / {4}entryFile = file\(\["node", "-e", "require\('expo\/scripts\/resolveAppEntry'\)"[\s\S]*?\n/;
-    gradleConfig.modResults.contents = updatedContents.includes(ENTRY_START)
-      ? updatedContents.replace(
+    gradleConfig.modResults.contents = contentsWithoutLegacyBundleBlock.includes(ENTRY_START)
+      ? contentsWithoutLegacyBundleBlock.replace(
           new RegExp(`${ENTRY_START}[\\s\\S]*?${ENTRY_END}`),
           entryBlock,
         )
-      : updatedContents.replace(generatedEntryPattern, `${entryBlock}\n`);
+      : contentsWithoutLegacyBundleBlock.replace(generatedEntryPattern, `${entryBlock}\n`);
     return gradleConfig;
   });
 

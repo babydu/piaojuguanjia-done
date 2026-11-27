@@ -62,7 +62,7 @@ export default function AppHeader({ showBack = false, title, rightAction, onBack
         useNativeDriver: true,
       }).start();
     }
-  }, [menuVisible]);
+  }, [menuVisible, slideAnim]);
 
   const handleAvatarPress = () => {
     router.push('/profile');

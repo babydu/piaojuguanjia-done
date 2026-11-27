@@ -70,7 +70,30 @@ export async function encryptFile(sourcePath: string, targetPath: string): Promi
     nonce: Base64.fromUint8Array(nonce),
     ciphertext: Base64.fromUint8Array(ciphertext),
   };
-  await FileSystem.writeAsStringAsync(targetPath, JSON.stringify(envelope), { encoding: EncodingType.UTF8 });
+  // 密文也采用临时文件 + 原文件备份 + 原子替换，避免写一半导致私密数据不可恢复。
+  const temporaryPath = `${targetPath}.tmp`;
+  const backupPath = `${targetPath}.bak`;
+  const payload = JSON.stringify(envelope);
+  try {
+    await FileSystem.writeAsStringAsync(temporaryPath, payload, { encoding: EncodingType.UTF8 });
+    const existing = await FileSystem.getInfoAsync(targetPath);
+    await FileSystem.deleteAsync(backupPath, { idempotent: true });
+    if (existing.exists) {
+      await FileSystem.moveAsync({ from: targetPath, to: backupPath });
+    }
+    try {
+      await FileSystem.moveAsync({ from: temporaryPath, to: targetPath });
+    } catch (error) {
+      if (existing.exists) {
+        await FileSystem.moveAsync({ from: backupPath, to: targetPath }).catch(() => undefined);
+      }
+      throw error;
+    }
+    await FileSystem.deleteAsync(backupPath, { idempotent: true });
+  } catch (error) {
+    await FileSystem.deleteAsync(temporaryPath, { idempotent: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 export async function decryptFile(sourcePath: string, targetPath: string): Promise<void> {

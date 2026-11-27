@@ -1,13 +1,15 @@
 import express, { type Request, type Response } from "express";
 import multer from "multer";
+import { randomUUID } from "crypto";
 import type { PoolClient } from "pg";
 import { getSupabaseClient } from "../storage/database/supabase-client.js";
-import { authMiddleware, getUserPreferences, type AuthRequest } from "../middleware/auth.js";
+import { authMiddleware, getAuthenticatedUserId, getUserPreferences } from "../middleware/auth.js";
 import { globalStorage } from "../storage/global-storage.js";
 import { getConfiguredStorageKey } from "../storage/storage-key.js";
 import { uploadLimiter } from "../middleware/rate-limit.js";
 import { getPool } from "../storage/database/postgres-client.js";
-import { recordUploadedObject, refreshUserStorageUsage } from '../storage/object-lifecycle.js';
+import { linkTicketStorageObjects, recordUploadedObject, refreshUserStorageUsage, StorageQuotaExceededError } from '../storage/object-lifecycle.js';
+import { inspectImageBuffer, ImageValidationError } from '../utils/image-security.js';
 
 console.log('[TICKETS] tickets.ts 模块已加载，路由定义加载中...');
 
@@ -97,15 +99,16 @@ async function processImageUrls(images: any[]): Promise<any[]> {
  */
 router.post("/upload-image", authMiddleware, uploadLimiter, upload.single("file"), async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     if (!req.file) {
       return res.status(400).json({ error: "请选择图片" });
     }
 
     const { buffer, originalname, mimetype } = req.file;
+    await inspectImageBuffer(buffer, mimetype);
     const safeOriginalName = originalname.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const fileName = `tickets/${userId}/${Date.now()}_${safeOriginalName}`;
+    const fileName = `tickets/${userId}/${randomUUID()}_${safeOriginalName}`;
 
     // 上传到对象存储
     const uploadedImageKey = await storage.uploadFile({
@@ -114,8 +117,13 @@ router.post("/upload-image", authMiddleware, uploadLimiter, upload.single("file"
       contentType: mimetype,
     });
     const imageKey = getConfiguredStorageKey(uploadedImageKey);
-    if (!imageKey) throw new Error("对象存储返回了无效的文件 key");
-    await recordUploadedObject(getPool(), userId, imageKey, buffer.length, mimetype);
+    if (!imageKey || imageKey !== fileName) throw new Error("对象存储返回了无效的文件 key");
+    try {
+      await recordUploadedObject(getPool(), userId, imageKey, buffer.length, mimetype);
+    } catch (error) {
+      await storage.deleteFile({ fileKey: imageKey }).catch(() => undefined);
+      throw error;
+    }
 
     // 生成签名 URL 用于前端展示
     const signedUrl = await storage.generatePresignedUrl({
@@ -130,6 +138,12 @@ router.post("/upload-image", authMiddleware, uploadLimiter, upload.single("file"
       thumbnailKey: imageKey,
     });
   } catch (error) {
+    if (error instanceof ImageValidationError) {
+      return res.status(400).json({ error: error.message });
+    }
+    if (error instanceof StorageQuotaExceededError) {
+      return res.status(413).json({ error: "存储空间不足" });
+    }
     console.error("上传图片失败:", error);
     res.status(500).json({ error: "上传图片失败" });
   }
@@ -147,7 +161,7 @@ router.post("/upload-image", authMiddleware, uploadLimiter, upload.single("file"
  */
 router.post("/", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const { 
       title, summary, ocrText, collectionId, location, ticketDate, expiryDate, notes, isPrivate, 
@@ -183,7 +197,7 @@ router.post("/", authMiddleware, async (req: Request, res: Response) => {
     if (imageKeys.length > 10 || imageKeys.some((value) => value.length > 1024)) {
       return res.status(400).json({ error: "每张票据最多支持 10 张有效图片" });
     }
-    const ownedImagePrefixes = [`tickets/${userId}/`, `processed/${userId}/`];
+    const ownedImagePrefixes = [`tickets/${userId}/`, `processed/${userId}/`, `transformed/${userId}/`];
     if (imageKeys.some((key) => !ownedImagePrefixes.some((prefix) => key.startsWith(prefix)))) {
       return res.status(403).json({ error: "图片归属与当前用户不匹配" });
     }
@@ -250,204 +264,120 @@ router.post("/", authMiddleware, async (req: Request, res: Response) => {
       formattedExpiryDate = result.date || null;
     }
 
-    const client = getSupabaseClient();
-
-    // 获取用户设置，判断云端存储和私密票据云端存储设置（使用请求级缓存）
-    const preferences = await getUserPreferences(req, client);
-    const cloudBackup = preferences?.cloudBackup === true;
-    const allowPrivateCloudStorage = preferences?.allowPrivateCloudStorage === true;
-
-    if (!cloudBackup) {
-      return res.status(403).json({ error: "请先在设置中开启云端备份后再保存到云端" });
+    const requestedTagIds = Array.isArray(tagIds)
+      ? [...new Set(tagIds.filter((tagId): tagId is string => typeof tagId === "string"))]
+      : [];
+    const uniqueTagNames = Array.isArray(tagNames)
+      ? [...new Set(tagNames.filter((name): name is string => typeof name === "string").map((name) => name.trim()).filter(Boolean))]
+      : [];
+    if (requestedTagIds.length > 20 || uniqueTagNames.length > 20 || uniqueTagNames.some((name) => name.length > 100)) {
+      return res.status(400).json({ error: "标签数量或名称长度超出限制" });
     }
-    if (isPrivate === true && !allowPrivateCloudStorage) {
-      return res.status(403).json({ error: "私密票据的云端存储尚未获得授权" });
-    }
-
-    const { count: ticketCount, error: ticketCountError } = await client
-      .from("tickets")
-      .select("id", { count: "exact", head: true })
-      .eq("user_id", userId);
-    const { data: quota, error: quotaError } = await client
-      .from("users")
-      .select("ticket_limit")
-      .eq("id", userId)
-      .single();
-
-    if (ticketCountError || quotaError || !quota) {
-      console.error("读取票据配额失败:", ticketCountError || quotaError);
-      return res.status(500).json({ error: "读取票据配额失败" });
-    }
-    if (quota.ticket_limit >= 0 && (ticketCount || 0) >= quota.ticket_limit) {
-      return res.status(403).json({ error: "已达到当前会员等级的票据数量上限" });
+    if (collectionId !== undefined && collectionId !== null && typeof collectionId !== "string") {
+      return res.status(400).json({ error: "合集参数无效" });
     }
 
-    if (collectionId) {
-      const { data: collection } = await client
-        .from("collections")
-        .select("id")
-        .eq("id", collectionId)
-        .eq("user_id", userId)
-        .single();
-      if (!collection) {
-        return res.status(400).json({ error: "所选合集不存在或无权访问" });
+    const pool = getPool();
+    const transaction = await pool.connect();
+    let ticket: any;
+    let createdTags: Array<{ id: string; name: string }> = [];
+    const imageRecords = imageKeys.map((url: string, index: number) => ({
+      ticket_id: "", url, thumbnail_url: url, sort_order: index,
+    }));
+    try {
+      await transaction.query("BEGIN");
+      const { rows: quotas } = await transaction.query(
+        "SELECT preferences, ticket_limit FROM users WHERE id = $1 FOR UPDATE", [userId],
+      );
+      if (quotas.length !== 1) {
+        await transaction.query("ROLLBACK");
+        return res.status(401).json({ error: "用户不存在" });
       }
-    }
+      const preferences = quotas[0].preferences || {};
+      if (preferences.cloudBackup !== true) {
+        await transaction.query("ROLLBACK");
+        return res.status(403).json({ error: "请先在设置中开启云端备份后再保存到云端" });
+      }
+      if (isPrivate === true && preferences.allowPrivateCloudStorage !== true) {
+        await transaction.query("ROLLBACK");
+        return res.status(403).json({ error: "私密票据的云端存储尚未获得授权" });
+      }
+      const { rows: counts } = await transaction.query(
+        "SELECT COUNT(*)::int AS count FROM tickets WHERE user_id = $1", [userId],
+      );
+      if (quotas[0].ticket_limit >= 0 && counts[0].count >= quotas[0].ticket_limit) {
+        await transaction.query("ROLLBACK");
+        return res.status(403).json({ error: "已达到当前会员等级的票据数量上限" });
+      }
+      if (collectionId) {
+        const { rowCount } = await transaction.query(
+          "SELECT 1 FROM collections WHERE id = $1 AND user_id = $2", [collectionId, userId],
+        );
+        if (rowCount !== 1) {
+          await transaction.query("ROLLBACK");
+          return res.status(400).json({ error: "所选合集不存在或无权访问" });
+        }
+      }
+      if (requestedTagIds.length > 0) {
+        const { rowCount } = await transaction.query(
+          "SELECT 1 FROM tags WHERE user_id = $1 AND id = ANY($2::text[])", [userId, requestedTagIds],
+        );
+        if (rowCount !== requestedTagIds.length) {
+          await transaction.query("ROLLBACK");
+          return res.status(400).json({ error: "标签不存在或无权访问" });
+        }
+      }
+      const { rows: inserted } = await transaction.query(
+        `INSERT INTO tickets
+           (title, summary, ocr_text, collection_id, location, ticket_date, expiry_date,
+            notes, is_private, device_id, is_cloud_synced, user_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,$11) RETURNING *`,
+        [title.trim(), summary || null, ocrText || null, collectionId || null, location || null,
+         formattedTicketDate, formattedExpiryDate, notes || null, isPrivate === true, deviceId || null, userId],
+      );
+      ticket = inserted[0];
+      imageRecords.forEach((record) => { record.ticket_id = ticket.id; });
+      await transaction.query(
+        `INSERT INTO images (ticket_id, user_id, url, thumbnail_url, sort_order)
+         SELECT ticket_id, $2::varchar, url, thumbnail_url, sort_order FROM jsonb_to_recordset($1::jsonb)
+           AS record(ticket_id text, url text, thumbnail_url text, sort_order int)`,
+        [JSON.stringify(imageRecords), userId],
+      );
+      await linkTicketStorageObjects(transaction, ticket.id, userId, imageKeys);
 
-    // 决定是否同步到云端
-    const isCloudSynced = true;
-
-    // 创建票据
-    const { data: ticket, error: ticketError } = await client
-      .from("tickets")
-      .insert({
-        title: title.trim(),
-        summary: summary || null,
-        ocr_text: ocrText || null,
-        collection_id: collectionId || null,
-        location: location || null,
-        ticket_date: formattedTicketDate,
-        expiry_date: formattedExpiryDate,
-        notes: notes || null,
-        is_private: isPrivate || false,
-        device_id: deviceId || null,
-        is_cloud_synced: isCloudSynced,
-        user_id: userId,
-      })
-      .select()
-      .single();
-
-    if (ticketError) {
-      console.error("创建票据失败:", ticketError);
-      return res.status(500).json({ error: "创建票据失败" });
+      const finalTagIds = [...requestedTagIds];
+      for (const name of uniqueTagNames) {
+        const { rows: tags } = await transaction.query(
+          `INSERT INTO tags (name, user_id) VALUES ($1, $2)
+           ON CONFLICT (user_id, name) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
+          [name, userId],
+        );
+        if (!finalTagIds.includes(tags[0].id)) finalTagIds.push(tags[0].id);
+      }
+      if (finalTagIds.length > 20) throw new Error("标签数量超出限制");
+      if (finalTagIds.length > 0) {
+        await transaction.query(
+          `INSERT INTO ticket_tags (ticket_id, tag_id, user_id)
+           SELECT $1, id, $2::varchar FROM tags WHERE id = ANY($3::text[]) AND user_id = $2
+           ON CONFLICT DO NOTHING`,
+          [ticket.id, userId, finalTagIds],
+        );
+        const { rows } = await transaction.query(
+          "SELECT id, name FROM tags WHERE user_id = $1 AND id = ANY($2::text[])", [userId, finalTagIds],
+        );
+        createdTags = rows;
+      }
+      await refreshUserStorageUsage(transaction, userId);
+      await transaction.query("COMMIT");
+    } catch (error) {
+      await transaction.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      transaction.release();
     }
 
     // Only object keys are persisted. Presigned URLs expire and are created on reads.
-    const imageRecords = imageKeys.map((url: string, index: number) => ({
-      ticket_id: ticket.id,
-      url: url,
-      thumbnail_url: url,
-      sort_order: index,
-    }));
-
-    const { error: imagesError } = await client
-      .from("images")
-      .insert(imageRecords);
-
-    if (imagesError) {
-      console.error("创建图片记录失败:", imagesError);
-      await client.from("tickets").delete().eq("id", ticket.id).eq("user_id", userId);
-      return res.status(500).json({ error: "创建图片记录失败" });
-    }
-
-    // 登记票据持有的对象；永久删除时据此仅清理无其他引用的 key。
-    try {
-      const lifecycle = getPool();
-      await lifecycle.query(
-       `INSERT INTO storage_objects (user_id, object_key)
-         SELECT $1, keys.object_key
-         FROM unnest($2::text[]) AS keys(object_key)
-         ON CONFLICT (user_id, object_key) DO NOTHING`,
-        [userId, imageKeys],
-      );
-      await lifecycle.query(
-        `INSERT INTO ticket_storage_objects (ticket_id, storage_object_id)
-         SELECT $1, id
-         FROM storage_objects
-         WHERE user_id = $2 AND object_key = ANY($3::text[])
-         ON CONFLICT DO NOTHING`,
-        [ticket.id, userId, imageKeys],
-      );
-      await refreshUserStorageUsage(lifecycle, userId);
-    } catch (error) {
-      console.error("登记票据对象失败:", error);
-      await client.from("tickets").delete().eq("id", ticket.id).eq("user_id", userId);
-      return res.status(500).json({ error: "登记票据对象失败" });
-    }
-
-    // 处理标签关联
-    let finalTagIds: string[] = Array.isArray(tagIds)
-      ? [...new Set(tagIds.filter((tagId): tagId is string => typeof tagId === "string"))]
-      : [];
-    if (finalTagIds.length > 20) {
-      await client.from("tickets").delete().eq("id", ticket.id).eq("user_id", userId);
-      return res.status(400).json({ error: "每张票据最多支持 20 个标签" });
-    }
-    if (finalTagIds.length > 0) {
-      const { data: ownedTags } = await client
-        .from("tags")
-        .select("id")
-        .eq("user_id", userId)
-        .in("id", finalTagIds);
-      if ((ownedTags || []).length !== finalTagIds.length) {
-        await client.from("tickets").delete().eq("id", ticket.id).eq("user_id", userId);
-        return res.status(400).json({ error: "标签不存在或无权访问" });
-      }
-    }
-    
-    if (tagNames && Array.isArray(tagNames) && tagNames.length > 0) {
-      const uniqueTagNames = [...new Set(tagNames.filter((tagName): tagName is string => typeof tagName === "string").map((tagName) => tagName.trim()).filter(Boolean))];
-      if (uniqueTagNames.length > 20 || uniqueTagNames.some((tagName) => tagName.length > 50)) {
-        await client.from("tickets").delete().eq("id", ticket.id).eq("user_id", userId);
-        return res.status(400).json({ error: "标签数量或名称长度超出限制" });
-      }
-      for (const tagName of uniqueTagNames) {
-        if (!tagName || !tagName.trim()) continue;
-        
-        const { data: existingTag } = await client
-          .from("tags")
-          .select("id")
-          .eq("name", tagName.trim())
-          .eq("user_id", userId)
-          .single();
-        
-        if (existingTag) {
-          if (!finalTagIds.includes(existingTag.id)) {
-            finalTagIds.push(existingTag.id);
-          }
-        } else {
-          const { data: newTag, error: tagError } = await client
-            .from("tags")
-            .insert({
-              name: tagName.trim(),
-              user_id: userId,
-            })
-            .select()
-            .single();
-          
-          if (tagError) {
-            console.error("创建标签失败:", tagError);
-            await client.from("tickets").delete().eq("id", ticket.id).eq("user_id", userId);
-            return res.status(500).json({ error: "创建标签失败" });
-          }
-          if (newTag) {
-            finalTagIds.push(newTag.id);
-          }
-        }
-      }
-    }
-
-    if (finalTagIds.length > 0) {
-      if (finalTagIds.length > 20) {
-        await client.from("tickets").delete().eq("id", ticket.id).eq("user_id", userId);
-        return res.status(400).json({ error: "每张票据最多支持 20 个标签" });
-      }
-      const tagRecords = finalTagIds.map((tagId: string) => ({
-        ticket_id: ticket.id,
-        tag_id: tagId,
-      }));
-
-      const { error: ticketTagsError } = await client.from("ticket_tags").insert(tagRecords);
-      if (ticketTagsError) {
-        console.error("创建票据标签关联失败:", ticketTagsError);
-        await client.from("tickets").delete().eq("id", ticket.id).eq("user_id", userId);
-        return res.status(500).json({ error: "创建票据标签关联失败" });
-      }
-    }
-
-    const { data: createdTags } = finalTagIds.length > 0
-      ? await client.from("tags").select("id, name").in("id", finalTagIds).eq("user_id", userId)
-      : { data: [] as Array<{ id: string; name: string }> };
+    const client = getSupabaseClient();
 
     res.json({
       success: true,
@@ -485,9 +415,9 @@ router.post("/", authMiddleware, async (req: Request, res: Response) => {
  */
 router.get("/", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
-    const { tagId, collectionId, sort = 'newest', deviceId } = req.query;
+    const { tagId, collectionId, sort = 'newest' } = req.query;
     const client = getSupabaseClient();
 
     // 获取用户设置，判断云端存储和私密票据云端存储设置（使用请求级缓存）
@@ -508,7 +438,11 @@ router.get("/", authMiddleware, async (req: Request, res: Response) => {
     // 排除回收站中的票据
     conditions.push(`t.id NOT IN (SELECT ticket_id FROM recycle_bin WHERE user_id = $1)`);
 
-    // 根据云端存储设置过滤票据
+    // 私密票据必须由服务端显式授权，不能信任客户端自报的 deviceId。
+    if (!allowPrivateCloudStorage) {
+      conditions.push("t.is_private = false");
+    }
+
     // 按标签过滤
     if (tagId) {
       conditions.push(`t.id IN (SELECT ticket_id FROM ticket_tags WHERE tag_id = $${paramIndex})`);
@@ -545,7 +479,7 @@ router.get("/", authMiddleware, async (req: Request, res: Response) => {
         c.id as collection_id,
         c.name as collection_name
       FROM tickets t
-      LEFT JOIN collections c ON t.collection_id = c.id
+      LEFT JOIN collections c ON t.collection_id = c.id AND c.user_id = t.user_id
       WHERE ${conditions.join(' AND ')}
       ORDER BY t.created_at ${orderDirection}
     `;
@@ -559,16 +493,7 @@ router.get("/", authMiddleware, async (req: Request, res: Response) => {
       return res.status(500).json({ error: "获取票据列表失败" });
     }
 
-    // 过滤私密票据：如果关闭了私密票据云端存储，只显示当前设备创建的私密票据
-    let filteredTickets = tickets || [];
-    if (!allowPrivateCloudStorage && deviceId) {
-      filteredTickets = filteredTickets.filter((ticket: any) => {
-        if (!ticket.is_private) return true;
-        return ticket.device_id === deviceId;
-      });
-    } else if (!allowPrivateCloudStorage) {
-      filteredTickets = filteredTickets.filter((ticket: any) => !ticket.is_private);
-    }
+    const filteredTickets = tickets || [];
 
     if (filteredTickets.length === 0) {
       return res.json({ success: true, tickets: [] });
@@ -578,7 +503,7 @@ router.get("/", authMiddleware, async (req: Request, res: Response) => {
     const ticketIds = filteredTickets.map((t: any) => t.id);
     const imagesPlaceholders = ticketIds.map((_: any, i: number) => `$${i + 1}`).join(',');
     const { rows: allImages } = await client.raw(
-      `SELECT id, ticket_id, url, thumbnail_url, sort_order FROM images WHERE ticket_id IN (${imagesPlaceholders}) ORDER BY ticket_id, sort_order`,
+      `SELECT id, ticket_id, url, thumbnail_url, sort_order FROM images i JOIN tickets t ON t.id = i.ticket_id AND t.user_id = i.user_id WHERE i.ticket_id IN (${imagesPlaceholders}) ORDER BY ticket_id, sort_order`,
       ticketIds
     );
 
@@ -586,7 +511,8 @@ router.get("/", authMiddleware, async (req: Request, res: Response) => {
     const { rows: allTicketTags } = await client.raw(
       `SELECT tt.ticket_id, tt.tag_id, tg.name as tag_name 
        FROM ticket_tags tt 
-       JOIN tags tg ON tt.tag_id = tg.id 
+       JOIN tags tg ON tt.tag_id = tg.id AND tg.user_id = tt.user_id
+       JOIN tickets t ON t.id = tt.ticket_id AND t.user_id = tt.user_id
        WHERE tt.ticket_id IN (${imagesPlaceholders})`,
       ticketIds
     );
@@ -666,7 +592,7 @@ router.get("/", authMiddleware, async (req: Request, res: Response) => {
  */
 router.get("/search", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const { keyword, tagId, collectionId, sort = 'relevance' } = req.query;
     const client = getSupabaseClient();
@@ -732,7 +658,7 @@ router.get("/search", authMiddleware, async (req: Request, res: Response) => {
         c.id as collection_id,
         c.name as collection_name
       FROM tickets t
-      LEFT JOIN collections c ON t.collection_id = c.id
+      LEFT JOIN collections c ON t.collection_id = c.id AND c.user_id = t.user_id
       WHERE ${conditions.join(' AND ')}
       ORDER BY t.created_at ${orderDirection}
     `;
@@ -754,7 +680,7 @@ router.get("/search", authMiddleware, async (req: Request, res: Response) => {
     const ticketIds = tickets.map((t: any) => t.id);
     const imagesPlaceholders = ticketIds.map((_: any, i: number) => `$${i + 1}`).join(',');
     const { rows: allImages } = await client.raw(
-      `SELECT id, ticket_id, url, thumbnail_url, sort_order FROM images WHERE ticket_id IN (${imagesPlaceholders}) ORDER BY ticket_id, sort_order`,
+      `SELECT id, ticket_id, url, thumbnail_url, sort_order FROM images i JOIN tickets t ON t.id = i.ticket_id AND t.user_id = i.user_id WHERE i.ticket_id IN (${imagesPlaceholders}) ORDER BY ticket_id, sort_order`,
       ticketIds
     );
 
@@ -762,7 +688,8 @@ router.get("/search", authMiddleware, async (req: Request, res: Response) => {
     const { rows: allTicketTags } = await client.raw(
       `SELECT tt.ticket_id, tt.tag_id, tg.name as tag_name 
        FROM ticket_tags tt 
-       JOIN tags tg ON tt.tag_id = tg.id 
+       JOIN tags tg ON tt.tag_id = tg.id AND tg.user_id = tt.user_id
+       JOIN tickets t ON t.id = tt.ticket_id AND t.user_id = tt.user_id
        WHERE tt.ticket_id IN (${imagesPlaceholders})`,
       ticketIds
     );
@@ -819,9 +746,10 @@ router.get("/search", authMiddleware, async (req: Request, res: Response) => {
  */
 router.get("/deleted", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const client = getSupabaseClient();
+    const preferences = await getUserPreferences(req, client);
 
     // 获取回收站票据，30天后自动清理
     const thirtyDaysAgo = new Date();
@@ -836,12 +764,14 @@ router.get("/deleted", authMiddleware, async (req: Request, res: Response) => {
           rb.ticket_id,
           rb.deleted_at,
           t.id as ticket_id,
-          t.title as ticket_title
+          t.title as ticket_title,
+          t.is_private
         FROM recycle_bin rb
-        JOIN tickets t ON rb.ticket_id = t.id
+        JOIN tickets t ON rb.ticket_id = t.id AND t.user_id = rb.user_id
         WHERE rb.user_id = $1 AND rb.deleted_at >= $2
+          AND (t.is_private = false OR $3::boolean = true)
         ORDER BY rb.deleted_at DESC
-      `, [userId, thirtyDaysAgo.toISOString()]);
+      `, [userId, thirtyDaysAgo.toISOString(), preferences?.allowPrivateCloudStorage === true]);
       deletedTickets = result.rows;
     } catch (error) {
       console.error("获取回收站失败:", error);
@@ -856,7 +786,7 @@ router.get("/deleted", authMiddleware, async (req: Request, res: Response) => {
     const ticketIds = deletedTickets.map((t: any) => t.ticket_id);
     const imagesPlaceholders = ticketIds.map((_: any, i: number) => `$${i + 1}`).join(',');
     const { rows: allImages } = await client.raw(
-      `SELECT id, ticket_id, url, thumbnail_url FROM images WHERE ticket_id IN (${imagesPlaceholders})`,
+      `SELECT id, ticket_id, url, thumbnail_url FROM images i JOIN tickets t ON t.id = i.ticket_id AND t.user_id = i.user_id WHERE i.ticket_id IN (${imagesPlaceholders})`,
       ticketIds
     );
 
@@ -892,7 +822,7 @@ router.get("/deleted", authMiddleware, async (req: Request, res: Response) => {
  */
 router.get("/stats", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const client = getSupabaseClient();
 
@@ -1016,9 +946,19 @@ console.log('[TICKETS] 即将注册 /privacy-box 路由');
 router.get("/privacy-box", authMiddleware, async (req: Request, res: Response) => {
   console.log('[PRIVACY-BOX-DEBUG] 请求已到达 /privacy-box 路由');
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
     const { sort = 'newest' } = req.query;
     const client = getSupabaseClient();
+    const preferences = await getUserPreferences(req, client);
+
+    // 云私密票据由服务端存储和读取，当前没有实现客户端端到端加密。
+    if (preferences?.allowPrivateCloudStorage !== true) {
+      return res.status(403).json({
+        error: "请先开启私密票据云端存储；当前云私密票据为服务端存储，并非端到端加密",
+        code: "PRIVATE_CLOUD_STORAGE_DISABLED",
+        e2ee: false,
+      });
+    }
 
     console.log('[PRIVACY-BOX-DEBUG] userId:', userId, 'sort:', sort);
 
@@ -1065,7 +1005,15 @@ router.get("/privacy-box", authMiddleware, async (req: Request, res: Response) =
 
     // Bug 2 Fix: 使用过滤后的票据进行后续处理
     if (filteredTickets.length === 0) {
-      return res.json({ success: true, tickets: [] });
+      return res.json({
+        success: true,
+        tickets: [],
+        privacy: {
+          e2ee: false,
+          storage: "server-managed",
+          notice: "云私密票据当前不是端到端加密，服务端可读取内容",
+        },
+      });
     }
 
     // Bug 1 Fix: 获取合集名称映射
@@ -1074,8 +1022,8 @@ router.get("/privacy-box", authMiddleware, async (req: Request, res: Response) =
     if (collectionIds.length > 0) {
       const collPlaceholders = collectionIds.map((_: any, i: number) => `$${i + 1}`).join(', ');
       const { rows: collections } = await client.raw(
-        `SELECT id, name FROM collections WHERE id IN (${collPlaceholders})`,
-        collectionIds
+        `SELECT id, name FROM collections WHERE id IN (${collPlaceholders}) AND user_id = $${collectionIds.length + 1}`,
+        [...collectionIds, userId]
       );
       (collections || []).forEach((c: any) => {
         collectionNameMap[c.id] = c.name;
@@ -1086,7 +1034,7 @@ router.get("/privacy-box", authMiddleware, async (req: Request, res: Response) =
     const ticketIds = filteredTickets.map((t: any) => t.id);
     const imagesPlaceholders = ticketIds.map((_: any, i: number) => `$${i + 1}`).join(',');
     const { rows: allImages } = await client.raw(
-      `SELECT id, ticket_id, url, thumbnail_url, sort_order FROM images WHERE ticket_id IN (${imagesPlaceholders}) ORDER BY ticket_id, sort_order`,
+      `SELECT id, ticket_id, url, thumbnail_url, sort_order FROM images i JOIN tickets t ON t.id = i.ticket_id AND t.user_id = i.user_id WHERE i.ticket_id IN (${imagesPlaceholders}) ORDER BY ticket_id, sort_order`,
       ticketIds
     );
 
@@ -1094,7 +1042,8 @@ router.get("/privacy-box", authMiddleware, async (req: Request, res: Response) =
     const { rows: allTicketTags } = await client.raw(
       `SELECT tt.ticket_id, tt.tag_id, tg.name as tag_name 
        FROM ticket_tags tt 
-       JOIN tags tg ON tt.tag_id = tg.id 
+       JOIN tags tg ON tt.tag_id = tg.id AND tg.user_id = tt.user_id
+       JOIN tickets t ON t.id = tt.ticket_id AND t.user_id = tt.user_id
        WHERE tt.ticket_id IN (${imagesPlaceholders})`,
       ticketIds
     );
@@ -1127,8 +1076,8 @@ router.get("/privacy-box", authMiddleware, async (req: Request, res: Response) =
       });
     }
 
-    // 组装票据数据
-    const formattedTickets = await Promise.all(tickets.map(async (ticket: any) => {
+    // 组装票据数据（必须使用已排除回收站的集合）
+    const formattedTickets = await Promise.all(filteredTickets.map(async (ticket: any) => {
       const ticketImages = imagesMap.get(ticket.id) || [];
       const ticketTags = tagsMap.get(ticket.id) || [];
 
@@ -1156,7 +1105,15 @@ router.get("/privacy-box", authMiddleware, async (req: Request, res: Response) =
       };
     }));
 
-    res.json({ success: true, tickets: formattedTickets });
+    res.json({
+      success: true,
+      tickets: formattedTickets,
+      privacy: {
+        e2ee: false,
+        storage: "server-managed",
+        notice: "云私密票据当前不是端到端加密，服务端可读取内容",
+      },
+    });
   } catch (error) {
     console.error("获取私密票据列表失败:", error);
     res.status(500).json({ error: "获取私密票据列表失败" });
@@ -1168,7 +1125,7 @@ router.get("/privacy-box", authMiddleware, async (req: Request, res: Response) =
 router.get("/:id", authMiddleware, async (req: Request, res: Response) => {
   console.log('[/:id] 请求到达，params.id:', req.params.id);
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const { id } = req.params;
     const client = getSupabaseClient();
@@ -1192,8 +1149,12 @@ router.get("/:id", authMiddleware, async (req: Request, res: Response) => {
           c.id as collection_id,
           c.name as collection_name
         FROM tickets t
-        LEFT JOIN collections c ON t.collection_id = c.id
+        LEFT JOIN collections c ON t.collection_id = c.id AND c.user_id = t.user_id
         WHERE t.id = $1 AND t.user_id = $2
+          AND NOT EXISTS (
+            SELECT 1 FROM recycle_bin rb
+            WHERE rb.ticket_id = t.id AND rb.user_id = t.user_id
+          )
       `, [id, userId]);
       
       if (result.rows.length === 0) {
@@ -1205,19 +1166,33 @@ router.get("/:id", authMiddleware, async (req: Request, res: Response) => {
       return res.status(500).json({ error: "获取票据详情失败" });
     }
 
+    if (ticket.is_private) {
+      const preferences = await getUserPreferences(req, client);
+      if (preferences?.allowPrivateCloudStorage !== true) {
+        return res.status(403).json({
+          error: "请先开启私密票据云端存储；当前云私密票据为服务端存储，并非端到端加密",
+          code: "PRIVATE_CLOUD_STORAGE_DISABLED",
+          e2ee: false,
+        });
+      }
+    }
+
     // 获取图片
     const { rows: images } = await client.raw(
-      `SELECT id, url, thumbnail_url, sort_order FROM images WHERE ticket_id = $1 ORDER BY sort_order`,
-      [id]
+      `SELECT i.id, i.url, i.thumbnail_url, i.sort_order FROM images i
+       JOIN tickets t ON t.id = i.ticket_id AND t.user_id = i.user_id
+       WHERE i.ticket_id = $1 AND i.user_id = $2 ORDER BY i.sort_order`,
+      [id, userId]
     );
 
     // 获取标签
     const { rows: ticketTags } = await client.raw(
       `SELECT tt.tag_id, tg.name 
        FROM ticket_tags tt 
-       JOIN tags tg ON tt.tag_id = tg.id 
-       WHERE tt.ticket_id = $1`,
-      [id]
+       JOIN tags tg ON tt.tag_id = tg.id AND tg.user_id = tt.user_id
+       JOIN tickets t ON t.id = tt.ticket_id AND t.user_id = tt.user_id
+       WHERE tt.ticket_id = $1 AND tt.user_id = $2`,
+      [id, userId]
     );
 
     // 组装数据
@@ -1237,6 +1212,13 @@ router.get("/:id", authMiddleware, async (req: Request, res: Response) => {
 
     res.json({
       success: true,
+      ...(ticket.is_private ? {
+        privacy: {
+          e2ee: false,
+          storage: "server-managed",
+          notice: "云私密票据当前不是端到端加密，服务端可读取内容",
+        },
+      } : {}),
       ticket: {
         id: ticket.id,
         title: ticket.title,
@@ -1269,154 +1251,124 @@ router.get("/:id", authMiddleware, async (req: Request, res: Response) => {
  */
 router.put("/:id", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const { id } = req.params;
     const { title, summary, ocrText, collectionId, location, ticketDate, expiryDate, notes, isPrivate, tagIds, tagNames } = req.body;
 
-    const client = getSupabaseClient();
-    const preferences = await getUserPreferences(req, client);
-    const cloudBackup = preferences?.cloudBackup === true;
-    const allowPrivateCloudStorage = preferences?.allowPrivateCloudStorage === true;
-
-    if (!cloudBackup) {
-      return res.status(403).json({ error: "请先在设置中开启云端备份后再更新云端票据" });
-    }
-    if (isPrivate === true && !allowPrivateCloudStorage) {
-      return res.status(403).json({ error: "私密票据的云端存储尚未获得授权" });
-    }
-
-    const { data: existingTicket } = await client
-      .from("tickets")
-      .select("id, is_private")
-      .eq("id", id)
-      .eq("user_id", userId)
-      .single();
-
-    if (!existingTicket) {
-      return res.status(404).json({ error: "票据不存在" });
-    }
-
     if (title !== undefined && (typeof title !== "string" || !title.trim() || title.trim().length > 200)) {
       return res.status(400).json({ error: "票据标题需为 1 至 200 个字符" });
     }
+    if (
+      (summary !== undefined && (typeof summary !== "string" || summary.length > 5000)) ||
+      (ocrText !== undefined && (typeof ocrText !== "string" || ocrText.length > 20000)) ||
+      (notes !== undefined && (typeof notes !== "string" || notes.length > 10000)) ||
+      (location !== undefined && (typeof location !== "string" || location.length > 200))
+    ) {
+      return res.status(400).json({ error: "票据文本内容超出允许长度" });
+    }
     const collectionWasUpdated = Object.prototype.hasOwnProperty.call(req.body, "collectionId");
     const tagNamesWereUpdated = Object.prototype.hasOwnProperty.call(req.body, "tagNames");
-    const tagsWereUpdated = Object.prototype.hasOwnProperty.call(req.body, "tagIds") ||
-      tagNamesWereUpdated;
-    if (collectionWasUpdated && collectionId) {
-      const { data: collection } = await client
-        .from("collections")
-        .select("id")
-        .eq("id", collectionId)
-        .eq("user_id", userId)
-        .single();
-      if (!collection) {
-        return res.status(400).json({ error: "所选合集不存在或无权访问" });
-      }
+    const tagsWereUpdated = tagNamesWereUpdated || Object.prototype.hasOwnProperty.call(req.body, "tagIds");
+    if (tagsWereUpdated && tagIds !== undefined && !Array.isArray(tagIds)) {
+      return res.status(400).json({ error: "标签参数无效" });
     }
     const requestedTagIds = Array.isArray(tagIds)
       ? [...new Set(tagIds.filter((tagId): tagId is string => typeof tagId === "string"))]
       : [];
-    if (tagsWereUpdated && requestedTagIds.length > 20) {
-      return res.status(400).json({ error: "每张票据最多支持 20 个标签" });
-    }
-    if (tagsWereUpdated && requestedTagIds.length > 0) {
-      const { data: ownedTags } = await client
-        .from("tags")
-        .select("id")
-        .eq("user_id", userId)
-        .in("id", requestedTagIds);
-      if ((ownedTags || []).length !== requestedTagIds.length) {
-        return res.status(400).json({ error: "标签不存在或无权访问" });
-      }
-    }
-    if (tagNamesWereUpdated && (!Array.isArray(tagNames) || tagNames.length > 20 || tagNames.some((tagName) => typeof tagName !== "string" || !tagName.trim() || tagName.trim().length > 50))) {
+    const uniqueTagNames = Array.isArray(tagNames)
+      ? [...new Set(tagNames.filter((name): name is string => typeof name === "string").map((name) => name.trim()).filter(Boolean))]
+      : [];
+    if (tagNamesWereUpdated && (!Array.isArray(tagNames) || uniqueTagNames.length > 20 || uniqueTagNames.some((name) => name.length > 100))) {
       return res.status(400).json({ error: "标签数量或名称长度超出限制" });
     }
+    if (requestedTagIds.length > 20) return res.status(400).json({ error: "每张票据最多支持 20 个标签" });
 
-    const ticketUpdate: Record<string, unknown> = { updated_at: new Date().toISOString() };
-    if (title !== undefined) ticketUpdate.title = title.trim();
-    if (summary !== undefined) ticketUpdate.summary = summary || null;
-    if (ocrText !== undefined) ticketUpdate.ocr_text = ocrText || null;
-    if (collectionWasUpdated) ticketUpdate.collection_id = collectionId || null;
-    if (location !== undefined) ticketUpdate.location = location || null;
-    if (ticketDate !== undefined) ticketUpdate.ticket_date = ticketDate || null;
-    if (expiryDate !== undefined) ticketUpdate.expiry_date = expiryDate || null;
-    if (notes !== undefined) ticketUpdate.notes = notes || null;
-    if (typeof isPrivate === "boolean") ticketUpdate.is_private = isPrivate;
-
-    const { error: updateError } = await client
-      .from("tickets")
-      .update(ticketUpdate)
-      .eq("id", id);
-
-    if (updateError) {
-      console.error("更新票据失败:", updateError);
-      return res.status(500).json({ error: "更新票据失败" });
-    }
-
-    if (!tagsWereUpdated) {
-      return res.json({ success: true });
-    }
-
-    let finalTagIds = requestedTagIds;
-    
-    if (tagNames && Array.isArray(tagNames) && tagNames.length > 0) {
-      for (const tagName of tagNames) {
-        if (!tagName || !tagName.trim()) continue;
-        
-        const { data: existingTag } = await client
-          .from("tags")
-          .select("id")
-          .eq("name", tagName.trim())
-          .eq("user_id", userId)
-          .single();
-        
-        if (existingTag) {
-          if (!finalTagIds.includes(existingTag.id)) {
-            finalTagIds.push(existingTag.id);
-          }
-        } else {
-          const { data: newTag, error: tagError } = await client
-            .from("tags")
-            .insert({
-              name: tagName.trim(),
-              user_id: userId,
-            })
-            .select()
-            .single();
-          
-          if (tagError) {
-            console.error("创建标签失败:", tagError);
-            return res.status(500).json({ error: "创建标签失败" });
-          }
-          if (newTag) {
-            finalTagIds.push(newTag.id);
-          }
+    const transaction = await getPool().connect();
+    try {
+      await transaction.query("BEGIN");
+      const { rows: users } = await transaction.query(
+        "SELECT preferences FROM users WHERE id = $1 FOR UPDATE", [userId],
+      );
+      const { rows: tickets } = await transaction.query(
+        `SELECT id, is_private FROM tickets t WHERE id = $1 AND user_id = $2
+         AND NOT EXISTS (SELECT 1 FROM recycle_bin rb WHERE rb.ticket_id = t.id AND rb.user_id = t.user_id)
+         FOR UPDATE OF t`, [id, userId],
+      );
+      if (users.length !== 1 || tickets.length !== 1) {
+        await transaction.query("ROLLBACK");
+        return res.status(404).json({ error: "票据不存在" });
+      }
+      const preferences = users[0].preferences || {};
+      if (preferences.cloudBackup !== true) {
+        await transaction.query("ROLLBACK");
+        return res.status(403).json({ error: "请先在设置中开启云端备份后再更新云端票据" });
+      }
+      if ((tickets[0].is_private || isPrivate === true) && preferences.allowPrivateCloudStorage !== true) {
+        await transaction.query("ROLLBACK");
+        return res.status(403).json({ error: "私密票据的云端存储尚未获得授权" });
+      }
+      if (collectionWasUpdated && collectionId) {
+        const { rowCount } = await transaction.query(
+          "SELECT 1 FROM collections WHERE id = $1 AND user_id = $2", [collectionId, userId],
+        );
+        if (rowCount !== 1) {
+          await transaction.query("ROLLBACK");
+          return res.status(400).json({ error: "所选合集不存在或无权访问" });
         }
       }
-    }
-
-    if (finalTagIds.length > 20) {
-      return res.status(400).json({ error: "每张票据最多支持 20 个标签" });
-    }
-
-    await client.from("ticket_tags").delete().eq("ticket_id", id);
-
-    if (finalTagIds.length > 0) {
-      const tagRecords = finalTagIds.map((tagId: string) => ({
-        ticket_id: id,
-        tag_id: tagId,
-      }));
-      const { error: ticketTagsError } = await client.from("ticket_tags").insert(tagRecords);
-      if (ticketTagsError) {
-        console.error("更新票据标签关联失败:", ticketTagsError);
-        return res.status(500).json({ error: "更新票据标签关联失败" });
+      if (requestedTagIds.length > 0) {
+        const { rowCount } = await transaction.query(
+          "SELECT 1 FROM tags WHERE user_id = $1 AND id = ANY($2::text[])", [userId, requestedTagIds],
+        );
+        if (rowCount !== requestedTagIds.length) {
+          await transaction.query("ROLLBACK");
+          return res.status(400).json({ error: "标签不存在或无权访问" });
+        }
       }
+      const assignments: string[] = ["updated_at = NOW()"];
+      const values: unknown[] = [];
+      const add = (column: string, value: unknown) => { assignments.push(`${column} = $${values.length + 1}`); values.push(value); };
+      if (title !== undefined) add("title", title.trim());
+      if (summary !== undefined) add("summary", summary || null);
+      if (ocrText !== undefined) add("ocr_text", ocrText || null);
+      if (collectionWasUpdated) add("collection_id", collectionId || null);
+      if (location !== undefined) add("location", location || null);
+      if (ticketDate !== undefined) add("ticket_date", ticketDate || null);
+      if (expiryDate !== undefined) add("expiry_date", expiryDate || null);
+      if (notes !== undefined) add("notes", notes || null);
+      if (typeof isPrivate === "boolean") add("is_private", isPrivate);
+      await transaction.query(
+        `UPDATE tickets SET ${assignments.join(", ")} WHERE id = $${values.length + 1} AND user_id = $${values.length + 2}`,
+        [...values, id, userId],
+      );
+      if (tagsWereUpdated) {
+        const finalTagIds = [...requestedTagIds];
+        for (const name of uniqueTagNames) {
+          const { rows } = await transaction.query(
+            `INSERT INTO tags (name, user_id) VALUES ($1, $2)
+             ON CONFLICT (user_id, name) DO UPDATE SET name = EXCLUDED.name RETURNING id`, [name, userId],
+          );
+          if (!finalTagIds.includes(rows[0].id)) finalTagIds.push(rows[0].id);
+        }
+        if (finalTagIds.length > 20) throw new Error("标签数量超出限制");
+        await transaction.query("DELETE FROM ticket_tags WHERE ticket_id = $1 AND user_id = $2", [id, userId]);
+        if (finalTagIds.length > 0) {
+          await transaction.query(
+            `INSERT INTO ticket_tags (ticket_id, tag_id, user_id)
+             SELECT $1, id, $2::varchar FROM tags WHERE id = ANY($3::text[]) AND user_id = $2`,
+            [id, userId, finalTagIds],
+          );
+        }
+      }
+      await transaction.query("COMMIT");
+      res.json({ success: true });
+    } catch (error) {
+      await transaction.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      transaction.release();
     }
-
-    res.json({ success: true });
   } catch (error) {
     console.error("更新票据失败:", error);
     res.status(500).json({ error: "更新票据失败" });
@@ -1429,40 +1381,43 @@ router.put("/:id", authMiddleware, async (req: Request, res: Response) => {
  */
 router.delete("/:id", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const { id } = req.params;
-    const client = getSupabaseClient();
-
-    const { data: ticket } = await client
-      .from("tickets")
-      .select("id")
-      .eq("id", id)
-      .eq("user_id", userId)
-      .single();
-
-    if (!ticket) {
-      return res.status(404).json({ error: "票据不存在" });
+    const transaction = await getPool().connect();
+    try {
+      await transaction.query("BEGIN");
+      const { rows: users } = await transaction.query(
+        "SELECT preferences FROM users WHERE id = $1 FOR UPDATE", [userId],
+      );
+      const { rows } = await transaction.query(
+        "SELECT is_private FROM tickets WHERE id = $1 AND user_id = $2 FOR UPDATE", [id, userId],
+      );
+      if (users.length !== 1) {
+        await transaction.query("ROLLBACK");
+        return res.status(401).json({ error: "用户不存在" });
+      }
+      if (rows.length !== 1) {
+        await transaction.query("ROLLBACK");
+        return res.status(404).json({ error: "票据不存在" });
+      }
+      if (rows[0].is_private && users[0].preferences?.allowPrivateCloudStorage !== true) {
+        await transaction.query("ROLLBACK");
+        return res.status(403).json({ error: "私密票据的云端存储尚未获得授权" });
+      }
+      const { rowCount } = await transaction.query(
+        `INSERT INTO recycle_bin (ticket_id, user_id) VALUES ($1, $2)
+         ON CONFLICT (ticket_id) DO NOTHING`, [id, userId],
+      );
+      await transaction.query("COMMIT");
+      if (rowCount !== 1) return res.status(400).json({ error: "票据已在回收站中" });
+      res.json({ success: true, message: "票据已移入回收站" });
+    } catch (error) {
+      await transaction.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      transaction.release();
     }
-
-    // 检查是否已在回收站
-    const { data: existingRecycle } = await client
-      .from("recycle_bin")
-      .select("id")
-      .eq("ticket_id", id)
-      .single();
-
-    if (existingRecycle) {
-      return res.status(400).json({ error: "票据已在回收站中" });
-    }
-
-    // 移入回收站
-    await client.from("recycle_bin").insert({
-      ticket_id: id,
-      user_id: userId,
-    });
-
-    res.json({ success: true, message: "票据已移入回收站" });
   } catch (error) {
     console.error("删除票据失败:", error);
     res.status(500).json({ error: "删除票据失败" });
@@ -1475,27 +1430,41 @@ router.delete("/:id", authMiddleware, async (req: Request, res: Response) => {
  */
 router.post("/:id/restore", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     const { id } = req.params;
-    const client = getSupabaseClient();
-
-    // 检查票据是否在回收站中
-    const { data: recycleItem } = await client
-      .from("recycle_bin")
-      .select("id")
-      .eq("ticket_id", id)
-      .eq("user_id", userId)
-      .single();
-
-    if (!recycleItem) {
-      return res.status(404).json({ error: "票据不在回收站中" });
+    const transaction = await getPool().connect();
+    try {
+      await transaction.query("BEGIN");
+      const { rows: users } = await transaction.query(
+        "SELECT preferences FROM users WHERE id = $1 FOR UPDATE", [userId],
+      );
+      const { rows } = await transaction.query(
+        `SELECT t.is_private FROM recycle_bin rb JOIN tickets t ON t.id = rb.ticket_id
+         WHERE rb.ticket_id = $1 AND rb.user_id = $2 AND t.user_id = rb.user_id
+         FOR UPDATE OF t, rb`, [id, userId],
+      );
+      if (users.length !== 1) {
+        await transaction.query("ROLLBACK");
+        return res.status(401).json({ error: "用户不存在" });
+      }
+      if (rows.length !== 1) {
+        await transaction.query("ROLLBACK");
+        return res.status(404).json({ error: "票据不在回收站中" });
+      }
+      if (rows[0].is_private && users[0].preferences?.allowPrivateCloudStorage !== true) {
+        await transaction.query("ROLLBACK");
+        return res.status(403).json({ error: "私密票据的云端存储尚未获得授权" });
+      }
+      await transaction.query("DELETE FROM recycle_bin WHERE ticket_id = $1 AND user_id = $2", [id, userId]);
+      await transaction.query("COMMIT");
+      res.json({ success: true, message: "票据已恢复" });
+    } catch (error) {
+      await transaction.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      transaction.release();
     }
-
-    // 从回收站移除
-    await client.from("recycle_bin").delete().eq("ticket_id", id);
-
-    res.json({ success: true, message: "票据已恢复" });
   } catch (error) {
     console.error("恢复票据失败:", error);
     res.status(500).json({ error: "恢复票据失败" });
@@ -1510,21 +1479,26 @@ router.delete("/:id/permanent", authMiddleware, async (req: Request, res: Respon
   let transaction: PoolClient | undefined;
   try {
     transaction = await getPool().connect();
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
     const { id } = req.params;
     await transaction.query("BEGIN");
 
-    const { rowCount } = await transaction.query(
-      `SELECT 1
+    const { rows: tickets } = await transaction.query(
+      `SELECT t.is_private, u.preferences
        FROM tickets t
-       JOIN recycle_bin rb ON rb.ticket_id = t.id
+       JOIN recycle_bin rb ON rb.ticket_id = t.id AND rb.user_id = t.user_id
+       JOIN users u ON u.id = t.user_id
        WHERE t.id = $1 AND t.user_id = $2
-       FOR UPDATE OF t, rb`,
+       FOR UPDATE OF t, rb, u`,
       [id, userId],
     );
-    if (rowCount !== 1) {
+    if (tickets.length !== 1) {
       await transaction.query("ROLLBACK");
       return res.status(404).json({ error: "票据不在回收站中或无权删除" });
+    }
+    if (tickets[0].is_private && tickets[0].preferences?.allowPrivateCloudStorage !== true) {
+      await transaction.query("ROLLBACK");
+      return res.status(403).json({ error: "私密票据的云端存储尚未获得授权" });
     }
 
     // 只有未被其他票据引用的对象才进入异步删除队列。
@@ -1533,15 +1507,17 @@ router.delete("/:id/permanent", authMiddleware, async (req: Request, res: Respon
        SELECT so.user_id, so.object_key
        FROM ticket_storage_objects tso
        JOIN storage_objects so ON so.id = tso.storage_object_id
-       WHERE tso.ticket_id = $1
+       WHERE tso.ticket_id = $1 AND tso.user_id = $2
          AND NOT EXISTS (
            SELECT 1
            FROM ticket_storage_objects other
            WHERE other.storage_object_id = tso.storage_object_id
              AND other.ticket_id <> $1
          )
-       ON CONFLICT (user_id, object_key) DO NOTHING`,
-      [id],
+       ON CONFLICT (user_id, object_key) DO UPDATE
+         SET status = 'pending', attempts = 0, next_attempt_at = NOW(), last_error = NULL,
+             completed_at = NULL, lease_token = NULL, lease_until = NULL`,
+      [id, userId],
     );
 
     await transaction.query("DELETE FROM recycle_bin WHERE ticket_id = $1 AND user_id = $2", [id, userId]);

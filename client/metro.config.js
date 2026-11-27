@@ -1,15 +1,10 @@
 const { getDefaultConfig } = require('expo/metro-config');
-const fs = require('fs');
 const path = require('path');
 
 const config = getDefaultConfig(__dirname);
 
-const linkedNodeModules = path.join(__dirname, 'node_modules');
-const resolvedNodeModules = fs.existsSync(linkedNodeModules)
-  ? fs.realpathSync(linkedNodeModules)
-  : linkedNodeModules;
 const projectReactNative = path.dirname(
-  require.resolve('react-native/package.json', { paths: [resolvedNodeModules] }),
+  require.resolve('react-native/package.json', { paths: [__dirname] }),
 );
 
 const defaultResolveRequest = config.resolver.resolveRequest;
@@ -33,21 +28,6 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
     ? defaultResolveRequest(context, moduleName, platform)
     : context.resolveRequest(context, moduleName, platform);
 };
-
-const globalNodeModules = (process.env.NODE_PATH || resolvedNodeModules)
-  .split(path.delimiter)
-  .filter(Boolean);
-
-if (globalNodeModules.length > 0) {
-  config.watchFolders = [...new Set([
-    ...(config.watchFolders || []),
-    ...globalNodeModules,
-  ])];
-  config.resolver.nodeModulesPaths = [...new Set([
-    ...(config.resolver.nodeModulesPaths || []),
-    ...globalNodeModules,
-  ])];
-}
 
 // 安全地获取 Expo 的默认排除列表
 const existingBlockList = [].concat(config.resolver.blockList || []);

@@ -27,7 +27,14 @@ function getDatabaseConfig() {
       database: customDatabase,
       user: customUser,
       password: customPassword,
-      ssl: process.env.POSTGRES_SSL === 'true' ? { rejectUnauthorized: false } : false,
+      ssl: process.env.POSTGRES_SSL === 'true'
+        ? {
+            rejectUnauthorized: !(
+              process.env.NODE_ENV !== 'production' &&
+              process.env.POSTGRES_SSL_REJECT_UNAUTHORIZED === 'false'
+            ),
+          }
+        : false,
     };
   }
 
@@ -82,7 +89,8 @@ async function createTables() {
         id VARCHAR(36) PRIMARY KEY DEFAULT uuid_generate_v4(),
         name VARCHAR(100) NOT NULL,
         user_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL,
+        CONSTRAINT collections_id_user_unique UNIQUE (id, user_id)
       )
     `);
     await client.query('CREATE INDEX IF NOT EXISTS collections_user_id_idx ON collections(user_id)');
@@ -92,10 +100,11 @@ async function createTables() {
     await client.query(`
       CREATE TABLE IF NOT EXISTS tags (
         id VARCHAR(36) PRIMARY KEY DEFAULT uuid_generate_v4(),
-        name VARCHAR(50) NOT NULL,
+        name VARCHAR(100) NOT NULL,
         user_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL,
-        UNIQUE (user_id, name)
+        UNIQUE (user_id, name),
+        CONSTRAINT tags_id_user_unique UNIQUE (id, user_id)
       )
     `);
     await client.query('CREATE INDEX IF NOT EXISTS tags_user_id_idx ON tags(user_id)');
@@ -109,7 +118,7 @@ async function createTables() {
         title VARCHAR(200),
         summary TEXT,
         ocr_text TEXT,
-        collection_id VARCHAR(36) REFERENCES collections(id) ON DELETE SET NULL,
+        collection_id VARCHAR(36),
         location VARCHAR(200),
         ticket_date VARCHAR(20),
         expiry_date VARCHAR(20),
@@ -120,7 +129,10 @@ async function createTables() {
         is_cloud_synced BOOLEAN DEFAULT true NOT NULL,
         user_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL,
-        updated_at TIMESTAMP WITH TIME ZONE
+        updated_at TIMESTAMP WITH TIME ZONE,
+        CONSTRAINT tickets_id_user_unique UNIQUE (id, user_id),
+        CONSTRAINT tickets_collection_tenant_fk
+          FOREIGN KEY (collection_id, user_id) REFERENCES collections(id, user_id) ON DELETE SET NULL
       )
     `);
     await client.query('CREATE INDEX IF NOT EXISTS tickets_user_id_idx ON tickets(user_id)');
@@ -134,9 +146,14 @@ async function createTables() {
     await client.query(`
       CREATE TABLE IF NOT EXISTS ticket_tags (
         id VARCHAR(36) PRIMARY KEY DEFAULT uuid_generate_v4(),
-        ticket_id VARCHAR(36) NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
-        tag_id VARCHAR(36) NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
-        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL
+        ticket_id VARCHAR(36) NOT NULL,
+        tag_id VARCHAR(36) NOT NULL,
+        user_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL,
+        CONSTRAINT ticket_tags_ticket_tenant_fk
+          FOREIGN KEY (ticket_id, user_id) REFERENCES tickets(id, user_id) ON DELETE CASCADE,
+        CONSTRAINT ticket_tags_tag_tenant_fk
+          FOREIGN KEY (tag_id, user_id) REFERENCES tags(id, user_id) ON DELETE CASCADE
       )
     `);
     await client.query('CREATE INDEX IF NOT EXISTS ticket_tags_ticket_id_idx ON ticket_tags(ticket_id)');
@@ -156,11 +173,14 @@ async function createTables() {
     await client.query(`
       CREATE TABLE IF NOT EXISTS images (
         id VARCHAR(36) PRIMARY KEY DEFAULT uuid_generate_v4(),
-        ticket_id VARCHAR(36) NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+        ticket_id VARCHAR(36) NOT NULL,
+        user_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         url TEXT NOT NULL,
         thumbnail_url TEXT,
         sort_order INTEGER DEFAULT 0 NOT NULL,
-        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL,
+        CONSTRAINT images_ticket_tenant_fk
+          FOREIGN KEY (ticket_id, user_id) REFERENCES tickets(id, user_id) ON DELETE CASCADE
       )
     `);
     await client.query('CREATE INDEX IF NOT EXISTS images_ticket_id_idx ON images(ticket_id)');
@@ -174,14 +194,20 @@ async function createTables() {
         byte_size BIGINT DEFAULT 0 NOT NULL CHECK (byte_size >= 0),
         content_type VARCHAR(255),
         created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL,
-        UNIQUE (user_id, object_key)
+        UNIQUE (user_id, object_key),
+        CONSTRAINT storage_objects_id_user_unique UNIQUE (id, user_id)
       )
     `);
     await client.query(`
       CREATE TABLE IF NOT EXISTS ticket_storage_objects (
-        ticket_id VARCHAR(36) NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
-        storage_object_id VARCHAR(36) NOT NULL REFERENCES storage_objects(id) ON DELETE CASCADE,
-        PRIMARY KEY (ticket_id, storage_object_id)
+        ticket_id VARCHAR(36) NOT NULL,
+        storage_object_id VARCHAR(36) NOT NULL,
+        user_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        PRIMARY KEY (ticket_id, storage_object_id),
+        CONSTRAINT ticket_storage_ticket_tenant_fk
+          FOREIGN KEY (ticket_id, user_id) REFERENCES tickets(id, user_id) ON DELETE CASCADE,
+        CONSTRAINT ticket_storage_object_tenant_fk
+          FOREIGN KEY (storage_object_id, user_id) REFERENCES storage_objects(id, user_id) ON DELETE CASCADE
       )
     `);
     await client.query(`
@@ -192,6 +218,9 @@ async function createTables() {
         status VARCHAR(20) DEFAULT 'pending' NOT NULL CHECK (status IN ('pending', 'processing', 'completed', 'failed')),
         attempts INTEGER DEFAULT 0 NOT NULL CHECK (attempts >= 0),
         next_attempt_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL,
+        lease_token VARCHAR(36),
+        lease_until TIMESTAMP WITH TIME ZONE,
+        claimed_at TIMESTAMP WITH TIME ZONE,
         last_error TEXT,
         created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL,
         completed_at TIMESTAMP WITH TIME ZONE,
@@ -200,15 +229,19 @@ async function createTables() {
     `);
     await client.query('CREATE INDEX IF NOT EXISTS storage_objects_user_id_idx ON storage_objects(user_id)');
     await client.query('CREATE INDEX IF NOT EXISTS storage_delete_outbox_pending_idx ON storage_delete_outbox(status, next_attempt_at)');
+    await client.query('CREATE INDEX IF NOT EXISTS storage_delete_outbox_lease_idx ON storage_delete_outbox(status, lease_until)');
     console.log('✓ 对象存储生命周期表已创建');
     
     // 回收站表
     await client.query(`
       CREATE TABLE IF NOT EXISTS recycle_bin (
         id VARCHAR(36) PRIMARY KEY DEFAULT uuid_generate_v4(),
-        ticket_id VARCHAR(36) NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+        ticket_id VARCHAR(36) NOT NULL,
         user_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL
+        deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL,
+        UNIQUE (ticket_id),
+        CONSTRAINT recycle_bin_ticket_tenant_fk
+          FOREIGN KEY (ticket_id, user_id) REFERENCES tickets(id, user_id) ON DELETE CASCADE
       )
     `);
     await client.query('CREATE INDEX IF NOT EXISTS recycle_bin_user_id_idx ON recycle_bin(user_id)');

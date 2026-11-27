@@ -15,13 +15,10 @@ react {
 
 
 
-// --- EXPO BUNDLE ROOT START ---
-    // Keep Metro scoped to the Expo client inside this workspace.
-    nodeExecutableAndArgs = ["env", "EXPO_NO_METRO_WORKSPACE_ROOT=1", "node"]
-// --- EXPO BUNDLE ROOT END ---
 // --- EXPO PROJECT ENTRY START ---
-    // Keep the bundle entry inside the project when dependencies are linked.
-    entryFile = file("../../index.js")
+    // Use an absolute entry so Expo can resolve it correctly from the monorepo
+    // workspace root while still watching the pnpm-linked client dependencies.
+    entryFile = layout.projectDirectory.file("../../index.js")
 // --- EXPO PROJECT ENTRY END ---
     reactNativeDir = new File(["node", "--print", "require.resolve('react-native/package.json')"].execute(null, rootDir).text.trim()).getParentFile().getAbsoluteFile()
     hermesCommand = new File(["node", "--print", "require.resolve('react-native/package.json')"].execute(null, rootDir).text.trim()).getParentFile().getAbsolutePath() + "/sdks/hermesc/%OS-BIN%/hermesc"
@@ -94,6 +91,14 @@ def enableMinifyInReleaseBuilds = (findProperty('android.enableMinifyInReleaseBu
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
+def releaseKeystoreFile = findProperty('android.releaseKeystoreFile')?.toString()
+def releaseKeystoreStorePassword = findProperty('android.releaseKeystoreStorePassword')?.toString()
+def releaseKeystoreKeyAlias = findProperty('android.releaseKeystoreKeyAlias')?.toString()
+def releaseKeystoreKeyPassword = findProperty('android.releaseKeystoreKeyPassword')?.toString()
+def hasReleaseSigningConfig = [releaseKeystoreFile, releaseKeystoreStorePassword, releaseKeystoreKeyAlias, releaseKeystoreKeyPassword].every { it?.trim() }
+// gradle.properties 中的相对路径以 client/android 为基准，与发布文档和 keystore 目录约定一致。
+def releaseKeystore = releaseKeystoreFile ? rootProject.file(releaseKeystoreFile) : null
+
 android {
     ndkVersion rootProject.ext.ndkVersion
 
@@ -105,7 +110,7 @@ android {
         applicationId 'com.ticketkeeper.app'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
+        versionCode 2
         versionName "1.0.1"
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
@@ -118,10 +123,12 @@ android {
             keyPassword 'android'
         }
         release {
-            storeFile file(findProperty('android.releaseKeystoreFile') ?: 'debug.keystore')
-            storePassword (findProperty('android.releaseKeystoreStorePassword') ?: 'android')
-            keyAlias (findProperty('android.releaseKeystoreKeyAlias') ?: 'androiddebugkey')
-            keyPassword (findProperty('android.releaseKeystoreKeyPassword') ?: 'android')
+            if (hasReleaseSigningConfig) {
+                storeFile releaseKeystore
+            }
+            storePassword releaseKeystoreStorePassword
+            keyAlias releaseKeystoreKeyAlias
+            keyPassword releaseKeystoreKeyPassword
             enableV1Signing true
             enableV2Signing true
             enableV3Signing true
@@ -132,7 +139,7 @@ android {
             signingConfig signingConfigs.debug
         }
         release {
-            signingConfig (signingConfigs.hasProperty('release') ? signingConfigs.release : signingConfigs.debug)
+            signingConfig signingConfigs.release
             def enableShrinkResources = findProperty('android.enableShrinkResourcesInReleaseBuilds') ?: 'false'
             shrinkResources enableShrinkResources.toBoolean()
             minifyEnabled enableMinifyInReleaseBuilds
@@ -150,6 +157,22 @@ android {
     androidResources {
         ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:!CVS:!thumbs.db:!picasa.ini:!*~'
     }
+}
+
+// Release 必须显式使用正式签名；缺少配置时在打包前失败，绝不回退 debug.keystore。
+tasks.register('validateReleaseSigning') {
+    doLast {
+        if (!hasReleaseSigningConfig) {
+            throw new GradleException('Release 构建缺少正式签名配置，请设置 android.releaseKeystoreFile、android.releaseKeystoreStorePassword、android.releaseKeystoreKeyAlias、android.releaseKeystoreKeyPassword')
+        }
+        if (!releaseKeystore.isFile()) {
+            throw new GradleException("Release keystore 不存在: ${releaseKeystore}")
+        }
+    }
+}
+
+tasks.matching { it.name in ['assembleRelease', 'bundleRelease'] }.configureEach {
+    dependsOn 'validateReleaseSigning'
 }
 
 // Apply static values from `gradle.properties` to the `android.packagingOptions`

@@ -16,6 +16,7 @@ import { useSafeRouter } from '@/hooks/useSafeRouter';
 import { useFocusEffect } from 'expo-router';
 import Toast from 'react-native-toast-message';
 import { unifiedStorageService } from '@/services/local-storage';
+import { subscribePrivacySession } from '@/services/security/PrivacySession';
 import { createStyles } from './styles';
 
 interface Tag {
@@ -34,6 +35,7 @@ export default function TagsScreen() {
   const [mergeModalVisible, setMergeModalVisible] = useState(false);
   const [editingTag, setEditingTag] = useState<Tag | null>(null);
   const [tagName, setTagName] = useState('');
+  const [, setPrivacyRevision] = useState(0);
   
   // 合并相关状态
   const [isSelectingMerge, setIsSelectingMerge] = useState(false);
@@ -51,6 +53,11 @@ export default function TagsScreen() {
       setIsLoading(false);
     }
   }, []);
+
+  useEffect(() => subscribePrivacySession(() => {
+    setPrivacyRevision(revision => revision + 1);
+    fetchTags();
+  }), [fetchTags]);
 
   useFocusEffect(
     useCallback(() => {

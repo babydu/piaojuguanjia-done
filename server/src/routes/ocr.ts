@@ -15,9 +15,10 @@ import {
   getLLMServiceStatus,
   isAIServiceEnabledForUser,
 } from "../services/xunfei-llm.js";
-import { authMiddleware } from "../middleware/auth.js";
+import { authMiddleware, getAuthenticatedUserId } from "../middleware/auth.js";
 import { ocrLimiter } from "../middleware/rate-limit.js";
 import { getSupabaseClient } from "../storage/database/supabase-client.js";
+import { inspectImageBuffer, ImageValidationError } from "../utils/image-security.js";
 
 const router = express.Router();
 
@@ -92,9 +93,8 @@ async function compressLargeImage(buffer: Buffer): Promise<Buffer> {
     
     return buffer;
   } catch (error) {
-    // sharp 不可用，返回原图
-    console.warn('[OCR] 图片压缩失败，使用原图:', error);
-    return buffer;
+    console.warn('[OCR] 图片压缩失败:', error);
+    throw new ImageValidationError('图片压缩失败');
   }
 }
 
@@ -190,10 +190,18 @@ router.post(
   async (req: Request, res: Response) => {
     let ocrQuotaReserved = false;
     try {
-      const userId = req.userId;
+      const userId = getAuthenticatedUserId(req);
 
       if (!req.file) {
         return res.status(400).json({ error: "请选择图片" });
+      }
+      try {
+        await inspectImageBuffer(req.file.buffer, req.file.mimetype);
+      } catch (error) {
+        if (error instanceof ImageValidationError) {
+          return res.status(400).json({ error: "图片内容无效或超出资源限制" });
+        }
+        throw error;
       }
 
       // 检查讯飞OCR服务是否可用
@@ -290,7 +298,7 @@ router.post(
         try {
           await getSupabaseClient().raw(
               "UPDATE users SET ocr_count = GREATEST(ocr_count - 1, 0) WHERE id = $1",
-              [req.userId]
+              [getAuthenticatedUserId(req)]
             );
         } catch (rollbackError) {
           console.error("回滚 OCR 配额失败:", rollbackError);
@@ -310,7 +318,7 @@ router.post(
  */
 router.post("/suggest-tags", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
     if (!userId) {
       return res.status(401).json({ error: "未登录" });
     }
@@ -367,7 +375,7 @@ router.post(
     let tempFilePath: string | null = null;
 
     try {
-      const userId = req.userId;
+      const userId = getAuthenticatedUserId(req);
       if (!userId) {
         return res.status(401).json({ error: "未登录" });
       }
@@ -375,6 +383,9 @@ router.post(
       if (!req.file) {
         return res.status(400).json({ error: "请选择图片" });
       }
+
+      // 先验证真实内容、格式与像素上限，再进入本地 OCR，避免畸形图片造成资源耗尽。
+      await inspectImageBuffer(req.file.buffer, req.file.mimetype);
 
       // 压缩超大图片（防止内存溢出导致崩溃）
       const processedBuffer = await compressLargeImage(req.file.buffer);
@@ -465,6 +476,9 @@ router.post(
         ocrMode: "local", // 标记使用了本地OCR
       });
     } catch (error) {
+      if (error instanceof ImageValidationError) {
+        return res.status(400).json({ error: error.message });
+      }
       console.error("本地OCR识别失败:", error);
       res.status(500).json({ error: "本地OCR识别失败" });
     } finally {

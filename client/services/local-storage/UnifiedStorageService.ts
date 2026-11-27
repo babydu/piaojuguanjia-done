@@ -43,14 +43,26 @@ type TicketInput = {
 
 export class UnifiedStorageService {
   private initialized = false;
+  private initializationPromise: Promise<void> | null = null;
   private settings: LocalSettings = DEFAULT_LOCAL_SETTINGS;
   private currentOwnerId: string | null = null;
 
   async initialize(): Promise<void> {
-    if (this.initialized) {
-      return;
-    }
+    if (this.initialized) return;
+    if (this.initializationPromise) return this.initializationPromise;
 
+    const promise = this.initializeInternal();
+    this.initializationPromise = promise;
+    try {
+      await promise;
+    } finally {
+      if (this.initializationPromise === promise) {
+        this.initializationPromise = null;
+      }
+    }
+  }
+
+  private async initializeInternal(): Promise<void> {
     if (Platform.OS === 'web') {
       const settingsValue = await AsyncStorage.getItem(WEB_SETTINGS_KEY);
       let parsedSettings: Record<string, unknown> = {};

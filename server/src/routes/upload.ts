@@ -1,9 +1,12 @@
 import express, { type Request, type Response } from "express";
 import multer from "multer";
-import { authMiddleware } from "../middleware/auth.js";
+import { authMiddleware, getAuthenticatedUserId } from "../middleware/auth.js";
 import { globalStorage } from "../storage/global-storage.js";
 import { getConfiguredStorageKey } from "../storage/storage-key.js";
 import { uploadLimiter } from "../middleware/rate-limit.js";
+import { getPool } from "../storage/database/postgres-client.js";
+import { recordUploadedObject, StorageQuotaExceededError } from "../storage/object-lifecycle.js";
+import { inspectImageBuffer, ImageValidationError } from "../utils/image-security.js";
 
 const router = express.Router();
 
@@ -54,13 +57,23 @@ const storage = globalStorage;
  */
 router.post("/", authMiddleware, uploadLimiter, upload.single("file"), fileTypeValidator, async (req: Request, res: Response) => {
   try {
-    const userId = req.userId;
+    const userId = getAuthenticatedUserId(req);
 
     if (!req.file) {
       return res.status(400).json({ error: "请选择文件" });
     }
 
     const { buffer, originalname, mimetype } = req.file;
+    if (mimetype.startsWith('image/')) {
+      try {
+        await inspectImageBuffer(buffer, mimetype);
+      } catch (error) {
+        if (error instanceof ImageValidationError) {
+          return res.status(400).json({ error: "图片内容无效或超出资源限制" });
+        }
+        throw error;
+      }
+    }
     const safeOriginalName = originalname.replace(/[^a-zA-Z0-9._-]/g, "_");
     const fileName = `uploads/${userId}/${Date.now()}_${safeOriginalName}`;
 
@@ -72,6 +85,21 @@ router.post("/", authMiddleware, uploadLimiter, upload.single("file"), fileTypeV
     });
     const fileKey = getConfiguredStorageKey(uploadedFileKey);
     if (!fileKey) throw new Error("对象存储返回了无效的文件 key");
+
+    try {
+      await recordUploadedObject(getPool(), userId, fileKey, buffer.length, mimetype);
+    } catch (error) {
+      const storage = globalStorage as unknown as {
+        deleteFile?: (input: { fileKey: string }) => Promise<boolean>;
+        deleteObject?: (input: { fileKey: string }) => Promise<boolean>;
+      };
+      const deleteFile = storage.deleteFile || storage.deleteObject;
+      if (deleteFile) await deleteFile.call(storage, { fileKey }).catch(() => false);
+      if (error instanceof StorageQuotaExceededError) {
+        return res.status(413).json({ error: "存储空间不足" });
+      }
+      throw error;
+    }
 
     const signedUrl = await storage.generatePresignedUrl({
       key: fileKey,

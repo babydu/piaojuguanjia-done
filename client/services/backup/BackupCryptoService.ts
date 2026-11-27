@@ -1,15 +1,16 @@
 import * as Crypto from 'expo-crypto';
 import { gcm } from '@noble/ciphers/aes.js';
 import { chacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { pbkdf2 } from '@noble/hashes/pbkdf2.js';
+import { pbkdf2Async } from '@noble/hashes/pbkdf2.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Base64 } from 'js-base64';
 
-const KDF_ITERATIONS = 10_000;
+const KDF_ITERATIONS = 210_000;
 const MIN_ACCEPTED_KDF_ITERATIONS = 10_000;
 const MAX_ACCEPTED_KDF_ITERATIONS = 1_000_000;
 
-export const MIN_BACKUP_PASSWORD_LENGTH = 4;
+export const MIN_BACKUP_PASSWORD_LENGTH = 8;
+export const MIN_IMPORT_BACKUP_PASSWORD_LENGTH = 1;
 const MAX_BACKUP_PASSWORD_LENGTH = 1024;
 const SALT_LENGTH = 32;
 const NONCE_LENGTH = 12;
@@ -67,14 +68,18 @@ export function wrapPlainBackupPayload(payload: string): PlainBackupEnvelope {
   return { format: 'ticketkeeper-plain-backup', version: 1, payload };
 }
 
-function ensurePassword(password: string): void {
-  if (password.length < MIN_BACKUP_PASSWORD_LENGTH || password.length > MAX_BACKUP_PASSWORD_LENGTH) {
-    throw new Error(`备份密码长度需为 ${MIN_BACKUP_PASSWORD_LENGTH} 至 ${MAX_BACKUP_PASSWORD_LENGTH} 个字符`);
+function ensurePassword(password: string, minimumLength: number): void {
+  if (password.length < minimumLength || password.length > MAX_BACKUP_PASSWORD_LENGTH) {
+    throw new Error(`备份密码长度需为 ${minimumLength} 至 ${MAX_BACKUP_PASSWORD_LENGTH} 个字符`);
   }
 }
 
-function deriveKey(password: string, salt: Uint8Array, iterations: number): Uint8Array {
-  return pbkdf2(sha256, password, salt, { c: iterations, dkLen: KEY_LENGTH });
+async function deriveKey(password: string, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
+  return pbkdf2Async(sha256, password, salt, {
+    c: iterations,
+    dkLen: KEY_LENGTH,
+    asyncTick: 8,
+  });
 }
 
 function cipherV2(key: Uint8Array, nonce: Uint8Array): AeadCipher {
@@ -92,14 +97,14 @@ function getCipher(algorithm: string, key: Uint8Array, nonce: Uint8Array): AeadC
 }
 
 export async function encryptBackupPayload(payload: string, password: string): Promise<EncryptedBackupEnvelope> {
-  ensurePassword(password);
+  ensurePassword(password, MIN_BACKUP_PASSWORD_LENGTH);
   const [salt, nonce] = await Promise.all([
     Crypto.getRandomBytesAsync(SALT_LENGTH),
     Crypto.getRandomBytesAsync(NONCE_LENGTH),
   ]);
   // KDF 和 AEAD 都是同步 CPU 密集操作，yield 一次让 UI 刷新进度
   await new Promise(resolve => setTimeout(resolve, 0));
-  const key = deriveKey(password, salt, KDF_ITERATIONS);
+  const key = await deriveKey(password, salt, KDF_ITERATIONS);
   const ciphertext = cipherV2(key, nonce).encrypt(new TextEncoder().encode(payload));
 
   return {
@@ -120,7 +125,7 @@ export async function encryptBackupPayload(payload: string, password: string): P
 }
 
 export async function decryptBackupPayload(envelope: EncryptedBackupEnvelope, password: string): Promise<string> {
-  ensurePassword(password);
+  ensurePassword(password, MIN_IMPORT_BACKUP_PASSWORD_LENGTH);
   const { version, encryption } = envelope;
   if (envelope.format !== 'ticketkeeper-encrypted-backup' ||
       (version !== 1 && version !== 2) ||
@@ -149,7 +154,7 @@ export async function decryptBackupPayload(envelope: EncryptedBackupEnvelope, pa
     }
     // 解密侧 KDF 同样是同步 CPU 密集操作，yield 一次让 UI 有机会刷新
     await new Promise(resolve => setTimeout(resolve, 0));
-    const key = deriveKey(password, salt, encryption.kdf.iterations);
+    const key = await deriveKey(password, salt, encryption.kdf.iterations);
     const plaintext = getCipher(encryption.algorithm, key, nonce).decrypt(ciphertext);
     return new TextDecoder().decode(plaintext);
   } catch {

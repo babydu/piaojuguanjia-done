@@ -1,5 +1,5 @@
 import type { UserLlmConfig } from '@/services/local-storage/types';
-import { getCredential } from '@/services/security/SecureCredentialStore';
+import { getEndpointCredential } from '@/services/security/SecureCredentialStore';
 
 const MIN_TIMEOUT_MS = 1_000;
 const MAX_TIMEOUT_MS = 120_000;
@@ -164,7 +164,7 @@ export async function requestLlmCompletion(
   if (!validated.enabled) {
     throw new Error('LLM 服务未启用');
   }
-  const savedApiKey = await getCredential('llm-api-key');
+  const savedApiKey = await getEndpointCredential('llm-api-key', validated.baseUrl);
   if (!savedApiKey) throw new Error('请先保存 LLM API Key');
   const apiKey = validateUserApiKey(savedApiKey, 'LLM');
   const result = await postJson(

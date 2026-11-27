@@ -5,6 +5,8 @@ jest.mock('./PrivateStorageCryptoService', () => ({
 import {
   isPrivacySessionUnlocked,
   lockPrivacySession,
+  registerPrivacyCacheCleanup,
+  subscribePrivacySession,
   touchPrivacySession,
   unlockPrivacySession,
 } from './PrivacySession';
@@ -44,5 +46,19 @@ describe('PrivacySession', () => {
     jest.advanceTimersByTime(5 * 60 * 1000 + 1);
     expect(isPrivacySessionUnlocked()).toBe(false);
     jest.useRealTimers();
+  });
+
+  it('锁定时通知订阅者并清理私密缓存', async () => {
+    const listener = jest.fn();
+    const cleanup = jest.fn().mockResolvedValue(undefined);
+    const unsubscribe = subscribePrivacySession(listener);
+    registerPrivacyCacheCleanup(cleanup);
+    unlockPrivacySession();
+    lockPrivacySession();
+    await Promise.resolve();
+
+    expect(listener).toHaveBeenLastCalledWith(false);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    unsubscribe();
   });
 });

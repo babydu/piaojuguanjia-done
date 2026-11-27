@@ -28,7 +28,8 @@ import { Spacing, BorderRadius } from '@/constants/theme';
 import Toast from 'react-native-toast-message';
 import { createStyles } from './styles';
 import { getPrivacyPasswordStatus, verifyPrivacyPassword } from '@/services/security/PrivacyPasswordService';
-import { isPrivacySessionUnlocked, unlockPrivacySession } from '@/services/security/PrivacySession';
+import { isPrivacySessionUnlocked, subscribePrivacySession, unlockPrivacySession } from '@/services/security/PrivacySession';
+import { parseLocalDate } from '@/utils/dateParser';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
 
@@ -109,21 +110,28 @@ export default function TicketEditScreen() {
   const [isPrivacyVerifying, setIsPrivacyVerifying] = useState(false);
 
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', state => {
-      if (state !== 'active' && isPrivate) {
-        setTitle('');
-        setSummary('');
-        setNotes('');
-        setLocation('');
-        setOcrText('');
-        setImages([]);
-        setSelectedTags([]);
-        setPrivacyPassword('');
-        setPrivacyVerified(false);
-        setRequiresPrivacyVerification(true);
-      }
+    const clearPrivateForm = () => {
+      setTitle('');
+      setSummary('');
+      setNotes('');
+      setLocation('');
+      setOcrText('');
+      setImages([]);
+      setSelectedTags([]);
+      setPrivacyPassword('');
+      setPrivacyVerified(false);
+      setRequiresPrivacyVerification(true);
+    };
+    const unsubscribe = subscribePrivacySession(unlocked => {
+      if (!unlocked && isPrivateRef.current) clearPrivateForm();
     });
-    return () => subscription.remove();
+    const subscription = AppState.addEventListener('change', state => {
+      if (state !== 'active' && isPrivate) clearPrivateForm();
+    });
+    return () => {
+      subscription.remove();
+      unsubscribe();
+    };
   }, [isPrivate]);
 
   const isPrivateRef = useRef(false);
@@ -143,13 +151,6 @@ export default function TicketEditScreen() {
   const formatDate = (date: Date | null): string => {
     if (!date) return '';
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-  };
-
-  // 解析日期字符串
-  const parseDate = (dateStr: string | null | undefined): Date | null => {
-    if (!dateStr) return null;
-    const parsed = new Date(dateStr);
-    return isNaN(parsed.getTime()) ? null : parsed;
   };
 
   // 检测数据变化
@@ -200,8 +201,8 @@ export default function TicketEditScreen() {
             setSummary(ticket.summary || '');
             setNotes(ticket.notes || '');
             setLocation(ticket.location || '');
-            setTicketDate(parseDate(ticket.ticketDate));
-            setExpiryDate(parseDate(ticket.expiryDate));
+            setTicketDate(parseLocalDate(ticket.ticketDate));
+            setExpiryDate(parseLocalDate(ticket.expiryDate));
             setOcrText(ticket.ocrText || '');
             setSelectedCollection(ticket.collectionId || null);
             setIsPrivate(ticket.isPrivate);

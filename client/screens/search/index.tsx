@@ -20,6 +20,8 @@ import AppHeader from '@/components/AppHeader';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import Toast from 'react-native-toast-message';
 import { unifiedStorageService } from '@/services/local-storage';
+import { parseLocalDate, ticketDateTimestamp } from '@/utils/dateParser';
+import { subscribePrivacySession } from '@/services/security/PrivacySession';
 import { createStyles } from './styles';
 
 interface Ticket {
@@ -106,6 +108,7 @@ export default function SearchScreen() {
       const candidates = keyword
         ? await unifiedStorageService.searchTickets(keyword)
         : await unifiedStorageService.getTickets({ sortBy: sortBy === 'oldest' ? 'oldest' : 'newest' });
+      if (requestId !== searchRequestRef.current) return;
       const tagNames = new Map(tags.map(tag => [tag.id, tag.name]));
       const results: Array<Ticket | null> = await Promise.all(candidates.map(async item => {
         const ticket = await unifiedStorageService.getTicket(item.id);
@@ -133,13 +136,20 @@ export default function SearchScreen() {
         };
       }));
       const visibleResults = results.filter((ticket): ticket is Ticket => ticket !== null);
+      if (requestId !== searchRequestRef.current) return;
       if (sortBy !== 'relevance') {
-        visibleResults.sort((a, b) => sortBy === 'oldest'
-          ? new Date(a.ticketDate || 0).getTime() - new Date(b.ticketDate || 0).getTime()
-          : new Date(b.ticketDate || 0).getTime() - new Date(a.ticketDate || 0).getTime());
+        visibleResults.sort((a, b) => {
+          const left = ticketDateTimestamp(a.ticketDate);
+          const right = ticketDateTimestamp(b.ticketDate);
+          if (left === null && right === null) return 0;
+          if (left === null) return 1;
+          if (right === null) return -1;
+          return sortBy === 'oldest' ? left - right : right - left;
+        });
       }
       setSearchResults(visibleResults);
     } catch (error) {
+      if (requestId !== searchRequestRef.current) return;
       console.error('搜索失败:', error);
       Toast.show({ type: 'error', text1: '搜索失败', text2: '请稍后重试' });
     } finally {
@@ -151,6 +161,8 @@ export default function SearchScreen() {
 
   // 清除筛选
   const clearFilters = () => {
+    searchRequestRef.current += 1;
+    setIsSearching(false);
     setSelectedTagId(null);
     setSelectedCollectionId(null);
     setSortBy('relevance');
@@ -167,7 +179,8 @@ export default function SearchScreen() {
   // 格式化日期
   const formatDate = (dateStr: string | null) => {
     if (!dateStr) return '';
-    const date = new Date(dateStr);
+    const date = parseLocalDate(dateStr);
+    if (!date) return '';
     return `${date.getMonth() + 1}/${date.getDate()}`;
   };
 
@@ -202,6 +215,13 @@ export default function SearchScreen() {
   // 隐私会话切后台即锁定：清空结果并在回到前台时按当前条件重新搜索，
   // 避免已解锁私密票据的标题残留在屏幕上
   useEffect(() => {
+    const unsubscribe = subscribePrivacySession(unlocked => {
+      if (!unlocked) {
+        searchRequestRef.current += 1;
+        setIsSearching(false);
+        setSearchResults([]);
+      }
+    });
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'active') {
         if (hasSearched) handleSearch();
@@ -209,7 +229,10 @@ export default function SearchScreen() {
         setSearchResults([]);
       }
     });
-    return () => subscription.remove();
+    return () => {
+      subscription.remove();
+      unsubscribe();
+    };
   }, [hasSearched, handleSearch]);
 
   return (
