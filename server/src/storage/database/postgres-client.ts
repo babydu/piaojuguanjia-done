@@ -74,7 +74,14 @@ function getPostgresConfig(): PostgresConfig {
     );
   }
 
-  const sslEnabled = process.env.POSTGRES_SSL === 'true';
+  const isProduction = process.env.NODE_ENV === 'production';
+  const isLocalDatabase = ['127.0.0.1', 'localhost', '::1'].includes(host);
+  const sslEnabled = process.env.POSTGRES_SSL !== undefined
+    ? process.env.POSTGRES_SSL === 'true'
+    : isProduction;
+  if (isProduction && !sslEnabled && !isLocalDatabase) {
+    throw new Error('[FATAL] 生产环境跨主机 PostgreSQL 必须启用 TLS');
+  }
   const developmentInsecureTls = sslEnabled &&
     process.env.NODE_ENV !== 'production' &&
     process.env.POSTGRES_SSL_REJECT_UNAUTHORIZED === 'false';
@@ -590,7 +597,7 @@ class PostgresQueryBuilder<T = any> {
       }
       
       // 执行查询
-      debugLog('[PostgreSQL] 执行查询，参数:', maskParams(params), '类型:', params.map(p => typeof p));
+      debugLog('[PostgreSQL] 执行查询，参数数量:', params.length, '类型:', params.map(p => typeof p));
       const result = await client.query(sql, params);
       debugLog('[PostgreSQL] 查询返回行数:', result.rowCount);
       

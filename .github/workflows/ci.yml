@@ -140,12 +140,15 @@ jobs:
             -Pandroid.releaseKeystoreKeyAlias=ticketkeeper-ci \
             -Pandroid.releaseKeystoreKeyPassword=android-ci
 
-      - name: Verify APK signature and versionCode
+      - name: Verify APK signature and version
         run: |
           APK="client/android/app/build/outputs/apk/release/app-release.apk"
           test -s "$APK"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK"
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep "versionCode='3'"
+          version_code=$(node -p "require('fs').readFileSync('client/android/app/build.gradle','utf8').match(/versionCode\\s+(\\d+)/)[1]")
+          version_name=$(node -p "require('fs').readFileSync('client/android/app/build.gradle','utf8').match(/versionName\\s+['\"]([^'\"]+)['\"]/)[1]")
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep -F "versionCode='$version_code'"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep -F "versionName='$version_name'"
 
       - name: Remove temporary signing key
         if: always()

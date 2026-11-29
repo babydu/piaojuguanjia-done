@@ -144,7 +144,7 @@ export default function PrivacyBoxScreen() {
           <ThemedText variant="body" color={theme.textSecondary} style={styles.desc}>请输入密码解锁隐私箱</ThemedText>
           <View style={styles.inputContainer}><TextInput style={styles.input} placeholder="请输入密码" placeholderTextColor={theme.textMuted} secureTextEntry value={password} onChangeText={setPassword} onSubmitEditing={handleVerify} /></View>
           {passwordHint && <View style={styles.hintBox}><FontAwesome6 name="lightbulb" size={14} color={theme.textMuted} /><ThemedText variant="small" color={theme.textMuted} style={styles.hintText}>提示：{passwordHint}</ThemedText></View>}
-          <TouchableOpacity style={styles.button} onPress={handleVerify} disabled={verifying}>{verifying ? <ActivityIndicator color="#FFFFFF" /> : <ThemedText style={styles.buttonText}>解锁</ThemedText>}</TouchableOpacity>
+          <TouchableOpacity style={styles.button} onPress={handleVerify} disabled={verifying}>{verifying ? <ActivityIndicator color={theme.buttonPrimaryText} /> : <ThemedText style={styles.buttonText}>解锁</ThemedText>}</TouchableOpacity>
         </View>
       </Screen>
     );

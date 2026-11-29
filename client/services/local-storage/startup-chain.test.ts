@@ -161,7 +161,7 @@ jest.mock('expo-crypto', () => {
       for (let i = 0; i < size; i++) bytes[i] = Math.floor(Math.random() * 256);
       return bytes;
     }),
-    randomUUID: jest.fn(() => `${mockRandomHex(4)}-${mockRandomHex(2)}-4${mockRandomHex(3)}-a${mockRandomHex(3)}-${mockRandomHex(6)}`),
+    randomUUID: jest.fn(() => `${mockRandomHex(4)}-${mockRandomHex(2)}-4${mockRandomHex(3).slice(0, 3)}-a${mockRandomHex(3).slice(0, 3)}-${mockRandomHex(6)}`),
   };
 }, { virtual: true });
 
@@ -398,6 +398,262 @@ describe('启动链集成（内存文件系统）', () => {
   );
 
   it(
+    '公开索引保留真实合集与稳定标签引用，重命名和合并不改变目标 ID',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      const collection = await service.createCollection('归档合集');
+      const sourceTag = await service.createTag('来源标签');
+      const targetTag = await service.createTag('目标标签');
+      const created = await service.createTicket({
+        title: '带标签和合集的票据',
+        isPrivate: false,
+        collectionId: collection.id,
+        collectionName: collection.name,
+        tags: [sourceTag.name, targetTag.name],
+      }, []);
+
+      const initialIndex = (await service.getTicketIndex()).tickets.find(item => item.id === created.id);
+      expect(initialIndex).toMatchObject({
+        collectionId: collection.id,
+        collectionName: collection.name,
+        tagRefs: [
+          { id: sourceTag.id, name: sourceTag.name },
+          { id: targetTag.id, name: targetTag.name },
+        ],
+      });
+
+      expect(await service.renameTag(sourceTag.id, '重命名标签')).toBe(true);
+      const renamed = await service.getTicket(created.id);
+      expect(renamed?.tagRefs?.[0]).toEqual({ id: sourceTag.id, name: '重命名标签' });
+
+      expect(await service.mergeTags([sourceTag.id], targetTag.id)).toBe(true);
+      const merged = await service.getTicket(created.id);
+      expect(merged?.tags).toEqual(['目标标签']);
+      expect(merged?.tagRefs).toEqual([{ id: targetTag.id, name: '目标标签' }]);
+      expect((await service.getTicketIndex()).tickets.find(item => item.id === created.id)?.tagRefs)
+        .toEqual([{ id: targetTag.id, name: '目标标签' }]);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '票据已移入回收站后索引刷新失败不误报，后续写链仍可恢复',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      const ticket = await service.createTicket({ title: '已提交删除', isPrivate: false }, []);
+      const flushSpy = jest.spyOn(service as any, 'flushTicketIndexNow').mockRejectedValueOnce(new Error('模拟索引写入失败'));
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        expect(await service.deleteTicket(ticket.id)).toBe(true);
+        expect(await service.getTicket(ticket.id)).toBeNull();
+        expect((await service.getTicketIndex()).tickets.some(item => item.id === ticket.id)).toBe(false);
+        await expect(service.createTicket({ title: '故障后的新票据', isPrivate: false }, [])).resolves.toMatchObject({ title: '故障后的新票据' });
+        expect(flushSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        flushSpy.mockRestore();
+        errorSpy.mockRestore();
+      }
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '恢复发布第二张票失败时按本次日志回滚第一张被替换的票据',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      const original = await service.createTicket({ title: '发布前原件', isPrivate: false }, []);
+      const secondId = 'restore-invalid-second';
+      let stagingRoot = '';
+      let createdCollectionId = '';
+      await service.runExclusiveOperation('测试发布回滚', async mutation => {
+        stagingRoot = await mutation.beginStagedRestore();
+        const collection = await mutation.createCollection('发布回滚临时合集', undefined, stagingRoot);
+        createdCollectionId = collection.id;
+        const firstDir = `${stagingRoot}/${original.id}`;
+        mockEnsureDir(firstDir);
+        mockFiles.set(`${firstDir}/meta.json`, JSON.stringify({ ...original, title: '临时替换票' }));
+        mockEnsureDir(`${stagingRoot}/${secondId}`);
+      });
+
+      await expect(service.publishStagedRestores(stagingRoot, [original.id, secondId]))
+        .rejects.toThrow('恢复票据元数据无效');
+      expect((await service.getTicket(original.id))?.title).toBe('发布前原件');
+      expect(await service.getTicket(secondId)).toBeNull();
+      expect((await service.getTicketIndex()).tickets.map(item => item.id)).toEqual([original.id]);
+      expect((await service.getCollections()).some(item => item.id === createdCollectionId)).toBe(false);
+      expect(mockFiles.has('file:///docs/TicketManager/.restore-journal.json')).toBe(false);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '零计数标签恢复复用完整标签表中的稳定 ID',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      const tag = await service.createTag('历史零计数标签');
+      await service.runExclusiveOperation('测试标签复用', async mutation => {
+        const reused = await mutation.ensureTagForRestore(tag.name);
+        expect(reused).toEqual({ tag, created: false });
+      });
+      expect(await service.getTags()).toEqual([]);
+      expect(JSON.parse(mockFiles.get('file:///docs/TicketManager/tags.json')!).tags[0].id).toBe(tag.id);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '存在私密票时锁定态拒绝重命名、合并和删除标签，解锁后更新稳定引用',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const { unlockPrivacySession, lockPrivacySession } = require('../security/PrivacySession') as typeof import('../security/PrivacySession');
+      const service = new LocalTicketService();
+      const source = await service.createTag('私密来源标签');
+      const target = await service.createTag('私密目标标签');
+      unlockPrivacySession();
+      try {
+        const ticket = await service.createTicket({
+          title: '锁定态标签保护票',
+          isPrivate: true,
+          tags: [source.name, target.name],
+        }, []);
+        lockPrivacySession();
+        await expect(service.renameTag(source.id, '新来源标签')).rejects.toThrow('请先解锁隐私箱');
+        await expect(service.mergeTags([source.id], target.id)).rejects.toThrow('请先解锁隐私箱');
+        await expect(service.deleteTag(target.id)).rejects.toThrow('请先解锁隐私箱');
+        unlockPrivacySession();
+        expect(await service.renameTag(source.id, '新来源标签')).toBe(true);
+        expect(await service.mergeTags([source.id], target.id)).toBe(true);
+        expect((await service.getTicket(ticket.id))?.tagRefs).toEqual([{ id: target.id, name: target.name }]);
+      } finally {
+        lockPrivacySession();
+      }
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '批量删除逐项返回真实结果，失败项不阻断后续票据且输入 ID 会去重',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      const deleteSpy = jest.spyOn(service as any, 'deleteTicketInternal').mockImplementation(async (id: string) => {
+        if (id === 'throws') throw new Error('模拟删除失败');
+        if (id === 'missing') return false;
+        return true;
+      });
+      const flushSpy = jest.spyOn(service as any, 'flushTicketIndexInternal').mockResolvedValue(undefined);
+
+      try {
+        const result = await service.deleteTickets(['ok', 'throws', 'missing', 'ok']);
+        expect(result).toEqual({
+          succeeded: ['ok'],
+          failed: [
+            { id: 'throws', reason: '模拟删除失败' },
+            { id: 'missing', reason: '票据不存在、无权读取或当前平台不支持删除' },
+          ],
+        });
+        expect(deleteSpy.mock.calls.map(call => call[0])).toEqual(['ok', 'throws', 'missing']);
+        expect(flushSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        deleteSpy.mockRestore();
+        flushSpy.mockRestore();
+      }
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '标签移入回收站后保留零计数标签 ID，但标签列表不再展示',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      const tag = await service.createTag('临时标签');
+      const created = await service.createTicket({ title: '待删除票据', isPrivate: false, tags: [tag.name] }, []);
+
+      expect(await service.deleteTicket(created.id)).toBe(true);
+      expect(await service.getTags()).toEqual([]);
+      const savedTags = JSON.parse(mockFiles.get('file:///docs/TicketManager/tags.json')!).tags as Array<{ id: string; count: number }>;
+      expect(savedTags).toContainEqual(expect.objectContaining({ id: tag.id, count: 0 }));
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '回收站恢复与活动目录冲突时生成可被备份和 PDF 接受的新 UUID',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      const original = await service.createTicket({ title: '待恢复票据' }, []);
+      await service.deleteTicket(original.id);
+      mockEnsureDir(`file:///docs/TicketManager/tickets/${original.id}`);
+
+      expect(await service.restoreTicket(original.id)).toBe(true);
+      const restored = (await service.getTickets()).find(item => item.title === '待恢复票据');
+      expect(restored).toBeDefined();
+      expect(restored!.id).not.toBe(original.id);
+      expect(restored!.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+      expect((await service.getTrashedTickets()).some(item => item.id === original.id)).toBe(false);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '恢复覆盖私密图片后使旧明文缓存失效',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const { unlockPrivacySession } = require('@/services/security/PrivacySession') as typeof import('@/services/security/PrivacySession');
+      const cryptoService = require('@/services/security/PrivateStorageCryptoService') as typeof import('@/services/security/PrivateStorageCryptoService');
+      const fileSystem = require('expo-file-system/legacy') as typeof import('expo-file-system/legacy');
+      const service = new LocalTicketService();
+      unlockPrivacySession();
+      mockFiles.set('file:///cache/source.jpg', 'old-image');
+      const original = await service.createTicket({ title: '私密图片票据', isPrivate: true }, ['file:///cache/source.jpg']);
+      const imagePath = original.images[0].localPath;
+      const cachedUri = await service.resolveTicketImageUri(original.id, imagePath);
+      expect(await fileSystem.readAsStringAsync(cachedUri)).toBe('old-image');
+
+      mockFiles.set('file:///cache/replacement.jpg', 'new-image');
+      await service.runExclusiveOperation('测试恢复图片缓存', async mutation => {
+        const stagingRoot = await mutation.beginStagedRestore();
+        const stagedDir = `${stagingRoot}/${original.id}`;
+        await fileSystem.makeDirectoryAsync(`${stagedDir}/images`, { intermediates: true });
+        await cryptoService.encryptFile('file:///cache/replacement.jpg', `${stagedDir}/images/original_0.jpg.enc`);
+        await mutation.writeRestoredTicketMetadata(stagedDir, { ...original, title: '恢复后的私密票据' });
+        await mutation.publishStagedRestores(stagingRoot, [original.id]);
+      });
+
+      expect((await fileSystem.getInfoAsync(cachedUri)).exists).toBe(false);
+      const refreshedUri = await service.resolveTicketImageUri(original.id, imagePath);
+      expect(await fileSystem.readAsStringAsync(refreshedUri)).toBe('new-image');
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '私密图片缓存租约期间锁定清理延后，释放后立即删除明文',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      const cachePath = 'file:///cache/TicketManager-private/guest/active/image.jpg';
+      mockEnsureDir('file:///cache/TicketManager-private/guest/active');
+      mockFiles.set(cachePath, 'plaintext');
+      service.retainPrivateImageCache();
+      try {
+        await service.clearPrivateImageCache();
+        expect(mockFiles.has(cachePath)).toBe(true);
+      } finally {
+        await service.releasePrivateImageCache();
+      }
+      expect(mockFiles.has(cachePath)).toBe(false);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
     '并发启动：多界面同时触发 initialize/getTickets 不死锁',
     async () => {
       await seedLegacyData();
@@ -521,6 +777,72 @@ describe('启动链集成（内存文件系统）', () => {
   );
 
   it(
+    '用户切换等待进行中的公共读取，完成后才发布新目录',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      await service.getSettings();
+      let releaseRead!: () => void;
+      const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
+      const getSettingsImplementation = (service as any).getSettingsInternal.bind(service);
+      const readSpy = jest.spyOn(service as any, 'getSettingsInternal').mockImplementation(async () => {
+        await readGate;
+        return getSettingsImplementation();
+      });
+
+      const reading = service.getSettings();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const switching = service.setOwnerId('user-a');
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(service.getOwnerId()).toBe('guest');
+
+      releaseRead();
+      await reading;
+      await switching;
+      readSpy.mockRestore();
+      expect(service.getOwnerId()).toBe('user-a');
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '统一存储用户切换期间公共读取等待切换完成，不混用新旧设置',
+    async () => {
+      const { UnifiedStorageService } = await freshModules();
+      const { localTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const storage = new UnifiedStorageService();
+      await storage.setCurrentUser('user-a');
+      await storage.updateSettings({ avatar: 'user-a-avatar' });
+      let releaseSwitch!: () => void;
+      const switchGate = new Promise<void>(resolve => { releaseSwitch = resolve; });
+      const setOwnerImplementation = localTicketService.setOwnerId.bind(localTicketService);
+      const switchSpy = jest.spyOn(localTicketService, 'setOwnerId').mockImplementation(async (ownerId: string) => {
+        await switchGate;
+        await setOwnerImplementation(ownerId);
+      });
+
+      const switching = storage.setCurrentUser('guest');
+      await new Promise<void>(resolve => setImmediate(resolve));
+      let readSettled = false;
+      const reading = storage.getSettings().then(
+        value => { readSettled = true; return value; },
+        error => { readSettled = true; throw error; },
+      );
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(readSettled).toBe(false);
+      expect(storage.getCurrentOwnerId()).toBe('user-a');
+
+      releaseSwitch();
+      await switching;
+      const settings = await reading;
+      switchSpy.mockRestore();
+      expect(storage.getCurrentOwnerId()).toBe('guest');
+      expect(settings.avatar).not.toBe('user-a-avatar');
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
     '索引写入中断：正式文件缺失时优先从 .tmp 恢复而非重置为空',
     async () => {
       const root = 'file:///docs/TicketManager';
@@ -606,7 +928,11 @@ describe('启动链集成（内存文件系统）', () => {
 
       const { localTicketService } = require('./LocalTicketService');
       const index = await localTicketService.getTicketIndex();
-      expect(index.tickets.find((t: { id: string }) => t.id === 't-priv')?.isPrivate).toBe(true);
+      const privateIndexItem = index.tickets.find((t: { id: string }) => t.id === 't-priv')?.isPrivate;
+      expect(privateIndexItem).toBe(true);
+      const privateItem = index.tickets.find((t: { id: string }) => t.id === 't-priv');
+      expect(privateItem).not.toHaveProperty('tagRefs');
+      expect(privateItem).not.toHaveProperty('collectionName');
     },
     TEST_TIMEOUT,
   );
@@ -648,6 +974,67 @@ describe('启动链集成（内存文件系统）', () => {
         await mutation.createTag('嵌套写入');
       })).resolves.toBeUndefined();
       expect(writeSpy).toHaveBeenCalledTimes(2);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '独占操作阻塞外部票据读取，内部读取复用门禁不会死锁',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      const ticket = await service.createTicket({ title: '读取门禁票据' }, []);
+      let release!: () => void;
+      let markExclusiveStarted!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const exclusiveStarted = new Promise<void>(resolve => { markExclusiveStarted = resolve; });
+      const exclusive = service.runExclusiveOperation('备份', async mutation => {
+        markExclusiveStarted();
+        expect((await mutation.getTicket(ticket.id))?.title).toBe('读取门禁票据');
+        await gate;
+      });
+      await exclusiveStarted;
+      let settled = false;
+      const externalRead = service.getTicket(ticket.id).then(result => {
+        settled = true;
+        return result;
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      release();
+      await expect(externalRead).resolves.toMatchObject({ title: '读取门禁票据' });
+      await exclusive;
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '独占操作等待已经开始的票据读取结束',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      const ticket = await service.createTicket({ title: '在途读取票据' }, []);
+      let releaseRead!: () => void;
+      let markReadStarted!: () => void;
+      const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
+      const readStarted = new Promise<void>(resolve => { markReadStarted = resolve; });
+      const originalRead = (service as any).readTicketMetadata.bind(service);
+      jest.spyOn(service as any, 'readTicketMetadata').mockImplementation(async (...args: unknown[]) => {
+        markReadStarted();
+        await readGate;
+        return originalRead(...args);
+      });
+      const read = service.getTicket(ticket.id);
+      await readStarted;
+      let exclusiveStarted = false;
+      const exclusive = service.runExclusiveOperation('恢复', async () => {
+        exclusiveStarted = true;
+      });
+      await Promise.resolve();
+      expect(exclusiveStarted).toBe(false);
+      releaseRead();
+      await Promise.all([read, exclusive]);
+      expect(exclusiveStarted).toBe(true);
     },
     TEST_TIMEOUT,
   );
@@ -826,6 +1213,258 @@ describe('启动链集成（内存文件系统）', () => {
       await service.updateCollection(collection.id, '新合集');
 
       expect((await service.getTicket(ticket.id))?.collectionName).toBe('新合集');
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '存在未结算恢复日志时拒绝开始第二次恢复，保护 previous 原件',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      let stagingRoot = '';
+      await service.runExclusiveOperation('第一次恢复', async mutation => {
+        stagingRoot = await mutation.beginStagedRestore();
+      });
+
+      await expect(service.runExclusiveOperation('第二次恢复', async mutation => {
+        await mutation.beginStagedRestore();
+      })).rejects.toThrow('存在尚未结算的恢复日志');
+      expect(JSON.parse(mockFiles.get('file:///docs/TicketManager/.restore-journal.json')!).stagingRoot).toBe(stagingRoot);
+      expect(mockDirs.has(stagingRoot)).toBe(true);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '公开转私密提交失败时索引已遮蔽，不残留标题和缩略图',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const { unlockPrivacySession } = require('../security/PrivacySession') as typeof import('../security/PrivacySession');
+      const service = new LocalTicketService();
+      const ticket = await service.createTicket({ title: '敏感标题', ticketDate: '2026-01-01' }, []);
+      unlockPrivacySession();
+      jest.spyOn(service as any, 'writeTicketMetadata').mockRejectedValue(new Error('模拟私密元数据提交失败'));
+
+      await expect(service.updateTicket(ticket.id, { isPrivate: true })).rejects.toThrow('模拟私密元数据提交失败');
+      const item = (await service.getTicketIndex()).tickets.find(entry => entry.id === ticket.id);
+      expect(item).toMatchObject({ title: '私密票据', isPrivate: true, metadataPending: true });
+      expect(item?.ticketDate).toBeNull();
+      expect(item?.thumbnailPath).toBeUndefined();
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '启动时按 meta.enc 修复隐私标记冲突并清除上一进程明文缓存',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const { unlockPrivacySession } = require('../security/PrivacySession') as typeof import('../security/PrivacySession');
+      const service = new LocalTicketService();
+      unlockPrivacySession();
+      const ticket = await service.createTicket({ title: '私密标题', isPrivate: true }, []);
+      const index = JSON.parse(mockFiles.get('file:///docs/TicketManager/tickets/index.json')!);
+      index.tickets[0] = { ...index.tickets[0], title: ticket.title, isPrivate: false, metadataPending: false };
+      mockFiles.set('file:///docs/TicketManager/tickets/index.json', JSON.stringify(index));
+      const cacheFile = `file:///cache/TicketManager-private/guest/active/${ticket.id}/original.jpg`;
+      mockEnsureDir('file:///cache/TicketManager-private/guest');
+      mockFiles.set(cacheFile, 'plaintext');
+
+      const restarted = new LocalTicketService();
+      await restarted.initialize();
+      const repaired = (await restarted.getTicketIndex()).tickets.find(item => item.id === ticket.id);
+      expect(repaired).toMatchObject({ title: '私密票据', isPrivate: true, metadataPending: true });
+      expect(mockFiles.has(cacheFile)).toBe(false);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '恢复元数据先记录日志，写入失败后启动仍能识别并清理副作用',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      const collectionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      await service.initialize();
+      let stagingRoot = '';
+      const writeImplementation = (service as any).writeJsonFile.bind(service);
+      const writeSpy = jest.spyOn(service as any, 'writeJsonFile').mockImplementation(async (path: string, data: unknown) => {
+        if (path.endsWith('/collections.json')) throw new Error('模拟合集写入失败');
+        return writeImplementation(path, data);
+      });
+
+      await expect(service.runExclusiveOperation('测试恢复日志顺序', async mutation => {
+        stagingRoot = await mutation.beginStagedRestore();
+        await mutation.createCollection('未完成的合集', undefined, stagingRoot, collectionId);
+      })).rejects.toThrow('模拟合集写入失败');
+      writeSpy.mockRestore();
+
+      const journal = JSON.parse(mockFiles.get('file:///docs/TicketManager/.restore-journal.json')!);
+      expect(journal.createdCollectionIds).toContain(collectionId);
+      const restarted = new LocalTicketService();
+      expect((await restarted.getCollections()).some(item => item.id === collectionId)).toBe(false);
+      expect(mockFiles.has('file:///docs/TicketManager/.restore-journal.json')).toBe(false);
+      expect(mockDirs.has(stagingRoot)).toBe(false);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '普通恢复回滚按新建 ID 精确清理，不按标签名称改写其他票据',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      const existingTag = await service.createTag('原有标签');
+      const existingTicket = await service.createTicket({ title: '原有票据', tags: [existingTag.name] }, []);
+      let stagingRoot = '';
+      let createdTagId = '';
+      await service.runExclusiveOperation('测试精确回滚', async mutation => {
+        stagingRoot = await mutation.beginStagedRestore();
+        await mutation.createCollection('临时合集', undefined, stagingRoot);
+        const { tag } = await mutation.ensureTagForRestore('临时标签', undefined, stagingRoot);
+        createdTagId = tag.id;
+      });
+      const referencingTicket = await service.createTicket({ title: '引用临时标签的票据', tags: ['临时标签'] }, []);
+
+      await service.runExclusiveOperation('回滚测试恢复', async mutation => {
+        await mutation.rollbackStagedRestore(stagingRoot);
+      });
+
+      expect((await service.getCollections()).some(item => item.name === '临时合集')).toBe(false);
+      expect((await service.getTags()).some(item => item.id === createdTagId)).toBe(false);
+      expect((await service.getTicket(referencingTicket.id))?.tags).toEqual(['临时标签']);
+      expect((await service.getTicket(existingTicket.id))?.tags).toEqual(['原有标签']);
+      expect(mockFiles.has('file:///docs/TicketManager/.restore-journal.json')).toBe(false);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '恢复暂存阶段崩溃后启动清理暂存副本并保留原有数据',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      const original = await service.createTicket({ title: '原有票据' }, []);
+      let stagingRoot = '';
+      let collectionId = '';
+      let tagId = '';
+      await service.runExclusiveOperation('测试暂存恢复', async mutation => {
+        stagingRoot = await mutation.beginStagedRestore();
+        const collection = await mutation.createCollection('中断恢复临时合集');
+        const tag = await mutation.createTag('中断恢复临时标签');
+        collectionId = collection.id;
+        tagId = tag.id;
+        await mutation.recordStagedRestoreSideEffects(stagingRoot, [collectionId], [tagId]);
+        const stagedDir = `${stagingRoot}/${original.id}`;
+        mockEnsureDir(stagedDir);
+        mockFiles.set(`${stagedDir}/meta.json`, JSON.stringify({ ...original, title: '未发布副本' }));
+      });
+
+      const restarted = new LocalTicketService();
+      expect((await restarted.getTicket(original.id))?.title).toBe('原有票据');
+      expect(mockDirs.has(stagingRoot)).toBe(false);
+      expect(mockFiles.has('file:///docs/TicketManager/.restore-journal.json')).toBe(false);
+      expect((await restarted.getCollections()).some(item => item.id === collectionId)).toBe(false);
+      expect((await restarted.getTags()).some(item => item.id === tagId)).toBe(false);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '恢复发布阶段崩溃后启动回滚已替换票据并删除未发布新票',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      const original = await service.createTicket({ title: '崩溃前票据' }, []);
+      const restored = { ...original, title: '已发布但未结算' };
+      const added = { ...original, id: 'restored-new-ticket', title: '不应保留的新票' };
+      let stagingRoot = '';
+      await service.runExclusiveOperation('测试发布恢复', async mutation => {
+        stagingRoot = await mutation.beginStagedRestore();
+        for (const ticket of [restored, added]) {
+          const stagedDir = `${stagingRoot}/${ticket.id}`;
+          mockEnsureDir(stagedDir);
+          mockFiles.set(`${stagedDir}/meta.json`, JSON.stringify(ticket));
+        }
+      });
+      const previousDir = `${stagingRoot}/previous/${original.id}`;
+      const activeDir = `file:///docs/TicketManager/tickets/${original.id}`;
+      await require('expo-file-system/legacy').moveAsync({ from: activeDir, to: previousDir });
+      await require('expo-file-system/legacy').moveAsync({
+        from: `${stagingRoot}/${original.id}`,
+        to: activeDir,
+      });
+      await require('expo-file-system/legacy').moveAsync({
+        from: `${stagingRoot}/${added.id}`,
+        to: `file:///docs/TicketManager/tickets/${added.id}`,
+      });
+      mockFiles.set('file:///docs/TicketManager/.restore-journal.json', JSON.stringify({
+        version: 1,
+        phase: 'publishing',
+        stagingRoot,
+        tickets: [
+          { ticketId: original.id, hadPreviousTicket: true },
+          { ticketId: added.id, hadPreviousTicket: false },
+        ],
+        createdCollectionIds: [],
+        createdTagIds: [],
+        updatedAt: new Date().toISOString(),
+      }));
+      const index = JSON.parse(mockFiles.get('file:///docs/TicketManager/tickets/index.json')!);
+      index.tickets = [
+        { ...index.tickets[0], id: added.id, title: added.title },
+        { ...index.tickets[0], title: restored.title },
+      ];
+      mockFiles.set('file:///docs/TicketManager/tickets/index.json', JSON.stringify(index));
+      jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+      const restarted = new LocalTicketService();
+      expect((await restarted.getTicket(original.id))?.title).toBe('崩溃前票据');
+      expect(await restarted.getTicket(added.id)).toBeNull();
+      const repairedIndex = await restarted.getTicketIndex();
+      expect(repairedIndex.tickets.map(item => item.id)).toEqual([original.id]);
+      expect(repairedIndex.tickets[0].title).toBe('崩溃前票据');
+      expect(mockDirs.has(stagingRoot)).toBe(false);
+      expect(mockFiles.has('file:///docs/TicketManager/.restore-journal.json')).toBe(false);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '启动回滚无法完成时拒绝继续初始化并保留恢复现场',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      const original = await service.createTicket({ title: '必须保留的旧票' }, []);
+      let stagingRoot = '';
+      await service.runExclusiveOperation('测试回滚失败', async mutation => {
+        stagingRoot = await mutation.beginStagedRestore();
+      });
+      const activeDir = `file:///docs/TicketManager/tickets/${original.id}`;
+      const previousDir = `${stagingRoot}/previous/${original.id}`;
+      const fileSystem = require('expo-file-system/legacy');
+      await fileSystem.makeDirectoryAsync(`${stagingRoot}/previous`, { intermediates: true });
+      await fileSystem.moveAsync({ from: activeDir, to: previousDir });
+      mockFiles.set('file:///docs/TicketManager/.restore-journal.json', JSON.stringify({
+        version: 1,
+        phase: 'publishing',
+        stagingRoot,
+        tickets: [{ ticketId: original.id, hadPreviousTicket: true }],
+        createdCollectionIds: [],
+        createdTagIds: [],
+        updatedAt: new Date().toISOString(),
+      }));
+      const moveImplementation = fileSystem.moveAsync.getMockImplementation();
+      jest.spyOn(fileSystem, 'moveAsync').mockImplementation(async ({ from, to }: { from: string; to: string }) => {
+        if (from === previousDir && to === activeDir) throw new Error('模拟回滚移动失败');
+        return moveImplementation({ from, to });
+      });
+      jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      const restarted = new LocalTicketService();
+      await expect(restarted.getTicketIndex()).rejects.toThrow('无法安全回滚');
+      expect(mockDirs.has(previousDir)).toBe(true);
+      expect(mockFiles.has('file:///docs/TicketManager/.restore-journal.json')).toBe(true);
     },
     TEST_TIMEOUT,
   );

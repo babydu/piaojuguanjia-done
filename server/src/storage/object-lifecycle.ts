@@ -64,6 +64,31 @@ export async function recordUploadedObject(
   }
 }
 
+export async function removeUploadedObject(
+  pool: Pool,
+  userId: string,
+  objectKey: string,
+): Promise<void> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      'DELETE FROM storage_delete_outbox WHERE user_id = $1 AND object_key = $2',
+      [userId, objectKey],
+    );
+    await client.query(
+      'DELETE FROM storage_objects WHERE user_id = $1 AND object_key = $2',
+      [userId, objectKey],
+    );
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 export async function refreshUserStorageUsage(client: Pool | PoolClient, userId: string): Promise<void> {
   await client.query(
     `UPDATE users

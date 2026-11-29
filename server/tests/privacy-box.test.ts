@@ -4,6 +4,7 @@ import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { after, before, mock, test } from 'node:test';
 import { generateToken } from '../src/middleware/auth.js';
+import { issuePrivacyAccessToken } from '../src/services/privacy-access.js';
 
 const state = {
   allowPrivateCloudStorage: true,
@@ -78,6 +79,7 @@ const { default: ticketsRouter } = await import('../src/routes/tickets.js');
 let server: ReturnType<express.Express['listen']>;
 let baseUrl: string;
 const token = generateToken('user-a');
+const privacyToken = issuePrivacyAccessToken('user-a');
 
 before(async () => {
   const app = express();
@@ -110,10 +112,18 @@ test('trash hides private tickets without explicit authorization', async () => {
   assert.ok(state.rawQueries.some((sql) => sql.includes('t.is_private = false OR $3::boolean = true')));
 });
 
+test('privacy-box rejects a valid login token without privacy unlock', async () => {
+  state.allowPrivateCloudStorage = true;
+  const response = await fetch(`${baseUrl}/tickets/privacy-box`, { headers: { Authorization: `Bearer ${token}` } });
+  const body = await response.json() as any;
+  assert.equal(response.status, 403);
+  assert.equal(body.code, 'PRIVACY_ACCESS_REQUIRED');
+});
+
 test('privacy-box excludes recycled tickets and states that cloud storage is not E2EE', async () => {
   state.allowPrivateCloudStorage = true;
   state.recycledIds = new Set(['recycled-private']);
-  const response = await fetch(`${baseUrl}/tickets/privacy-box`, { headers: { Authorization: `Bearer ${token}` } });
+  const response = await fetch(`${baseUrl}/tickets/privacy-box`, { headers: { Authorization: `Bearer ${token}`, 'X-Privacy-Token': privacyToken } });
   const body = await response.json() as any;
   assert.equal(response.status, 200);
   assert.deepEqual(body.tickets.map((ticket: { id: string }) => ticket.id), ['visible-private']);
@@ -123,7 +133,7 @@ test('privacy-box excludes recycled tickets and states that cloud storage is not
 
 test('privacy-box requires explicit private cloud storage authorization', async () => {
   state.allowPrivateCloudStorage = false;
-  const response = await fetch(`${baseUrl}/tickets/privacy-box`, { headers: { Authorization: `Bearer ${token}` } });
+  const response = await fetch(`${baseUrl}/tickets/privacy-box`, { headers: { Authorization: `Bearer ${token}`, 'X-Privacy-Token': privacyToken } });
   const body = await response.json() as any;
   assert.equal(response.status, 403);
   assert.equal(body.code, 'PRIVATE_CLOUD_STORAGE_DISABLED');

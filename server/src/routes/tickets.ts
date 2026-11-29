@@ -10,6 +10,7 @@ import { uploadLimiter } from "../middleware/rate-limit.js";
 import { getPool } from "../storage/database/postgres-client.js";
 import { linkTicketStorageObjects, recordUploadedObject, refreshUserStorageUsage, StorageQuotaExceededError } from '../storage/object-lifecycle.js';
 import { inspectImageBuffer, ImageValidationError } from '../utils/image-security.js';
+import { hasValidPrivacyAccess, requirePrivacyAccess } from '../services/privacy-access.js';
 
 console.log('[TICKETS] tickets.ts 模块已加载，路由定义加载中...');
 
@@ -297,6 +298,10 @@ router.post("/", authMiddleware, async (req: Request, res: Response) => {
       if (preferences.cloudBackup !== true) {
         await transaction.query("ROLLBACK");
         return res.status(403).json({ error: "请先在设置中开启云端备份后再保存到云端" });
+      }
+      if (isPrivate === true && !hasValidPrivacyAccess(req)) {
+        await transaction.query("ROLLBACK");
+        return res.status(403).json({ error: "请先验证隐私箱密码", code: "PRIVACY_ACCESS_REQUIRED" });
       }
       if (isPrivate === true && preferences.allowPrivateCloudStorage !== true) {
         await transaction.query("ROLLBACK");
@@ -943,7 +948,7 @@ router.get("/stats", authMiddleware, async (req: Request, res: Response) => {
 // ============================================================
 console.log('[TICKETS] 即将注册 /privacy-box 路由');
 
-router.get("/privacy-box", authMiddleware, async (req: Request, res: Response) => {
+router.get("/privacy-box", authMiddleware, requirePrivacyAccess, async (req: Request, res: Response) => {
   console.log('[PRIVACY-BOX-DEBUG] 请求已到达 /privacy-box 路由');
   try {
     const userId = getAuthenticatedUserId(req);
@@ -1167,6 +1172,9 @@ router.get("/:id", authMiddleware, async (req: Request, res: Response) => {
     }
 
     if (ticket.is_private) {
+      if (!hasValidPrivacyAccess(req)) {
+        return res.status(403).json({ error: "请先验证隐私箱密码", code: "PRIVACY_ACCESS_REQUIRED" });
+      }
       const preferences = await getUserPreferences(req, client);
       if (preferences?.allowPrivateCloudStorage !== true) {
         return res.status(403).json({
@@ -1304,6 +1312,10 @@ router.put("/:id", authMiddleware, async (req: Request, res: Response) => {
         await transaction.query("ROLLBACK");
         return res.status(403).json({ error: "请先在设置中开启云端备份后再更新云端票据" });
       }
+      if ((tickets[0].is_private || isPrivate === true) && !hasValidPrivacyAccess(req)) {
+        await transaction.query("ROLLBACK");
+        return res.status(403).json({ error: "请先验证隐私箱密码", code: "PRIVACY_ACCESS_REQUIRED" });
+      }
       if ((tickets[0].is_private || isPrivate === true) && preferences.allowPrivateCloudStorage !== true) {
         await transaction.query("ROLLBACK");
         return res.status(403).json({ error: "私密票据的云端存储尚未获得授权" });
@@ -1401,6 +1413,10 @@ router.delete("/:id", authMiddleware, async (req: Request, res: Response) => {
         await transaction.query("ROLLBACK");
         return res.status(404).json({ error: "票据不存在" });
       }
+      if (rows[0].is_private && !hasValidPrivacyAccess(req)) {
+        await transaction.query("ROLLBACK");
+        return res.status(403).json({ error: "请先验证隐私箱密码", code: "PRIVACY_ACCESS_REQUIRED" });
+      }
       if (rows[0].is_private && users[0].preferences?.allowPrivateCloudStorage !== true) {
         await transaction.query("ROLLBACK");
         return res.status(403).json({ error: "私密票据的云端存储尚未获得授权" });
@@ -1452,6 +1468,10 @@ router.post("/:id/restore", authMiddleware, async (req: Request, res: Response) 
         await transaction.query("ROLLBACK");
         return res.status(404).json({ error: "票据不在回收站中" });
       }
+      if (rows[0].is_private && !hasValidPrivacyAccess(req)) {
+        await transaction.query("ROLLBACK");
+        return res.status(403).json({ error: "请先验证隐私箱密码", code: "PRIVACY_ACCESS_REQUIRED" });
+      }
       if (rows[0].is_private && users[0].preferences?.allowPrivateCloudStorage !== true) {
         await transaction.query("ROLLBACK");
         return res.status(403).json({ error: "私密票据的云端存储尚未获得授权" });
@@ -1495,6 +1515,10 @@ router.delete("/:id/permanent", authMiddleware, async (req: Request, res: Respon
     if (tickets.length !== 1) {
       await transaction.query("ROLLBACK");
       return res.status(404).json({ error: "票据不在回收站中或无权删除" });
+    }
+    if (tickets[0].is_private && !hasValidPrivacyAccess(req)) {
+      await transaction.query("ROLLBACK");
+      return res.status(403).json({ error: "请先验证隐私箱密码", code: "PRIVACY_ACCESS_REQUIRED" });
     }
     if (tickets[0].is_private && tickets[0].preferences?.allowPrivateCloudStorage !== true) {
       await transaction.query("ROLLBACK");

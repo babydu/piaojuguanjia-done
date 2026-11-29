@@ -36,7 +36,7 @@ function createTransporter() {
       user: config.user,
       pass: config.pass,
     },
-  } as nodemailer.TransportOptions);
+  });
 }
 
 // 反馈邮件接口

@@ -51,6 +51,9 @@ test('JWT middleware rejects malformed userId payloads and missing tokens', asyn
       const response = await fetch(`${baseUrl}/protected`, { headers: { Authorization: `Bearer ${token}` } });
       assert.equal(response.status, 401, `payload ${JSON.stringify(userId)} should be rejected`);
     }
+    const legacyToken = jwt.sign({ userId: 'user-a' }, 'ticketkeeper-jwt-secret-key-change-in-production');
+    const legacyResponse = await fetch(`${baseUrl}/protected`, { headers: { Authorization: `Bearer ${legacyToken}` } });
+    assert.equal(legacyResponse.status, 401);
     const response = await fetch(`${baseUrl}/protected`, { headers: { Authorization: `Bearer ${generateToken('user-a')}` } });
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { userId: 'user-a' });

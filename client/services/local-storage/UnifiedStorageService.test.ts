@@ -22,6 +22,9 @@ jest.mock('./LocalTicketService', () => ({
     updateSettings: jest.fn(),
     cleanExpiredTrash: jest.fn(),
     getSettings: jest.fn(),
+    setOwnerId: jest.fn(async () => undefined),
+    getOwnerId: jest.fn(() => 'guest'),
+    getStorageStats: jest.fn(async () => ({ ticketCount: 0, totalImages: 0, estimatedSize: 0 })),
     getTickets: jest.fn(),
     getTicket: jest.fn(),
     createTicket: jest.fn(),
@@ -87,6 +90,20 @@ describe('UnifiedStorageService 本地优先入口', () => {
     expect(mockLocalTicketService.getCollections).toHaveBeenCalled();
     expect(mockLocalTicketService.getTags).toHaveBeenCalled();
     expect(mockLocalTicketService.searchTickets).toHaveBeenCalledWith('票据');
+  });
+
+  it('存储统计等待用户切换完成后才读取新 owner', async () => {
+    const service = new UnifiedStorageService();
+    await service.initialize();
+    mockLocalTicketService.getOwnerId.mockReturnValue('user-a');
+
+    const switching = service.setCurrentUser('user-a');
+    await service.getStorageStats();
+    await switching;
+
+    expect(mockLocalTicketService.setOwnerId).toHaveBeenCalledWith('user-a');
+    expect(mockLocalTicketService.setOwnerId.mock.invocationCallOrder[0])
+      .toBeLessThan(mockLocalTicketService.getStorageStats.mock.invocationCallOrder[0]);
   });
 
   it('保存 LLM 配置时跳过未启用 WebDAV 的空白草稿校验', async () => {

@@ -5,7 +5,8 @@ import { generateCode, storeCode, verifyCode } from "../services/verification-co
 import { isSmsConfigured, isDevelopmentSmsCodeEnabled, sendSmsVerificationCode } from "../services/sms.js";
 import { mergeUserPreferences } from "../services/user-preferences.js";
 import { authMiddleware, getAuthenticatedUserId } from "../middleware/auth.js";
-import { passwordResetLimiter, verificationCodeLimiter } from "../middleware/rate-limit.js";
+import { passwordResetLimiter, privacyPasswordLimiter, verificationCodeLimiter } from "../middleware/rate-limit.js";
+import { issuePrivacyAccessToken } from "../services/privacy-access.js";
 import crypto from "crypto";
 import { logger, maskPhone } from "../utils/logger.js";
 
@@ -62,10 +63,7 @@ function verifyPasswordHash(password: string, storedHash: string): boolean {
     // 解析存储的哈希格式
     const parts = storedHash.split('$');
     if (parts.length !== 3) {
-      // 兼容旧格式（简单 SHA256）
-      const oldSecret = 'default-secret-key';
-      const oldHash = crypto.createHash('sha256').update(password + oldSecret).digest('hex');
-      return oldHash === storedHash;
+      return false;
     }
     
     const [salt, iterationsStr, hash] = parts;
@@ -218,8 +216,8 @@ router.post("/privacy-password", authMiddleware, async (req: Request, res: Respo
     const userId = getAuthenticatedUserId(req);
     const { password, oldPassword, passwordHint } = req.body;
 
-    if (!password || password.length < 4) {
-      return res.status(400).json({ error: "密码长度至少4位" });
+    if (typeof password !== 'string' || password.length < 12 || password.length > 128) {
+      return res.status(400).json({ error: "密码长度需为12-128位" });
     }
 
     // 提示语长度限制
@@ -285,12 +283,12 @@ router.post("/privacy-password", authMiddleware, async (req: Request, res: Respo
  * POST /api/v1/settings/privacy-password/verify
  * Body: { password: string }
  */
-router.post("/privacy-password/verify", authMiddleware, async (req: Request, res: Response) => {
+router.post("/privacy-password/verify", authMiddleware, privacyPasswordLimiter, async (req: Request, res: Response) => {
   try {
     const userId = getAuthenticatedUserId(req);
     const { password } = req.body;
 
-    if (!password) {
+    if (typeof password !== 'string' || !password || password.length > 128) {
       return res.status(400).json({ error: "请输入密码" });
     }
 
@@ -316,6 +314,7 @@ router.post("/privacy-password/verify", authMiddleware, async (req: Request, res
       success: true, 
       valid: isValid,
       message: isValid ? "验证成功" : "密码错误",
+      privacyToken: isValid ? issuePrivacyAccessToken(userId) : undefined,
       passwordHint: !isValid ? user.passwordHint : undefined, // 验证失败时返回提示语
     });
   } catch (error) {

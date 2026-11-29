@@ -12,6 +12,7 @@ import com.facebook.react.ReactHost
 import com.facebook.react.common.ReleaseLevel
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint
 import com.facebook.react.defaults.DefaultReactNativeHost
+import com.ticketkeeper.app.pdf.PdfDocumentPackage
 
 import expo.modules.ApplicationLifecycleDispatcher
 import expo.modules.ReactNativeHostWrapper
@@ -25,6 +26,7 @@ class MainApplication : Application(), ReactApplication {
             PackageList(this).packages.apply {
               add(LocalMlKitOcrPackage())
               add(PerspectiveImagePackage())
+              add(PdfDocumentPackage())
             }
 
           override fun getJSMainModuleName(): String = ".expo/.virtual-metro-entry"

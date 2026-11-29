@@ -86,7 +86,7 @@ export const createStyles = (theme: Theme) => {
       marginTop: Spacing.lg,
     },
     primaryButtonText: {
-      color: '#FFFFFF',
+      color: theme.buttonPrimaryText,
       fontSize: 16,
       fontWeight: '600',
     },

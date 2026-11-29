@@ -3,5 +3,5 @@
  */
 
 export * from './types';
-export { LocalTicketService, localTicketService } from './LocalTicketService';
+export { LocalTicketService, localTicketService, type BatchDeleteResult, type LocalTicketMutationContext } from './LocalTicketService';
 export { UnifiedStorageService, unifiedStorageService } from './UnifiedStorageService';

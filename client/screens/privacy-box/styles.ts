@@ -73,7 +73,7 @@ export const createStyles = (theme: Theme) => {
     },
 
     buttonText: {
-      color: '#FFFFFF',
+      color: theme.buttonPrimaryText,
       fontSize: 16,
       fontWeight: '600',
     },

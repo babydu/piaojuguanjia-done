@@ -10,20 +10,23 @@ export const createStyles = (theme: Theme) => {
       alignItems: 'center',
       justifyContent: 'space-between',
       paddingHorizontal: Spacing.md,
-      paddingVertical: Spacing.sm,
       backgroundColor: theme.backgroundRoot,
       height: 52,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: theme.borderLight,
     },
     leftSection: {
-      width: 60,
+      width: 48,
       alignItems: 'flex-start',
     },
     centerSection: {
       flex: 1,
+      minWidth: 0,
       alignItems: 'center',
     },
     rightSection: {
-      width: 60,
+      width: 80,
+      flexShrink: 0,
       alignItems: 'flex-end',
       flexDirection: 'row',
       justifyContent: 'flex-end',
@@ -50,17 +53,18 @@ export const createStyles = (theme: Theme) => {
       resizeMode: 'cover',
     },
     // Back Button
-    backButton: {
+    iconButton: {
       width: 36,
       height: 36,
       justifyContent: 'center',
       alignItems: 'center',
-      backgroundColor: theme.backgroundDefault,
+      backgroundColor: theme.backgroundTertiary,
       borderRadius: BorderRadius.full,
     },
     // Logo
     logo: {
       flexDirection: 'row',
+      flexShrink: 1,
       alignItems: 'center',
       gap: Spacing.sm,
     },
@@ -73,23 +77,15 @@ export const createStyles = (theme: Theme) => {
       alignItems: 'center',
     },
     logoText: {
+      flexShrink: 1,
       fontWeight: '600',
     },
     // Menu Button
-    menuButton: {
-      width: 36,
-      height: 36,
-      justifyContent: 'center',
-      alignItems: 'center',
-      backgroundColor: theme.backgroundDefault,
-      borderRadius: BorderRadius.full,
-    },
     
-    // Modal - 实心背景
+    // Modal
     modalOverlay: {
       flex: 1,
       flexDirection: 'row',
-      backgroundColor: theme.backgroundRoot,  // 实心背景，不透明
     },
     modalDismissArea: {
       flex: 1,
@@ -102,9 +98,9 @@ export const createStyles = (theme: Theme) => {
       borderLeftColor: theme.borderLight,
       shadowColor: '#000',
       shadowOffset: { width: -4, height: 0 },
-      shadowOpacity: 0.1,
-      shadowRadius: 12,
-      elevation: 8,
+      shadowOpacity: 0.16,
+      shadowRadius: 18,
+      elevation: 12,
     },
     closeButton: {
       position: 'absolute',
@@ -143,7 +139,12 @@ export const createStyles = (theme: Theme) => {
       alignItems: 'center',
       paddingHorizontal: Spacing.lg,
       paddingVertical: Spacing.md + 2,
+      marginHorizontal: Spacing.md,
+      borderRadius: BorderRadius.md,
       gap: Spacing.md,
+    },
+    menuItemText: {
+      flex: 1,
     },
     menuItemIcon: {
       width: 36,

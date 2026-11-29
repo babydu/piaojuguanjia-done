@@ -97,14 +97,20 @@ test("tenant migration refuses to orphan irreconcilable storage references", () 
   assert.doesNotMatch(migration, /DELETE FROM ticket_storage_objects tso USING/);
 });
 
-test("Android Release requires an explicit signing key and uses the next version code", () => {
+test("Android Release requires an explicit signing key and consistent version metadata", () => {
   const gradle = readFileSync(join(repositoryRoot, "client/android/app/build.gradle"), "utf8");
+  const appConfig = readFileSync(join(repositoryRoot, "client/app.config.ts"), "utf8");
+  const clientPackage = JSON.parse(readFileSync(join(repositoryRoot, "client/package.json"), "utf8"));
   const mainActivity = readFileSync(
     join(repositoryRoot, "client/android/app/src/main/java/com/ticketkeeper/app/MainActivity.kt"),
     "utf8",
   );
-  assert.match(gradle, /versionCode 3/);
-  assert.match(gradle, /versionName "1\.0\.2"/);
+  const versionCode = gradle.match(/versionCode\s+(\d+)/)?.[1];
+  const versionName = gradle.match(/versionName\s+["']([^"']+)["']/)?.[1];
+  assert.ok(versionCode && Number.isInteger(Number(versionCode)) && Number(versionCode) > 0);
+  assert.ok(versionName);
+  assert.equal(clientPackage.version, versionName);
+  assert.match(appConfig, new RegExp(`"version"\\s*:\\s*"${versionName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`));
   assert.match(gradle, /hasReleaseSigningConfig/);
   assert.match(gradle, /rootProject\.file\(releaseKeystoreFile\)/);
   assert.match(gradle, /throw new GradleException\('Release 构建缺少正式签名配置/);

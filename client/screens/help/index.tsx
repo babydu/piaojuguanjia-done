@@ -178,28 +178,11 @@ export default function HelpScreen() {
           </ThemedView>
         </View>
 
-        {/* 联系方式 */}
-        <View style={styles.section}>
-          <ThemedText style={styles.sectionTitle}>联系我们</ThemedText>
-          <View style={styles.contactList}>
-            <View style={styles.contactItem}>
-              <View style={styles.contactIcon}>
-                <FontAwesome6 name="envelope" size={18} color={theme.primary} />
-              </View>
-              <View style={styles.contactContent}>
-                <ThemedText style={styles.contactLabel}>邮箱</ThemedText>
-                {/* 反馈邮箱：发布前替换为你自己的邮箱地址（原个人邮箱已脱敏） */}
-                <ThemedText style={styles.contactValue}>feedback@example.com</ThemedText>
-              </View>
-            </View>
-          </View>
-        </View>
-
         {/* 提示信息 */}
         <View style={styles.tipSection}>
           <FontAwesome6 name="circle-info" size={14} color={theme.textMuted} />
           <ThemedText style={styles.tipText}>
-            我们会在1-3个工作日内处理您的反馈，如有需要会通过邮箱联系您
+            反馈将通过系统邮件客户端打开，是否发送由你决定；应用不会自动上传反馈内容。
           </ThemedText>
         </View>
       </ScrollView>

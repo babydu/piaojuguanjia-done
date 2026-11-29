@@ -34,7 +34,7 @@ export function AppOperationProvider({ children }: { children: ReactNode }) {
     task: (mutation: LocalTicketMutationContext) => Promise<T>,
   ): Promise<T> => {
     if (activeRef.current) {
-      throw new Error('当前已有备份或恢复操作正在执行，请等待完成');
+      throw new Error('当前已有独占操作正在执行，请等待完成');
     }
 
     activeRef.current = true;
@@ -62,14 +62,24 @@ export function AppOperationProvider({ children }: { children: ReactNode }) {
 
   return (
     <AppOperationContext.Provider value={value}>
-      {children}
+      <View
+        style={styles.content}
+        accessibilityElementsHidden={operation !== null}
+        importantForAccessibility={operation ? 'no-hide-descendants' : 'auto'}
+      >
+        {children}
+      </View>
       {operation && (
         <View
           pointerEvents="auto"
+          accessible
+          accessibilityRole="progressbar"
+          accessibilityViewIsModal
+          accessibilityLiveRegion="polite"
           accessibilityLabel={`${operation.label}中，其他功能暂不可用`}
           style={styles.overlay}
         >
-          <View style={styles.card}>
+          <View accessible={false} style={styles.card}>
             <ActivityIndicator size="large" color="#2563eb" />
             <Text style={styles.title}>{operation.label}</Text>
             <Text style={styles.description}>为防止数据冲突，其他功能暂不可操作</Text>
@@ -89,6 +99,9 @@ export function useAppOperation(): AppOperationContextValue {
 }
 
 const styles = StyleSheet.create({
+  content: {
+    flex: 1,
+  },
   overlay: {
     ...StyleSheet.absoluteFillObject,
     zIndex: 9999,

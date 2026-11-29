@@ -3,19 +3,19 @@ export const Colors = {
     // 淡蓝色风格 - 清新、简洁、现代
     textPrimary: "#1E3A5F", // 深蓝灰 - 主要文本
     textSecondary: "#4A6FA5", // 中蓝色 - 次要文本
-    textMuted: "#7BA3D0", // 浅蓝色 - 辅助文本
-    primary: "#4A90E2", // 主蓝色 - 品牌色
+    textMuted: "#526F8F", // 辅助文本在浅色背景上保持足够对比度
+    primary: "#2F6FBF", // 主蓝色 - 品牌色，白字对比度超过 4.5:1
     accent: "#6CB4EE", // 天空蓝 - 点缀色
     success: "#5CB85C", // 成功绿
-    error: "#E74C3C", // 错误红
-    warning: "#F39C12", // 警告橙
-    backgroundRoot: "#F0F6FF", // 淡蓝白 - 根背景
+    error: "#B42318", // 错误红
+    warning: "#9A6700", // 警告橙
+    backgroundRoot: "#F4F8FD", // 淡蓝白 - 根背景
     backgroundDefault: "#FFFFFF", // 纯白色 - 卡片背景
     backgroundTertiary: "#E8F2FF", // 浅蓝背景 - 去线留白
     buttonPrimaryText: "#FFFFFF", // 按钮文字
-    tabIconSelected: "#4A90E2", // Tab选中色
+    tabIconSelected: "#3D83D4", // Tab选中色
     border: "#D6E4FF", // 边框色 - 淡蓝边框
-    borderLight: "#EBF3FF", // 浅色边框
+    borderLight: "#E5EEF9", // 浅色分隔与边界
   },
   dark: {
     textPrimary: "#E8F2FF",
@@ -24,8 +24,8 @@ export const Colors = {
     primary: "#6CB4EE", // 暗色模式 - 浅蓝色
     accent: "#4A90E2",
     success: "#5CB85C",
-    error: "#E74C3C",
-    warning: "#F39C12", // 警告橙
+    error: "#FFB4AB",
+    warning: "#FAD779",
     backgroundRoot: "#0D1B2A", // 深蓝黑
     backgroundDefault: "#1B2838", // 深蓝灰
     backgroundTertiary: "#243447",

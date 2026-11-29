@@ -9,6 +9,7 @@ import {
   RefreshControl,
   Keyboard,
   Modal,
+  Pressable,
   Alert,
   BackHandler,
   AppState,
@@ -24,14 +25,12 @@ import AppHeader from '@/components/AppHeader';
 import { FilterDropdown } from '@/components/DropdownPicker';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import Toast from 'react-native-toast-message';
-import { 
-  unifiedStorageService, 
-  TicketIndexItem, 
-  LocalTicket,
-} from '@/services/local-storage';
+import { unifiedStorageService } from '@/services/local-storage';
 import { subscribePrivacySession } from '@/services/security/PrivacySession';
+import { useAppOperation } from '@/contexts/AppOperationContext';
 import { parseLocalDate } from '@/utils/dateParser';
 import { createStyles } from './styles';
+import { PressableScale } from '@/components/Motion';
 
 interface Ticket {
   id: string;
@@ -76,6 +75,7 @@ interface Collection {
 
 export default function HomeScreen() {
   const { theme, isDark } = useTheme();
+  const { runExclusive } = useAppOperation();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const router = useSafeRouter();
 
@@ -132,6 +132,7 @@ export default function HomeScreen() {
   // 加载票据列表（使用统一存储服务）
   const fetchTickets = useCallback(async (forceRefresh = false) => {
     const requestId = ++latestTicketRequestRef.current;
+    setIsSearching(false);
     setIsLoading(true);
     
     try {
@@ -159,9 +160,12 @@ export default function HomeScreen() {
           thumbnailUrl: item.thumbnailPath,
           sortOrder: 0,
         }] : [],
-        tags: [],
+        tags: (item.tagRefs ?? []).map(tag => ({ id: tag.id, name: tag.name })),
         ocrText: null,
-        collectionId: null,
+        collectionId: item.collectionId ?? null,
+        collection: item.collectionId && item.collectionName
+          ? { id: item.collectionId, name: item.collectionName }
+          : undefined,
         location: null,
         notes: null,
       }));
@@ -230,9 +234,12 @@ export default function HomeScreen() {
           thumbnailUrl: item.thumbnailPath,
           sortOrder: 0,
         }] : [],
-        tags: [],
+        tags: (item.tagRefs ?? []).map(tag => ({ id: tag.id, name: tag.name })),
         ocrText: null,
-        collectionId: null,
+        collectionId: item.collectionId ?? null,
+        collection: item.collectionId && item.collectionName
+          ? { id: item.collectionId, name: item.collectionName }
+          : undefined,
         location: null,
         notes: null,
         isPrivate: item.isPrivate || false,
@@ -436,7 +443,8 @@ export default function HomeScreen() {
 
   // 批量删除
   const handleBatchDelete = () => {
-    const count = selectedIds.size;
+    const ids = [...selectedIds];
+    const count = ids.length;
     Alert.alert(
       '确认删除',
       `确定要删除选中的 ${count} 张票据吗？\n删除后可在回收站中恢复。`,
@@ -447,22 +455,35 @@ export default function HomeScreen() {
           style: 'destructive',
           onPress: async () => {
             setIsBatchOperating(true);
-            let successCount = 0;
             try {
-              for (const id of selectedIds) {
-                const success = await unifiedStorageService.deleteTicket(id);
-                if (success) successCount++;
+              const result = await runExclusive(
+                '批量删除票据',
+                mutation => mutation.deleteTickets(ids),
+              );
+              if (result.failed.length === 0) {
+                Toast.show({
+                  type: 'success',
+                  text1: '删除成功',
+                  text2: `${result.succeeded.length} 张票据已移入回收站`,
+                  position: 'top',
+                });
+                exitSelectMode();
+              } else {
+                setSelectedIds(new Set(result.failed.map(item => item.id)));
+                Toast.show({
+                  type: 'error',
+                  text1: '部分票据删除失败',
+                  text2: `已删除 ${result.succeeded.length} 张，失败 ${result.failed.length} 张：${result.failed[0].reason}`,
+                  position: 'top',
+                });
               }
-              Toast.show({ 
-                type: 'success', 
-                text1: '删除成功', 
-                text2: `${successCount} 张票据已移入回收站`,
-                position: 'top',
-              });
-              exitSelectMode();
-              fetchTickets();
+              await fetchTickets();
             } catch (error) {
-              Toast.show({ type: 'error', text1: '删除失败' });
+              Toast.show({
+                type: 'error',
+                text1: '删除失败',
+                text2: error instanceof Error ? error.message : '请稍后重试',
+              });
             } finally {
               setIsBatchOperating(false);
             }
@@ -475,9 +496,16 @@ export default function HomeScreen() {
   // 批量备份
   const handleBatchBackup = () => {
     if (selectedIds.size === 0) return;
+    const ids = [...selectedIds];
     exitSelectMode();
-    Toast.show({ type: 'info', text1: '请在备份页创建加密备份' });
-    router.push('/backup');
+    router.push('/backup', { ticketIds: ids });
+  };
+
+  const handleBatchShare = () => {
+    if (selectedIds.size === 0) return;
+    const ids = [...selectedIds];
+    exitSelectMode();
+    router.push('/pdf-export', { ticketIds: ids });
   };
 
   const renderTicketItem = ({ item, index }: { item: Ticket; index: number }) => {
@@ -507,15 +535,18 @@ export default function HomeScreen() {
     const imageCount = item.imageCount || item.images.length;
 
     return (
-    <TouchableOpacity 
-      style={[
+    <Pressable
+      style={({ pressed }) => [
         styles.ticketCard,
+        pressed && { backgroundColor: theme.backgroundTertiary },
         isSelected && { backgroundColor: theme.primary + '15', borderColor: theme.primary, borderWidth: 1.5 }
       ]}
       onPress={() => selectMode ? toggleSelection(item.id) : handleTicketPress(item.id)}
       onLongPress={() => !selectMode && enterSelectMode(item.id)}
-      activeOpacity={0.8}
       delayLongPress={500}
+      accessibilityRole="button"
+      accessibilityLabel={`${item.title}${isPrivateTicket ? '，私密票据' : ''}`}
+      accessibilityState={{ selected: isSelected }}
     >
       {/* 选择模式下显示复选框 */}
       {selectMode && (
@@ -525,7 +556,7 @@ export default function HomeScreen() {
             isSelected && { backgroundColor: theme.primary, borderColor: theme.primary }
           ]}>
             {isSelected && (
-              <FontAwesome6 name="check" size={12} color="#FFFFFF" />
+              <FontAwesome6 name="check" size={12} color={theme.buttonPrimaryText} />
             )}
           </View>
         </View>
@@ -601,7 +632,7 @@ export default function HomeScreen() {
 
       {/* 箭头（非选择模式） */}
       {!selectMode && <FontAwesome6 name="chevron-right" size={12} color={theme.textMuted} />}
-    </TouchableOpacity>
+    </Pressable>
   );
   };
 
@@ -650,20 +681,20 @@ export default function HomeScreen() {
               )}
               <TouchableOpacity style={styles.searchBtn} onPress={handleSearch}>
                 {isSearching ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
+                  <ActivityIndicator size="small" color={theme.buttonPrimaryText} />
                 ) : (
-                  <ThemedText variant="smallMedium" color="#FFFFFF">搜索</ThemedText>
+                  <ThemedText variant="smallMedium" color={theme.buttonPrimaryText}>搜索</ThemedText>
                 )}
               </TouchableOpacity>
             </View>
 
             {/* 新建票据按钮 */}
-            <TouchableOpacity style={styles.newTicketBtn} onPress={handleNewTicket}>
+            <PressableScale style={styles.newTicketBtn} onPress={handleNewTicket} pressedScale={0.985} accessibilityRole="button" accessibilityLabel="新建票据">
               <View style={styles.newTicketIcon}>
-                <FontAwesome6 name="plus" size={18} color="#FFFFFF" />
+                <FontAwesome6 name="plus" size={18} color={theme.buttonPrimaryText} />
               </View>
-              <ThemedText variant="bodyMedium" color="#FFFFFF">新建票据</ThemedText>
-            </TouchableOpacity>
+              <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>新建票据</ThemedText>
+            </PressableScale>
 
             {/* 筛选区域 */}
             <View style={styles.filterSection}>
@@ -727,8 +758,10 @@ export default function HomeScreen() {
             </View>
           ) : (
             <View style={styles.emptyContainer}>
-              <FontAwesome6 name="ticket" size={48} color={theme.textMuted} />
-              <ThemedText variant="body" color={theme.textMuted} style={{ marginTop: Spacing.md }}>
+              <View style={styles.emptyIcon}>
+                <FontAwesome6 name={searchText ? 'magnifying-glass' : 'ticket'} size={30} color={theme.primary} />
+              </View>
+              <ThemedText variant="bodyMedium" color={theme.textPrimary} style={styles.emptyTitle}>
                 {searchText ? '未找到相关票据' : '暂无票据'}
               </ThemedText>
               <ThemedText variant="small" color={theme.textMuted}>
@@ -743,13 +776,13 @@ export default function HomeScreen() {
       {selectMode && (
         <View style={[styles.selectModeBar, { backgroundColor: theme.primary }]}>
           <TouchableOpacity onPress={exitSelectMode} style={styles.selectModeCancel}>
-            <FontAwesome6 name="xmark" size={18} color="#FFFFFF" />
+            <FontAwesome6 name="xmark" size={18} color={theme.buttonPrimaryText} />
           </TouchableOpacity>
-          <ThemedText variant="bodyMedium" color="#FFFFFF">
+          <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>
             已选择 {selectedIds.size} 项
           </ThemedText>
           <TouchableOpacity onPress={toggleSelectAll}>
-            <ThemedText variant="smallMedium" color="#FFFFFF">
+            <ThemedText variant="smallMedium" color={theme.buttonPrimaryText}>
               {selectedIds.size === tickets.length ? '取消全选' : '全选'}
             </ThemedText>
           </TouchableOpacity>
@@ -804,7 +837,7 @@ export default function HomeScreen() {
 
           <TouchableOpacity 
             style={styles.actionItem}
-            onPress={() => Toast.show({ type: 'info', text1: '敬请期待', text2: '此功能正在开发中' })}
+            onPress={handleBatchShare}
             disabled={selectedIds.size === 0 || isBatchOperating}
           >
             <View style={[styles.actionIconBg, { backgroundColor: theme.textSecondary + '20' }]}>

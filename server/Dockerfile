@@ -31,6 +31,7 @@ FROM node:20-alpine
 WORKDIR /app
 
 ENV SERVER_PORT=5000
+ENV HOST=0.0.0.0
 
 # Alpine 的 OpenCV 没有可直接安装的 musllinux wheel；使用系统包避免在镜像内源码编译。
 # venv 继承系统 OCR 依赖，仅安装无原生编译的 RapidOCR 包。

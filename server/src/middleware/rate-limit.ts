@@ -97,6 +97,21 @@ export const uploadLimiter: RequestHandler = rateLimit({
 });
 
 /**
+ * 隐私箱密码验证速率限制
+ * 15分钟内最多5次尝试
+ */
+export const privacyPasswordLimiter: RequestHandler = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  message: {
+    success: false,
+    error: '隐私箱密码尝试次数过多，请15分钟后再试',
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+/**
  * 融合认证接口速率限制
  * 防止第三方认证服务被未授权请求消耗
  */

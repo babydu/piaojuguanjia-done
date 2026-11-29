@@ -14,7 +14,6 @@ export const createStyles = (theme: Theme) => {
     searchBar: {
       flexDirection: 'row',
       alignItems: 'center',
-      marginHorizontal: Spacing.md,
       marginTop: Spacing.sm,
       paddingHorizontal: Spacing.md,
       backgroundColor: theme.backgroundDefault,
@@ -44,12 +43,11 @@ export const createStyles = (theme: Theme) => {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
-      marginHorizontal: Spacing.md,
       marginTop: Spacing.lg,
       paddingVertical: Spacing.sm + 2,
       paddingHorizontal: Spacing.lg,
       backgroundColor: theme.primary,
-      borderRadius: BorderRadius.lg,
+      borderRadius: BorderRadius.md,
       gap: Spacing.sm,
     },
     newTicketIcon: {
@@ -62,8 +60,7 @@ export const createStyles = (theme: Theme) => {
     },
     // Filter Section
     filterSection: {
-      marginTop: Spacing.lg,
-      paddingHorizontal: Spacing.md,
+      marginTop: Spacing.md,
     },
     filterRow: {
       flexDirection: 'row',
@@ -78,14 +75,13 @@ export const createStyles = (theme: Theme) => {
     },
     // Ticket Section
     ticketSection: {
-      marginTop: Spacing.xl,
+      marginTop: Spacing.lg,
     },
     sectionHeader: {
       flexDirection: 'row',
       justifyContent: 'space-between',
       alignItems: 'center',
-      paddingHorizontal: Spacing.md,
-      marginBottom: Spacing.md,
+      marginBottom: Spacing.sm,
     },
     ticketList: {
       paddingHorizontal: Spacing.md,
@@ -160,6 +156,20 @@ export const createStyles = (theme: Theme) => {
     emptyContainer: {
       paddingVertical: Spacing["3xl"],
       alignItems: 'center',
+    },
+    emptyIcon: {
+      width: 72,
+      height: 72,
+      borderRadius: BorderRadius.xl,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: theme.primary + '12',
+      borderWidth: 1,
+      borderColor: theme.primary + '18',
+    },
+    emptyTitle: {
+      marginTop: Spacing.lg,
+      marginBottom: Spacing.xs,
     },
     // Selection Mode Styles
     checkboxContainer: {

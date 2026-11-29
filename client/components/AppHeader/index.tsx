@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   View,
   TouchableOpacity,
@@ -7,6 +7,8 @@ import {
   Animated,
   Dimensions,
   Image,
+  Platform,
+  StyleSheet,
 } from 'react-native';
 import { FontAwesome6 } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
@@ -17,6 +19,7 @@ import { usePathname } from 'expo-router';
 import { Spacing } from '@/constants/theme';
 import { isPresetAvatar, resolvePresetAvatar } from '@/constants/avatars';
 import { createStyles } from './styles';
+import { FadeSlideIn, PressableScale, useReducedMotion } from '@/components/Motion';
 
 interface AppHeaderProps {
   showBack?: boolean;
@@ -42,27 +45,38 @@ export default function AppHeader({ showBack = false, title, rightAction, onBack
   const pathname = usePathname();
   const { user } = useAuth();
   const [menuVisible, setMenuVisible] = useState(false);
+  const menuNavigationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   
   const slideAnim = useMemo(() => new Animated.Value(Dimensions.get('window').width), []);
+  const overlayAnim = useMemo(() => new Animated.Value(0), []);
+  const reducedMotion = useReducedMotion();
 
   // 判断是否在首页
   const isHomePage = pathname === '/';
 
   useEffect(() => {
-    if (menuVisible) {
+    const opening = menuVisible;
+    const duration = reducedMotion ? 0 : opening ? 250 : 200;
+    Animated.parallel([
       Animated.timing(slideAnim, {
-        toValue: 0,
-        duration: 250,
-        useNativeDriver: true,
-      }).start();
-    } else {
-      Animated.timing(slideAnim, {
-        toValue: Dimensions.get('window').width,
-        duration: 200,
-        useNativeDriver: true,
-      }).start();
+        toValue: opening ? 0 : Dimensions.get('window').width,
+        duration,
+        useNativeDriver: Platform.OS !== 'web',
+      }),
+      Animated.timing(overlayAnim, {
+        toValue: opening ? 1 : 0,
+        duration,
+        useNativeDriver: Platform.OS !== 'web',
+      }),
+    ]).start();
+  }, [menuVisible, slideAnim, overlayAnim, reducedMotion]);
+
+  useEffect(() => () => {
+    if (menuNavigationTimerRef.current) {
+      clearTimeout(menuNavigationTimerRef.current);
+      menuNavigationTimerRef.current = null;
     }
-  }, [menuVisible, slideAnim]);
+  }, []);
 
   const handleAvatarPress = () => {
     router.push('/profile');
@@ -77,7 +91,16 @@ export default function AppHeader({ showBack = false, title, rightAction, onBack
 
   const handleMenuPress = (route: string) => {
     setMenuVisible(false);
-    setTimeout(() => {
+    if (menuNavigationTimerRef.current) {
+      clearTimeout(menuNavigationTimerRef.current);
+      menuNavigationTimerRef.current = null;
+    }
+    if (reducedMotion) {
+      router.push(route);
+      return;
+    }
+    menuNavigationTimerRef.current = setTimeout(() => {
+      menuNavigationTimerRef.current = null;
       router.push(route);
     }, 200);
   };
@@ -101,11 +124,11 @@ export default function AppHeader({ showBack = false, title, rightAction, onBack
         {/* Left Section */}
         <View style={styles.leftSection}>
           {showBack ? (
-            <TouchableOpacity style={styles.backButton} onPress={handleBack}>
+            <PressableScale style={styles.iconButton} onPress={handleBack} accessibilityRole="button" accessibilityLabel="返回">
               <FontAwesome6 name="arrow-left" size={18} color={theme.textPrimary} />
-            </TouchableOpacity>
+            </PressableScale>
           ) : (
-            <TouchableOpacity style={styles.avatarButton} onPress={handleAvatarPress}>
+            <PressableScale style={styles.avatarButton} onPress={handleAvatarPress} accessibilityRole="button" accessibilityLabel="个人资料">
               {isPresetAvatar(user?.avatar) ? (
                 <View style={[styles.avatar, { backgroundColor: `${resolvePresetAvatar(user?.avatar).color}25` }]}>
                   <FontAwesome6 name={resolvePresetAvatar(user?.avatar).icon as never} size={16} color={resolvePresetAvatar(user?.avatar).color} />
@@ -117,7 +140,7 @@ export default function AppHeader({ showBack = false, title, rightAction, onBack
                   <FontAwesome6 name="user" size={16} color={theme.textMuted} />
                 </View>
               )}
-            </TouchableOpacity>
+            </PressableScale>
           )}
         </View>
 
@@ -130,9 +153,9 @@ export default function AppHeader({ showBack = false, title, rightAction, onBack
             disabled={isHomePage}
           >
             <View style={styles.logoIcon}>
-              <FontAwesome6 name="ticket" size={14} color="#FFFFFF" />
+              <FontAwesome6 name="ticket" size={14} color={theme.buttonPrimaryText} />
             </View>
-            <ThemedText variant="smallMedium" color={theme.textPrimary} style={styles.logoText}>
+            <ThemedText variant="smallMedium" color={theme.textPrimary} style={styles.logoText} numberOfLines={1}>
               {title || '票夹管家'}
             </ThemedText>
           </TouchableOpacity>
@@ -142,14 +165,14 @@ export default function AppHeader({ showBack = false, title, rightAction, onBack
         <View style={styles.rightSection}>
           {rightAction}
           {!showBack && (
-            <TouchableOpacity style={styles.menuButton} onPress={() => setMenuVisible(true)}>
+            <PressableScale style={styles.iconButton} onPress={() => setMenuVisible(true)} accessibilityRole="button" accessibilityLabel="打开菜单">
               <FontAwesome6 name="bars" size={18} color={theme.textPrimary} />
-            </TouchableOpacity>
+            </PressableScale>
           )}
         </View>
       </View>
 
-      {/* Menu Modal - 实心遮罩 + 从右侧滑出面板 */}
+      {/* Menu Modal - 渐暗遮罩 + 从右侧滑出面板 */}
       <Modal
         visible={menuVisible}
         transparent
@@ -157,6 +180,7 @@ export default function AppHeader({ showBack = false, title, rightAction, onBack
         onRequestClose={() => setMenuVisible(false)}
       >
         <View style={styles.modalOverlay}>
+          <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(7, 20, 35, 0.48)', opacity: overlayAnim }]} />
           {/* 左侧点击区域关闭 */}
           <Pressable 
             style={styles.modalDismissArea}
@@ -171,12 +195,14 @@ export default function AppHeader({ showBack = false, title, rightAction, onBack
             ]}
           >
             {/* 关闭按钮 */}
-            <TouchableOpacity 
+            <PressableScale
               style={styles.closeButton}
               onPress={() => setMenuVisible(false)}
+              accessibilityRole="button"
+              accessibilityLabel="关闭菜单"
             >
               <FontAwesome6 name="xmark" size={18} color={theme.textPrimary} />
-            </TouchableOpacity>
+            </PressableScale>
 
             {/* Menu Header */}
             <View style={styles.menuHeader}>
@@ -195,20 +221,22 @@ export default function AppHeader({ showBack = false, title, rightAction, onBack
 
             {/* Menu Items */}
             <View style={styles.menuItems}>
-              {MENU_ITEMS.map((item) => (
-                <TouchableOpacity
-                  key={item.route}
-                  style={styles.menuItem}
-                  onPress={() => handleMenuPress(item.route)}
-                >
-                  <View style={styles.menuItemIcon}>
-                    <FontAwesome6 name={item.icon} size={16} color={theme.primary} />
-                  </View>
-                  <ThemedText variant="body" color={theme.textPrimary}>
-                    {item.label}
-                  </ThemedText>
-                  <FontAwesome6 name="chevron-right" size={12} color={theme.textMuted} />
-                </TouchableOpacity>
+              {MENU_ITEMS.map((item, index) => (
+                <FadeSlideIn key={item.route} index={index} distance={8}>
+                  <PressableScale
+                    style={styles.menuItem}
+                    onPress={() => handleMenuPress(item.route)}
+                    accessibilityRole="button"
+                  >
+                    <View style={styles.menuItemIcon}>
+                      <FontAwesome6 name={item.icon} size={16} color={theme.primary} />
+                    </View>
+                    <ThemedText variant="body" color={theme.textPrimary} style={styles.menuItemText}>
+                      {item.label}
+                    </ThemedText>
+                    <FontAwesome6 name="chevron-right" size={12} color={theme.textMuted} />
+                  </PressableScale>
+                </FadeSlideIn>
               ))}
             </View>
           </Animated.View>

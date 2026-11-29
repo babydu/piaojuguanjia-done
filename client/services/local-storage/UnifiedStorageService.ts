@@ -46,6 +46,8 @@ export class UnifiedStorageService {
   private initializationPromise: Promise<void> | null = null;
   private settings: LocalSettings = DEFAULT_LOCAL_SETTINGS;
   private currentOwnerId: string | null = null;
+  private ownerSwitchTail: Promise<void> = Promise.resolve();
+  private pendingOwnerSwitch: Promise<void> | null = null;
 
   async initialize(): Promise<void> {
     if (this.initialized) return;
@@ -86,17 +88,27 @@ export class UnifiedStorageService {
   }
 
   async setCurrentUser(ownerId: string): Promise<void> {
-    if (this.currentOwnerId === ownerId) {
-      return;
+    const switchOwner = this.ownerSwitchTail.then(async () => {
+      await this.initialize();
+      if (Platform.OS === 'web') {
+        this.currentOwnerId = ownerId;
+        return;
+      }
+      if (this.currentOwnerId === ownerId && localTicketService.getOwnerId() === ownerId) {
+        return;
+      }
+      await localTicketService.setOwnerId(ownerId);
+      this.settings = await localTicketService.getSettings();
+      // 只有本地目录、索引和设置全部切换完成后才发布新用户上下文。
+      this.currentOwnerId = ownerId;
+    });
+    this.ownerSwitchTail = switchOwner.then(() => undefined, () => undefined);
+    this.pendingOwnerSwitch = switchOwner;
+    try {
+      await switchOwner;
+    } finally {
+      if (this.pendingOwnerSwitch === switchOwner) this.pendingOwnerSwitch = null;
     }
-
-    this.currentOwnerId = ownerId;
-    if (Platform.OS === 'web') {
-      return;
-    }
-
-    await localTicketService.setOwnerId(ownerId);
-    this.settings = await localTicketService.getSettings();
   }
 
   getCurrentOwnerId(): string {
@@ -110,6 +122,7 @@ export class UnifiedStorageService {
   }
 
   private async ensureUserContext(): Promise<void> {
+    if (this.pendingOwnerSwitch) await this.pendingOwnerSwitch;
     if (Platform.OS === 'web' || !this.currentOwnerId) {
       return;
     }
@@ -269,16 +282,27 @@ export class UnifiedStorageService {
     return localTicketService.resolveTicketImageUri(ticketId, imagePath);
   }
 
+  retainPrivateImageCache(): void {
+    localTicketService.retainPrivateImageCache();
+  }
+
+  async releasePrivateImageCache(): Promise<void> {
+    return localTicketService.releasePrivateImageCache();
+  }
+
   async clearPrivateImageCache(): Promise<void> {
     return localTicketService.clearPrivateImageCache();
   }
 
   async getTicketIndex() {
+    await this.ensureInitialized();
+    await this.ensureUserContext();
     return localTicketService.getTicketIndex();
   }
 
   async getStorageStats(): Promise<{ ticketCount: number; totalImages: number; estimatedSize: number }> {
     await this.ensureInitialized();
+    await this.ensureUserContext();
     return localTicketService.getStorageStats();
   }
 }

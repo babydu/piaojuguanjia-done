@@ -17,7 +17,7 @@ jest.mock('@noble/ciphers/aes.js', () => ({
   })),
 }));
 
-import { decryptFile, encryptFile, resetKeyCacheForTest } from './PrivateStorageCryptoService';
+import { clearPrivateStorageKeyCache, decryptFile, encryptFile, resetKeyCacheForTest } from './PrivateStorageCryptoService';
 
 const mockFileSystem = jest.requireMock('expo-file-system/legacy');
 const mockCredentialStore = jest.requireMock('./SecureCredentialStore');
@@ -59,6 +59,23 @@ describe('PrivateStorageCryptoService', () => {
 
     expect(mockCredentialStore.saveCredential).toHaveBeenCalledTimes(1);
     expect(mockFileSystem.writeAsStringAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('密钥读取期间锁定会废弃旧请求且不写明文', async () => {
+    let resolveKey!: (value: string) => void;
+    mockCredentialStore.getCredential.mockReturnValue(new Promise<string>(resolve => { resolveKey = resolve; }));
+    mockFileSystem.readAsStringAsync.mockResolvedValue(JSON.stringify({
+      version: 1,
+      nonce: 'AAAAAAAAAAAAAAAA',
+      ciphertext: 'AQID',
+    }));
+
+    const decrypting = decryptFile('private.enc', 'private.jpg');
+    clearPrivateStorageKeyCache();
+    resolveKey('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=');
+
+    await expect(decrypting).rejects.toThrow('隐私会话已锁定');
+    expect(mockFileSystem.writeAsStringAsync).not.toHaveBeenCalled();
   });
 
   it('原子替换失败时恢复原密文并清理临时文件', async () => {

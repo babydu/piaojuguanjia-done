@@ -21,18 +21,16 @@ export function getJwtSecrets(): { primary: string; all: string[] } {
     return { primary: secret, all: [secret] };
   }
   
-  // 开发环境：支持多个密钥（用于平滑迁移）
+  // 仅显式开发/测试环境允许公开默认密钥；其他未配置环境直接失败。
   if (!secret) {
-    console.warn('[Auth] 警告: 使用默认 JWT 密钥，生产环境必须配置 JWT_SECRET');
-    return { primary: defaultSecret, all: [defaultSecret] };
+    if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') {
+      console.warn('[Auth] 警告: 非生产环境使用默认 JWT 密钥');
+      return { primary: defaultSecret, all: [defaultSecret] };
+    }
+    throw new Error('[FATAL] 必须配置 JWT_SECRET 环境变量');
   }
-  
-  // 如果配置了新密钥，同时支持旧密钥验证（向后兼容）
-  if (secret !== defaultSecret) {
-    console.log('[Auth] 支持新旧密钥验证，用户可能需要重新登录');
-    return { primary: secret, all: [secret, defaultSecret] };
-  }
-  
+
+  // 配置自定义密钥后不再接受公开默认密钥，避免旧 Token 永久绕过密钥轮换。
   return { primary: secret, all: [secret] };
 }
 

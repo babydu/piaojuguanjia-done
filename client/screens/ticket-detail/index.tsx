@@ -238,7 +238,12 @@ export default function TicketDetailScreen() {
   // 加载票据详情
   useEffect(() => {
     const fetchTicket = async () => {
-      if (!params.id) return;
+      if (!params.id) {
+        setTicket(null);
+        setNeedPrivacyVerify(false);
+        setIsLoading(false);
+        return;
+      }
 
         setIsLoading(true);
         try {
@@ -253,9 +258,7 @@ export default function TicketDetailScreen() {
         
         if (localTicket) {
           // 检查是否是本地票据（通过判断是否有 localPath 属性）
-          const isLocalTicket = 'images' in localTicket && 
-            localTicket.images.length > 0 && 
-            'localPath' in localTicket.images[0];
+          const isLocalTicket = 'localPath' in localTicket && typeof localTicket.localPath === 'string';
           
           if (isLocalTicket) {
             // 本地票据
@@ -280,7 +283,10 @@ export default function TicketDetailScreen() {
                   : await unifiedStorageService.resolveTicketImageUri(localData.id, img.localPath),
                 sortOrder: img.sortOrder,
               }))),
-              tags: localData.tags.map((name, idx) => ({ id: `tag_${idx}`, name })),
+              tags: localData.tags.map((name, index) => ({
+                id: localData.tagRefs?.[index]?.id || `legacy-tag:${encodeURIComponent(name)}`,
+                name: localData.tagRefs?.[index]?.name || name,
+              })),
               collection: localData.collectionName ? {
                 id: localData.collectionId || '',
                 name: localData.collectionName,
@@ -540,6 +546,14 @@ export default function TicketDetailScreen() {
         title={ticket.title || '票据详情'}
         rightAction={
           <View style={styles.headerActions}>
+            <TouchableOpacity
+              style={styles.headerBtn}
+              onPress={() => router.push('/pdf-export', { ticketIds: ticket.id })}
+              accessibilityRole="button"
+              accessibilityLabel="导出 PDF 并分享"
+            >
+              <FontAwesome6 name="file-pdf" size={16} color={theme.textPrimary} />
+            </TouchableOpacity>
             <TouchableOpacity style={styles.headerBtn} onPress={handleEdit}>
               <FontAwesome6 name="pen" size={16} color={theme.textPrimary} />
             </TouchableOpacity>

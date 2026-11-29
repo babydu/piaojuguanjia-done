@@ -1,8 +1,10 @@
 # 票夹管家（TicketKeeper）
 
-> 版本：1.0.2
+> 版本：1.0.10
 
 一款**本地优先**的个人票据收藏 App：拍照存档、OCR 识别、智能分类、查找回忆、加密备份。所有业务数据保存在设备本地，不依赖账号与自有云端服务。
+
+**English:** TicketKeeper is a local-first Android receipt and ticket manager with on-device OCR, tags, collections, search, trash recovery, encrypted backups, and A4 PDF export/sharing. Business data stays on the device by default; no account or project cloud service is required.
 
 - 当前版本已验证目标：Android Release APK（`com.ticketkeeper.app`）
 - Web 导出用于页面预览，iOS 原生适配未纳入当前验收范围
@@ -74,7 +76,7 @@ NODE_ENV=production ./gradlew :app:assembleRelease
 
 keystore 文件本身也应置于已 gitignore 的 `client/android/keystore/`。相对路径以 `client/android/` 为基准，例如 `android.releaseKeystoreFile=keystore/ticketkeeper-release.keystore`。缺少任一属性或文件时，Release 构建会直接失败，不会回退 debug 签名。Android CI 会生成仅用于当次流水线的临时 keystore，验证 Release 打包与签名流程，不产出可发布安装包。
 
-产物：`client/android/app/build/outputs/apk/release/app-release.apk`（当前 `versionCode=3`，`versionName=1.0.2`）。
+产物：`client/android/app/build/outputs/apk/release/app-release.apk`（当前 `versionCode=11`，`versionName=1.0.10`）。
 
 依赖安装不会自动修改 manifest；原生 Android 构建前需显式执行 `pnpm --dir client prepare-native-ocr` 应用 `rn-mlkit-ocr` 补丁。
 
@@ -85,6 +87,7 @@ keystore 文件本身也应置于已 gitignore 的 `client/android/keystore/`。
 | [DEVELOPMENT_REPORT.md](./DEVELOPMENT_REPORT.md) | 完整开发报告：架构、功能清单、代码审查发现、迭代路线 |
 | [DEVELOPMENT.md](./DEVELOPMENT.md) | 开发说明：环境搭建、验证命令、Android 发布流程、开发规范 |
 | [USER_GUIDE.md](./USER_GUIDE.md) | 用户使用指南 |
+| [1.0.10 Release Notes](./release-assets/v1.0.10/RELEASE_NOTES.md) | 中英文版本说明 / Bilingual release notes |
 | [DEPLOY.md](./DEPLOY.md) | 历史云端兼容层 Docker 部署指南（个人版不依赖） |
 
 ## 历史云端兼容层

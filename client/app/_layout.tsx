@@ -10,6 +10,7 @@ import { ColorSchemeProvider } from '@/hooks/useColorScheme';
 import { ThemeProvider } from '@/hooks/useTheme';
 import { lockPrivacySession } from '@/services/security/PrivacySession';
 import { localTicketService } from '@/services/local-storage/LocalTicketService';
+import { cleanupOldPdfExports } from '@/services/export/PdfExportService';
 
 // 过滤掉 React Native 内部的文本节点警告
 LogBox.ignoreLogs([
@@ -35,6 +36,8 @@ if (typeof console !== 'undefined' && console.error) {
 
 export default function RootLayout() {
   useEffect(() => {
+    // 补偿进程退出时丢失的 PDF 延迟清理定时器；刚分享的文件保留 5 分钟。
+    void cleanupOldPdfExports(5 * 60 * 1000);
     const subscription = AppState.addEventListener('change', state => {
       if (state !== 'active') {
         lockPrivacySession();
@@ -72,6 +75,7 @@ export default function RootLayout() {
                 <Stack.Screen name="privacy-password" options={{ title: "隐私密码" }} />
                 <Stack.Screen name="recycle-bin" options={{ title: "回收站" }} />
                 <Stack.Screen name="backup" options={{ title: "数据备份" }} />
+                <Stack.Screen name="pdf-export" options={{ title: "导出 PDF" }} />
                 <Stack.Screen name="themes" options={{ title: "主题换肤" }} />
                 <Stack.Screen name="help" options={{ title: "帮助与反馈" }} />
                 <Stack.Screen name="user-agreement" options={{ title: "用户服务协议" }} />

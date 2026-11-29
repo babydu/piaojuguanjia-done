@@ -40,9 +40,14 @@ describe('AppOperationProvider', () => {
 
     expect(api.isOperationActive).toBe(true);
     expect(api.operationLabel).toBe('备份');
-    expect(renderer.root.findByProps({ accessibilityLabel: '备份中，其他功能暂不可用' }).props.pointerEvents).toBe('auto');
+    const overlay = renderer.root.findByProps({ accessibilityLabel: '备份中，其他功能暂不可用' });
+    expect(overlay.props.pointerEvents).toBe('auto');
+    expect(overlay.props.accessibilityRole).toBe('progressbar');
+    expect(overlay.props.accessibilityViewIsModal).toBe(true);
+    const hiddenContent = renderer.root.find(node => node.props.accessibilityElementsHidden === true);
+    expect(hiddenContent.props.importantForAccessibility).toBe('no-hide-descendants');
     expect(backHandlerSpy).toHaveBeenCalledWith('hardwareBackPress', expect.any(Function));
-    await expect(api.runExclusive('恢复', async () => undefined)).rejects.toThrow('当前已有备份或恢复操作正在执行');
+    await expect(api.runExclusive('恢复', async () => undefined)).rejects.toThrow('当前已有独占操作正在执行');
 
     await act(async () => {
       resolveOperation();

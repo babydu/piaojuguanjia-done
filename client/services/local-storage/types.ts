@@ -2,6 +2,12 @@
  * 本地存储类型定义
  */
 
+// 票据与本地标签的稳定引用；名称仅用于展示，重命名不会改变 ID。
+export interface TicketTagRef {
+  id: string;
+  name: string;
+}
+
 // 票据索引项
 // 注：isCloudSynced / cloudId / isCloudCached 仅保留用于读取旧数据与备份兼容；
 // 本地个人版不再提供云同步，也不在 UI 中消费这些字段。
@@ -19,6 +25,8 @@ export interface TicketIndexItem {
   ownerId?: string;  // 数据归属用户标识（guest 或 userId）
   isCloudCached?: boolean;  // 标记为云端缓存（仅索引，图片未下载到本地）
   collectionId?: string;  // 所属合集 ID（用于列表显示）
+  collectionName?: string; // 公开票据的合集名称；私密占位项必须省略
+  tagRefs?: TicketTagRef[]; // 公开票据的稳定标签引用；私密占位项必须省略
   metadataPending?: boolean; // 私密索引占位项，解锁后需要从密文元数据补全
 }
 
@@ -62,7 +70,8 @@ export interface LocalTicket {
   
   // 标签
   tags: string[];
-  tagIds?: string[];         // 同步后的云端标签ID
+  tagIds?: string[];         // 历史云端标签 ID，仅用于旧备份兼容
+  tagRefs?: TicketTagRef[];  // 本地稳定标签引用，与 tags 一一对应
   
   // 历史云同步字段（兼容旧数据，不参与本地业务）
   isCloudSynced: boolean;

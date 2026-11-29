@@ -2,13 +2,10 @@ import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react'
 import { useFocusEffect } from 'expo-router';
 import {
   ScrollView,
-  TouchableOpacity,
   View,
   ActivityIndicator,
-  Modal,
   Platform,
   Alert,
-  Pressable,
   TextInput,
 } from 'react-native';
 import { FontAwesome6 } from '@expo/vector-icons';
@@ -16,6 +13,7 @@ import Toast from 'react-native-toast-message';
 import * as Sharing from 'expo-sharing';
 import * as DocumentPicker from 'expo-document-picker';
 import JSZip from 'jszip';
+import { useSafeSearchParams } from '@/hooks/useSafeRouter';
 import { useTheme } from '@/hooks/useTheme';
 import { useAppOperation } from '@/contexts/AppOperationContext';
 import { Screen } from '@/components/Screen';
@@ -56,7 +54,9 @@ import {
   uploadWebDavBackup,
   WebDavUploadStateUnknownError,
 } from '@/services/backup/WebDavBackupService';
+import { buildExistingTicketTimestampMap, parseSelectedBackupTicketIds, scopeBackupMetadata, selectTicketsForBackup, type BackupTimeRange } from '@/services/backup/BackupSelection';
 import { createStyles } from './styles';
+import { MotionModal, PressableScale } from '@/components/Motion';
 
 const EncodingType = FileSystem.EncodingType;
 const cacheDirectory = FileSystem.cacheDirectory;
@@ -67,9 +67,6 @@ const BACKUP_VERSION = 2;
 const BACKUP_FILE_EXTENSION = '.ticketbackup';
 
 type BackupSource = 'local';
-
-// 备份时间范围类型
-type BackupTimeRange = 'all' | 'week' | 'month' | 'quarter' | 'halfyear';
 
 // 时间范围配置
 const TIME_RANGE_OPTIONS: { key: BackupTimeRange; name: string; days: number }[] = [
@@ -102,6 +99,7 @@ type PendingWebDavUpload = {
   ticketCount: number;
   imageCount: number;
   directoryUri?: string;
+  stateUnknown?: boolean;
 } & ({ fileUri: string; payload?: never } | { payload: string; fileUri?: never });
 
 interface PendingImportFile {
@@ -167,7 +165,7 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: s
 
 function getWebDavFailureDetails(error: unknown, fileName: string): string {
   if (error instanceof WebDavUploadStateUnknownError) {
-    return `远端备份文件: ${fileName}。上传状态未知，请先在 WebDAV 服务端确认该文件是否已存在，再决定是否重试，避免重复上传。`;
+    return `远端备份文件: ${fileName}。上传状态未知，请先在 WebDAV 服务端确认该文件是否已存在，再决定是否重试，避免重复上传。本地副本已保留，请重启应用后再操作。`;
   }
   return `远端备份文件: ${fileName}。可稍后重试上传。`;
 }
@@ -259,6 +257,9 @@ function validateStreamArchive(archive: BackupStreamReader, data: BackupData): v
 export default function BackupScreen() {
   const { theme, isDark } = useTheme();
   const { runExclusive } = useAppOperation();
+  const { ticketIds: ticketIdsParam } = useSafeSearchParams<{ ticketIds?: string | string[] }>();
+  const selectedTicketIds = useMemo(() => parseSelectedBackupTicketIds(ticketIdsParam), [ticketIdsParam]);
+  const invalidTicketSelection = Boolean(ticketIdsParam) && selectedTicketIds === null;
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
@@ -275,13 +276,18 @@ export default function BackupScreen() {
   // 备份范围选择弹窗
   const [showScopeModal, setShowScopeModal] = useState(false);
   const selectedSource: BackupSource = 'local';
-  const [selectedTimeRange, setSelectedTimeRange] = useState<BackupTimeRange>('all');
+  const [selectedTimeRange, setSelectedTimeRange] = useState<BackupTimeRange>(
+    selectedTicketIds ? 'selected' : 'all',
+  );
   const [showImportPasswordModal, setShowImportPasswordModal] = useState(false);
   const [pendingImportFile, setPendingImportFile] = useState<PendingImportFile | null>(null);
   const [importPassword, setImportPassword] = useState('');
   const [importSubmitting, setImportSubmitting] = useState(false);
   const [restoreConfirmation, setRestoreConfirmation] = useState<PendingRestoreConfirmation | null>(null);
   const [pendingWebDavUpload, setPendingWebDavUpload] = useState<PendingWebDavUpload | null>(null);
+  const pendingImportFileRef = useRef<PendingImportFile | null>(null);
+  const restoreConfirmationRef = useRef<PendingRestoreConfirmation | null>(null);
+  const mountedRef = useRef(true);
   
   // 备份进度
   const [progress, setProgress] = useState({ current: 0, total: 0, stage: '' });
@@ -300,6 +306,14 @@ export default function BackupScreen() {
   const importSubmissionRef = useRef(false);
   const restoreSubmissionRef = useRef(false);
   const retainedBackupFilesRef = useRef(new Set<string>());
+  const updatePendingImportFile = useCallback((pending: PendingImportFile | null) => {
+    pendingImportFileRef.current = pending;
+    setPendingImportFile(pending);
+  }, []);
+  const updateRestoreConfirmation = useCallback((pending: PendingRestoreConfirmation | null) => {
+    restoreConfirmationRef.current = pending;
+    setRestoreConfirmation(pending);
+  }, []);
   const updatePendingWebDavUpload = useCallback((upload: PendingWebDavUpload | null) => {
     pendingWebDavUploadRef.current = upload;
     setPendingWebDavUpload(upload);
@@ -311,30 +325,18 @@ export default function BackupScreen() {
     pendingWebDavUploadRef.current = null;
     setPendingWebDavUpload(null);
     const cleanupPath = pending?.directoryUri ?? pending?.fileUri;
-    if (cleanupPath) {
+    if (cleanupPath && !pending?.stateUnknown) {
       await FileSystem.deleteAsync(cleanupPath, { idempotent: true }).catch(error => {
         console.error('[Backup] 清理待上传备份失败:', error);
       });
+    } else if (cleanupPath) {
+      retainedBackupFilesRef.current.add(cleanupPath);
     }
   }, []);
   const closeResultModal = useCallback(() => {
     void discardPendingWebDavUpload();
     setShowResult(false);
   }, [discardPendingWebDavUpload]);
-
-  useEffect(() => () => {
-    const cleanup = () => {
-      const pending = pendingWebDavUploadRef.current;
-      const cleanupPath = pending?.directoryUri ?? pending?.fileUri;
-      if (cleanupPath) void FileSystem.deleteAsync(cleanupPath, { idempotent: true }).catch(error => {
-        console.error('[Backup] 卸载时清理待上传备份失败:', error);
-      });
-    };
-    const activeUpload = activeWebDavUploadRef.current;
-    // 原生上传可能仍在读取文件；必须等任务结算后才能清理，避免制造状态未知。
-    if (activeUpload) void activeUpload.catch(() => undefined).finally(cleanup);
-    else cleanup();
-  }, []);
 
   // 加载统计数据
   const loadStats = useCallback(async () => {
@@ -397,7 +399,7 @@ export default function BackupScreen() {
     lastSuccessAt?: string,
     lastAttemptAt: string = new Date().toISOString(),
   ) => {
-    const settings = await unifiedStorageService.getSettings();
+    const settings = await mutation.getSettings();
     if (!settings.webdav) return;
     await unifiedStorageService.updateSettingsWithinMutation({
       webdav: {
@@ -414,7 +416,9 @@ export default function BackupScreen() {
     exclusiveMutation?: LocalTicketMutationContext,
   ) => {
     const performUpload = async (mutation: LocalTicketMutationContext) => {
-      const settings = await unifiedStorageService.getSettings();
+      const settings = exclusiveMutation
+        ? await exclusiveMutation.getSettings()
+        : await unifiedStorageService.getSettings();
       const webdav = settings.webdav;
       if (!webdav?.enabled) {
         throw new Error('请先在设置中启用并配置 WebDAV 备份');
@@ -472,6 +476,10 @@ export default function BackupScreen() {
     setShowScopeModal(false);
     
     if (exporting) return;
+    if (invalidTicketSelection) {
+      Toast.show({ type: 'error', text1: '所选票据无效', text2: '请返回首页重新选择' });
+      return;
+    }
     if (backupPassword.length > 0 && backupPassword.length < MIN_BACKUP_PASSWORD_LENGTH) {
       Toast.show({ type: 'error', text1: '备份密码长度不足', text2: `加密密码至少需要 ${MIN_BACKUP_PASSWORD_LENGTH} 个字符，留空则不加密` });
       return;
@@ -483,11 +491,11 @@ export default function BackupScreen() {
 
     try {
       await runExclusive('备份数据', async mutation => {
-      const settings = await unifiedStorageService.getSettings();
+      const settings = await mutation.getSettings();
       const webdav = settings.webdav;
       const shouldAutoUpload = Boolean(webdav?.enabled && webdav.uploadAfterLocalBackup);
       // 1. 获取数据
-      const { tickets, collections, tags } = await gatherBackupData(timeRange);
+      const { tickets, collections, tags } = await gatherBackupData(timeRange, mutation);
       
       const totalTickets = tickets.length;
       const totalImages = tickets.reduce((sum, t) => sum + t.images.length, 0);
@@ -583,7 +591,10 @@ export default function BackupScreen() {
               await uploadBackupToWebDav(upload, mutation);
               setResultData({ success: true, title: '备份并上传成功', message: `已备份 ${totalTickets} 张票据，${processedImages} 张图片`, details: `本地文件和 WebDAV 远端文件均已生成：${fileName}` });
             } catch (error) {
-              updatePendingWebDavUpload(upload);
+              updatePendingWebDavUpload({
+                ...upload,
+                stateUnknown: error instanceof WebDavUploadStateUnknownError,
+              });
               setResultData({ success: true, title: '本地备份成功', message: `已导出 ${totalTickets} 张票据，${processedImages} 张图片`, details: `${error instanceof Error ? error.message : 'WebDAV 上传失败'}。${getWebDavFailureDetails(error, upload.fileName)}` });
             }
           } else {
@@ -803,7 +814,7 @@ export default function BackupScreen() {
   /**
    * 根据范围收集备份数据
    */
-  const gatherBackupData = async (timeRange: BackupTimeRange): Promise<{
+  const gatherBackupData = async (timeRange: BackupTimeRange, mutation: LocalTicketMutationContext): Promise<{
     tickets: LocalTicket[];
     collections: LocalCollection[];
     tags: LocalTag[];
@@ -811,8 +822,8 @@ export default function BackupScreen() {
     const tickets: LocalTicket[] = [];
     
     // 获取合集和标签
-    const collections = await unifiedStorageService.getCollections();
-    const tags = await unifiedStorageService.getTags();
+    const collections = await mutation.getCollections();
+    const tags = await mutation.getTags();
     
     // 计算时间范围过滤的开始时间
     const getStartTime = (range: BackupTimeRange): Date | null => {
@@ -839,34 +850,34 @@ export default function BackupScreen() {
       return items.filter(item => new Date(item.createdAt) >= startTime);
     };
     
-    const index = await localTicketService.getTicketIndex();
+    const index = await mutation.getTicketIndex();
     const privacyUnlocked = isPrivacySessionUnlocked();
-    // 私密索引不保存日期，锁定态无法判断范围；宁可拒绝也不生成缺票的备份。
-    if (!privacyUnlocked && index.tickets.some(item => item.isPrivate)) {
+    // 全量/时间范围备份包含私密票时必须解锁；选定 ID 备份只检查选中的票据。
+    if (!privacyUnlocked && timeRange !== 'selected' && index.tickets.some(item => item.isPrivate)) {
       throw new Error('本地包含私密票据，请先在隐私箱解锁后再备份');
     }
-    const allItems = privacyUnlocked ? await unifiedStorageService.getTickets() : index.tickets;
-    const rangedItems = filterByTime(allItems);
+    const allItems = privacyUnlocked ? await mutation.getTickets() : index.tickets;
+    let scopedItems: typeof allItems;
+    if (timeRange === 'selected') {
+      scopedItems = selectTicketsForBackup(allItems, selectedTicketIds);
+    } else {
+      scopedItems = filterByTime(allItems);
+    }
 
-    for (const item of rangedItems) {
-      const ticket = await localTicketService.getTicket(item.id);
+    for (const item of scopedItems) {
+      const ticket = await mutation.getTicket(item.id);
       if (!ticket) throw new Error(`无法读取待备份票据: ${item.id}`);
       tickets.push(ticket);
     }
 
     // 只打包所选票据实际引用的元数据，避免范围外私密票据的合集/标签名称进入明文备份。
-    const collectionIds = new Set(
-      tickets.map(ticket => ticket.collectionId).filter((id): id is string => Boolean(id)),
-    );
-    const tagNames = new Set(tickets.flatMap(ticket => ticket.tags));
-    const scopedCollections = collections.filter(collection => collectionIds.has(collection.id));
-    const scopedTags = tags.filter(tag => tagNames.has(tag.name));
+    const { collections: scopedCollections, tags: scopedTags } = scopeBackupMetadata(tickets, collections, tags);
 
     return { tickets, collections: scopedCollections, tags: scopedTags };
   };
 
   const handleUploadPendingWebDav = async () => {
-    if (!pendingWebDavUpload || exporting || webDavUploadSubmissionRef.current) return;
+    if (!pendingWebDavUpload || pendingWebDavUpload.stateUnknown || exporting || webDavUploadSubmissionRef.current) return;
     webDavUploadSubmissionRef.current = true;
     setShowResult(false);
     setExporting(true);
@@ -881,6 +892,9 @@ export default function BackupScreen() {
       });
       setShowResult(true);
     } catch (error) {
+      if (error instanceof WebDavUploadStateUnknownError) {
+        updatePendingWebDavUpload({ ...pendingWebDavUpload, stateUnknown: true });
+      }
       const message = error instanceof Error ? error.message : '未知错误';
       setResultData({
         success: false,
@@ -921,6 +935,43 @@ export default function BackupScreen() {
     return true;
   }, []);
 
+  const cleanupIdleRestoreResources = useCallback(async () => {
+    // 已提交的导入/恢复由任务 finally 负责释放；这里只清理空闲态残留资源。
+    if (importSubmissionRef.current || restoreSubmissionRef.current) return;
+    const pendingRestore = restoreConfirmationRef.current;
+    restoreConfirmationRef.current = null;
+    if (pendingRestore) await releaseRestoreArchive(pendingRestore.archive, pendingRestore.sourceUri);
+
+    const pendingImport = pendingImportFileRef.current;
+    pendingImportFileRef.current = null;
+    if (pendingImport && !retainedBackupFilesRef.current.has(pendingImport.uri)) {
+      await FileSystem.deleteAsync(pendingImport.uri, { idempotent: true }).catch(error => {
+        console.error('[Backup] 清理待导入备份失败:', error);
+      });
+    }
+  }, [releaseRestoreArchive]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      const cleanup = async () => {
+        const pendingUpload = pendingWebDavUploadRef.current;
+        const uploadPath = pendingUpload?.directoryUri ?? pendingUpload?.fileUri;
+        if (uploadPath && !pendingUpload?.stateUnknown) {
+          await FileSystem.deleteAsync(uploadPath, { idempotent: true }).catch(error => {
+            console.error('[Backup] 卸载时清理待上传备份失败:', error);
+          });
+        }
+        await cleanupIdleRestoreResources();
+      };
+      const activeUpload = activeWebDavUploadRef.current;
+      // 原生上传可能仍在读取文件；必须等任务结算后才能清理，避免制造状态未知。
+      if (activeUpload) void activeUpload.catch(() => undefined).finally(cleanup);
+      else void cleanup();
+    };
+  }, [cleanupIdleRestoreResources]);
+
   const confirmRestore = (
     backupData: BackupData,
     archive: JSZip | BackupStreamReader,
@@ -928,13 +979,13 @@ export default function BackupScreen() {
     isPlain: boolean,
     sourceUri?: string,
   ) => {
-    setRestoreConfirmation({ backupData, archive, manifest, isPlain, sourceUri });
+    updateRestoreConfirmation({ backupData, archive, manifest, isPlain, sourceUri });
   };
 
   const cancelRestoreConfirmation = () => {
     if (restoreSubmissionRef.current || !restoreConfirmation) return;
     const pending = restoreConfirmation;
-    setRestoreConfirmation(null);
+    updateRestoreConfirmation(null);
     setImporting(false);
     void releaseRestoreArchive(pending.archive, pending.sourceUri);
   };
@@ -943,9 +994,12 @@ export default function BackupScreen() {
     if (restoreSubmissionRef.current || !restoreConfirmation) return;
     restoreSubmissionRef.current = true;
     const pending = restoreConfirmation;
-    setRestoreConfirmation(null);
+    updateRestoreConfirmation(null);
     void performRestore(pending.backupData, pending.archive, pending.manifest, pending.sourceUri)
-      .finally(() => { restoreSubmissionRef.current = false; });
+      .finally(async () => {
+        restoreSubmissionRef.current = false;
+        if (!mountedRef.current) await cleanupIdleRestoreResources();
+      });
   };
 
   const prepareStreamRestore = async (uri: string, password?: string, isPlain = false) => {
@@ -983,6 +1037,7 @@ export default function BackupScreen() {
       return;
     }
     if (importing || importSubmissionRef.current) return;
+    importSubmissionRef.current = true;
 
     let ownedUri = '';
     let pickerUri = '';
@@ -1033,7 +1088,7 @@ export default function BackupScreen() {
           if (probeReadFailed) throw probeError;
 
           if (streamFormat === 'ticketkeeper-encrypted-stream') {
-            setPendingImportFile({ uri: ownedUri, name: file.name, size: file.size, stream: true });
+            updatePendingImportFile({ uri: ownedUri, name: file.name, size: file.size, stream: true });
             setShowImportPasswordModal(true);
             keepOwnedFile = true;
           } else if (streamFormat === 'ticketkeeper-plain-stream') {
@@ -1044,7 +1099,7 @@ export default function BackupScreen() {
             validateBackupImportFileSize(new TextEncoder().encode(content).length);
             const envelope: unknown = JSON.parse(content);
             if (isEncryptedBackupEnvelope(envelope)) {
-              setPendingImportFile({ uri: ownedUri, name: file.name, size: file.size, stream: false });
+              updatePendingImportFile({ uri: ownedUri, name: file.name, size: file.size, stream: false });
               setShowImportPasswordModal(true);
               keepOwnedFile = true;
             } else if (isPlainBackupEnvelope(envelope)) {
@@ -1065,10 +1120,12 @@ export default function BackupScreen() {
       console.error('选择备份文件失败:', error);
       Toast.show({ type: 'error', text1: '选择文件失败', text2: error instanceof Error ? error.message : '未知错误' });
     } finally {
+      importSubmissionRef.current = false;
       if (pickerUri) await FileSystem.deleteAsync(pickerUri, { idempotent: true }).catch(() => undefined);
       if (!keepOwnedFile && !retainedBackupFilesRef.current.has(ownedUri)) {
         await FileSystem.deleteAsync(ownedUri, { idempotent: true }).catch(() => undefined);
       }
+      if (!mountedRef.current) await cleanupIdleRestoreResources();
     }
   };
 
@@ -1076,7 +1133,7 @@ export default function BackupScreen() {
     if (importSubmissionRef.current) return;
     const pending = pendingImportFile;
     setShowImportPasswordModal(false);
-    setPendingImportFile(null);
+    updatePendingImportFile(null);
     setImportPassword('');
     setImporting(false);
     if (pending) void FileSystem.deleteAsync(pending.uri, { idempotent: true });
@@ -1110,19 +1167,20 @@ export default function BackupScreen() {
       });
       handedOff = true;
       setImportPassword('');
-      setPendingImportFile(null);
+      updatePendingImportFile(null);
     } catch (error) {
       console.error('导入备份失败:', error);
       Toast.show({ type: 'error', text1: '导入失败', text2: error instanceof Error ? error.message : '未知错误' });
       setImporting(false);
       setImportPassword('');
-      setPendingImportFile(null);
+      updatePendingImportFile(null);
     } finally {
       importSubmissionRef.current = false;
       setImportSubmitting(false);
       if (!handedOff && !retainedBackupFilesRef.current.has(pending.uri)) {
         await FileSystem.deleteAsync(pending.uri, { idempotent: true }).catch(() => undefined);
       }
+      if (!mountedRef.current) await cleanupIdleRestoreResources();
     }
   };
 
@@ -1132,6 +1190,9 @@ export default function BackupScreen() {
   const performRestore = async (backupData: BackupData, archive: JSZip | BackupStreamReader, manifest: BackupManifest, sourceUri?: string) => {
     try {
       await runExclusive('恢复数据', mutation => performRestoreInternal(backupData, archive, manifest, mutation, sourceUri));
+      // 公共读接口必须等独占屏障释放后再调用，否则会等待自身造成死锁。
+      await unifiedStorageService.initialize();
+      await loadStats();
     } catch (error) {
       // 锁获取失败与隐私前置检查也走这里，确保状态和归档资源一定释放。
       console.error('恢复数据失败:', error);
@@ -1152,12 +1213,12 @@ export default function BackupScreen() {
     if (backupData.tickets.some(ticket => ticket.isPrivate) && !isPrivacySessionUnlocked()) {
       throw new Error('恢复私密票据前请先解锁隐私箱');
     }
-    const createdCollectionIds: string[] = [];
-    const createdTagIds: string[] = [];
     let published = false;
+    let stagingRoot: string | null = null;
 
     try {
       Toast.show({ type: 'info', text1: '正在分析数据...', position: 'top' });
+      stagingRoot = await mutation.beginStagedRestore();
 
       // 统计恢复结果
       let addedTickets = 0;
@@ -1166,26 +1227,19 @@ export default function BackupScreen() {
       let addedImages = 0;
       let addedCollections = 0;
       let addedTags = 0;
-      const stagingRoot = `${localTicketService.getBaseDir()}/import-staging/${Crypto.randomUUID()}`;
       const stagedTicketIds: string[] = [];
 
       // 1. 获取现有票据的更新时间映射
-      const existingIndex = await localTicketService.getTicketIndex();
-      const existingTicketMap = new Map<string, { updatedAt: string }>();
-      for (const item of existingIndex.tickets) {
-        // 私密索引只保存占位时间，覆盖比较必须读取解锁后的真实元数据。
-        const existingTicket = item.isPrivate ? await localTicketService.getTicket(item.id) : null;
-        if (item.isPrivate && !existingTicket) throw new Error(`无法读取现有私密票据: ${item.id}`);
-        existingTicketMap.set(item.id, {
-          updatedAt: existingTicket?.updatedAt || item.updatedAt || item.createdAt,
-        });
-      }
+      const existingIndex = await mutation.getTicketIndex();
+      const existingTicketMap = await buildExistingTicketTimestampMap(
+        existingIndex,
+        backupData.tickets.map(ticket => ticket.id),
+        id => mutation.getTicket(id),
+      );
 
       // 2. 获取现有合集和标签
-      const existingCollections = await unifiedStorageService.getCollections();
-      const existingTags = await unifiedStorageService.getTags();
+      const existingCollections = await mutation.getCollections();
       const existingCollectionsByName = new Map(existingCollections.map(c => [c.name, c]));
-      const existingTagNames = new Set(existingTags.map(t => t.name));
       const collectionIdMap = new Map<string, string>();
 
       try {
@@ -1198,16 +1252,27 @@ export default function BackupScreen() {
             const createdCollection = await mutation.createCollection(
               collection.name,
               readRestoredLegacyCloudFields(collection),
+              stagingRoot,
+              Crypto.randomUUID(),
             );
             existingCollectionsByName.set(createdCollection.name, { ...createdCollection, ticketCount: 0 });
             collectionIdMap.set(collection.id, createdCollection.id);
-            createdCollectionIds.push(createdCollection.id);
             addedCollections++;
           }
         }
 
-        // 4. 创建暂存目录
-        await FileSystem.makeDirectoryAsync(stagingRoot, { intermediates: true });
+        // 4. 先增量恢复标签，确保票据元数据迁移时能复用本地稳定标签 ID。
+        for (const tag of backupData.tags) {
+          const { created } = await mutation.ensureTagForRestore(
+            tag.name,
+            readRestoredLegacyCloudFields(tag),
+            stagingRoot,
+            Crypto.randomUUID(),
+          );
+          if (created) {
+            addedTags++;
+          }
+        }
 
         // 5. 增量恢复票据，解压到暂存目录，验证完成后再统一发布
         for (const ticket of backupData.tickets) {
@@ -1247,35 +1312,21 @@ export default function BackupScreen() {
           }
         }
 
-        // 6. 增量恢复标签
-        for (const tag of backupData.tags) {
-          if (!existingTagNames.has(tag.name)) {
-            const createdTag = await mutation.createTag(tag.name, readRestoredLegacyCloudFields(tag));
-            createdTagIds.push(createdTag.id);
-            existingTagNames.add(tag.name);
-            addedTags++;
-          }
-        }
-
         // 7. 发布暂存的票据
         await mutation.publishStagedRestores(stagingRoot, stagedTicketIds);
         published = true;
-        await FileSystem.deleteAsync(stagingRoot, { idempotent: true });
+        try {
+          await FileSystem.deleteAsync(stagingRoot, { idempotent: true });
+        } catch (cleanupError) {
+          console.error('[Backup] 恢复已完成，但暂存目录清理失败:', cleanupError);
+        }
       } catch (error) {
-        // 回滚失败时暂存目录可能保存着唯一完整的原始副本，绝不能无条件清理。
-        if (!(error instanceof StagedRestoreRollbackError)) {
-          await FileSystem.deleteAsync(stagingRoot, { idempotent: true }).catch(cleanupError => {
-            console.error('[Backup] 清理恢复暂存目录失败:', cleanupError);
-          });
-        } else {
+        // 暂存目录、恢复日志和新建元数据统一由外层回滚；发布回滚失败时必须保留现场。
+        if (error instanceof StagedRestoreRollbackError) {
           console.error('[Backup] 保留恢复现场:', error.stagingRoot, error.rollbackErrors);
         }
         throw error;
       }
-
-      // 8. 重新加载服务并更新统计
-      await unifiedStorageService.initialize();
-      await loadStats();
 
       // 9. 显示结果
       const resultDetails = [];
@@ -1294,28 +1345,17 @@ export default function BackupScreen() {
       });
       setShowResult(true);
     } catch (error) {
-      if (!published) {
-        const rollbackErrors: unknown[] = [];
-        for (const tagId of createdTagIds) {
-          try {
-            await mutation.deleteTag(tagId);
-          } catch (error) {
-            rollbackErrors.push(error);
-          }
-        }
-        for (const collectionId of createdCollectionIds) {
-          try {
-            await mutation.deleteCollection(collectionId);
-          } catch (error) {
-            rollbackErrors.push(error);
-          }
-        }
-        if (rollbackErrors.length > 0) {
-          console.error('[Backup] 回滚新增标签/合集失败:', rollbackErrors);
+      let preserveRestoreSite = error instanceof StagedRestoreRollbackError;
+      if (!published && !preserveRestoreSite && stagingRoot) {
+        try {
+          await mutation.rollbackStagedRestore(stagingRoot);
+        } catch (rollbackError) {
+          preserveRestoreSite = true;
+          console.error('[Backup] 回滚恢复暂存数据失败，保留现场:', rollbackError);
         }
       }
       console.error('恢复数据失败:', error);
-      if (error instanceof StagedRestoreRollbackError) {
+      if (preserveRestoreSite) {
         Alert.alert(
           '需要保留恢复现场',
           '自动回滚未完成。系统已保留原始恢复副本，请勿清理应用数据、卸载应用或覆盖备份，并尽快联系支持人员。',
@@ -1476,7 +1516,7 @@ export default function BackupScreen() {
               secureTextEntry
               autoCapitalize="none"
               autoCorrect={false}
-              style={{ color: theme.textPrimary, fontSize: 15, paddingVertical: Spacing.sm }}
+              style={styles.passwordInput}
             />
             <ThemedText variant="small" color={theme.textMuted} style={{ marginTop: Spacing.xs }}>
               含私密票据时必须加密。密码无法找回，请妥善保管。
@@ -1486,7 +1526,7 @@ export default function BackupScreen() {
 
         {/* 操作按钮 */}
         <View style={styles.section}>
-          <TouchableOpacity
+          <PressableScale
             style={[styles.actionButton, exporting && styles.actionButtonDisabled]}
             onPress={handleExportPress}
             disabled={exporting || totalTickets === 0}
@@ -1506,9 +1546,9 @@ export default function BackupScreen() {
                 </ThemedText>
               </>
             )}
-          </TouchableOpacity>
+          </PressableScale>
 
-          {Platform.OS !== 'web' && <TouchableOpacity
+          {Platform.OS !== 'web' && <PressableScale
             style={[styles.actionButton, styles.secondaryButton, importing && styles.actionButtonDisabled]}
             onPress={handleImport}
             disabled={importing}
@@ -1526,7 +1566,7 @@ export default function BackupScreen() {
                 </ThemedText>
               </>
             )}
-          </TouchableOpacity>}
+          </PressableScale>}
         </View>
 
         {/* 注意事项 */}
@@ -1538,7 +1578,7 @@ export default function BackupScreen() {
             <View style={styles.warningItem}>
               <FontAwesome6 name="circle-info" size={14} color={theme.textMuted} />
               <ThemedText variant="small" color={theme.textMuted} style={styles.warningText}>
-                恢复备份将覆盖现有本地数据
+                恢复备份会按备份内容增量更新本地数据
               </ThemedText>
             </View>
             <View style={styles.warningItem}>
@@ -1573,26 +1613,11 @@ export default function BackupScreen() {
       </ScrollView>
 
       {/* 备份范围选择弹窗 */}
-      <Modal
+      <MotionModal
         visible={showScopeModal}
-        transparent
-        animationType="fade"
         onRequestClose={() => setShowScopeModal(false)}
+        panelStyle={styles.modalPanel}
       >
-        <Pressable
-          style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center' }}
-          onPress={() => setShowScopeModal(false)}
-        >
-          <Pressable
-            style={{
-              width: '85%',
-              backgroundColor: theme.backgroundDefault,
-              borderRadius: BorderRadius.xl,
-              overflow: 'hidden',
-              maxHeight: '80%',
-            }}
-            onPress={() => {}}
-          >
             {/* 弹窗标题 */}
             <View style={{
               paddingVertical: Spacing.lg,
@@ -1605,8 +1630,29 @@ export default function BackupScreen() {
               </ThemedText>
             </View>
 
-            <ScrollView style={{ maxHeight: 400 }}>
+            <ScrollView style={styles.scopeList}>
               <View style={{ padding: Spacing.lg }}>
+                {selectedTicketIds && (
+                  <PressableScale
+                    style={{
+                      paddingHorizontal: Spacing.md,
+                      paddingVertical: Spacing.sm,
+                      borderRadius: BorderRadius.lg,
+                      backgroundColor: selectedTimeRange === 'selected' ? theme.primary : theme.backgroundTertiary,
+                      borderWidth: selectedTimeRange === 'selected' ? 0 : 1,
+                      borderColor: theme.border,
+                    }}
+                    onPress={() => setSelectedTimeRange('selected')}
+                  >
+                    <ThemedText
+                      variant="smallMedium"
+                      color={selectedTimeRange === 'selected' ? theme.buttonPrimaryText : theme.textSecondary}
+                    >
+                      已选票据（{selectedTicketIds.length}）
+                    </ThemedText>
+                  </PressableScale>
+                )}
+
                 {/* 时间范围选择 */}
                 <ThemedText variant="smallMedium" color={theme.textSecondary} style={{ marginBottom: Spacing.sm }}>
                   时间范围
@@ -1614,7 +1660,7 @@ export default function BackupScreen() {
                 
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm }}>
                   {TIME_RANGE_OPTIONS.map((option) => (
-                    <TouchableOpacity
+                    <PressableScale
                       key={option.key}
                       style={{
                         paddingHorizontal: Spacing.md,
@@ -1636,7 +1682,7 @@ export default function BackupScreen() {
                       >
                         {option.name}
                       </ThemedText>
-                    </TouchableOpacity>
+                    </PressableScale>
                   ))}
                 </View>
 
@@ -1665,11 +1711,15 @@ export default function BackupScreen() {
               }}>
                 <FontAwesome6 name="lightbulb" size={14} color={theme.primary} style={{ marginRight: Spacing.sm, marginTop: 2 }} />
                 <ThemedText variant="small" color={theme.textSecondary} style={{ flex: 1 }}>
-                  {selectedTimeRange !== 'all' 
-                    ? `仅备份${TIME_RANGE_OPTIONS.find(o => o.key === selectedTimeRange)?.name}内创建的票据`
-                    : totalImages > 50 
-                      ? '图片数量较多，备份可能需要较长时间'
-                      : '选择"全部"可确保所有票据完整备份'}
+                  {invalidTicketSelection
+                    ? '所选票据参数无效，请返回首页重新选择'
+                    : selectedTimeRange === 'selected'
+                      ? `仅备份首页选中的 ${selectedTicketIds?.length ?? 0} 张票据`
+                      : selectedTimeRange !== 'all'
+                        ? `仅备份${TIME_RANGE_OPTIONS.find(o => o.key === selectedTimeRange)?.name}内创建的票据`
+                        : totalImages > 50
+                          ? '图片数量较多，备份可能需要较长时间'
+                          : '选择"全部"可确保所有票据完整备份'}
                 </ThemedText>
               </View>
 
@@ -1694,7 +1744,7 @@ export default function BackupScreen() {
               borderTopWidth: 1, 
               borderTopColor: theme.borderLight 
             }}>
-              <TouchableOpacity
+              <PressableScale
                 style={{
                   flex: 1,
                   paddingVertical: Spacing.md,
@@ -1707,43 +1757,31 @@ export default function BackupScreen() {
                 <ThemedText variant="body" color={theme.textMuted}>
                   取消
                 </ThemedText>
-              </TouchableOpacity>
-              <TouchableOpacity
+              </PressableScale>
+              <PressableScale
                 style={{
                   flex: 1,
                   paddingVertical: Spacing.md,
                   alignItems: 'center',
-                  backgroundColor: theme.primary,
+                  backgroundColor: invalidTicketSelection ? theme.textMuted : theme.primary,
+                  opacity: invalidTicketSelection ? 0.5 : 1,
                 }}
+                disabled={invalidTicketSelection}
                 onPress={() => handleExportWithScope(selectedSource, selectedTimeRange)}
               >
                 <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>
                   开始备份
                 </ThemedText>
-              </TouchableOpacity>
+              </PressableScale>
             </View>
-          </Pressable>
-        </Pressable>
-      </Modal>
+      </MotionModal>
 
       {/* 结果弹窗 */}
-      <Modal
+      <MotionModal
         visible={showResult}
-        transparent
-        animationType="fade"
         onRequestClose={closeResultModal}
+        panelStyle={styles.modalPanel}
       >
-        <TouchableOpacity
-          style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center' }}
-          activeOpacity={1}
-          onPress={closeResultModal}
-        >
-          <View style={{
-            width: '85%',
-            backgroundColor: theme.backgroundDefault,
-            borderRadius: BorderRadius.xl,
-            overflow: 'hidden',
-          }}>
             {/* 弹窗标题 */}
             <View style={{
               paddingVertical: Spacing.lg,
@@ -1786,8 +1824,8 @@ export default function BackupScreen() {
 
             {/* 确认按钮 */}
             <View style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: theme.borderLight }}>
-              {pendingWebDavUpload ? (
-                <TouchableOpacity
+              {pendingWebDavUpload && !pendingWebDavUpload.stateUnknown ? (
+                <PressableScale
                   style={{
                     flex: 1,
                     paddingVertical: Spacing.lg,
@@ -1800,9 +1838,9 @@ export default function BackupScreen() {
                   <ThemedText variant="bodyMedium" color={theme.primary}>
                     上传到 WebDAV
                   </ThemedText>
-                </TouchableOpacity>
+                </PressableScale>
               ) : null}
-              <TouchableOpacity
+              <PressableScale
                 style={{
                   flex: 1,
                   paddingVertical: Spacing.lg,
@@ -1814,26 +1852,15 @@ export default function BackupScreen() {
                 <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>
                   我知道了
                 </ThemedText>
-              </TouchableOpacity>
+              </PressableScale>
             </View>
-          </View>
-        </TouchableOpacity>
-      </Modal>
+      </MotionModal>
 
-      <Modal
+      <MotionModal
         visible={restoreConfirmation !== null}
-        transparent
-        animationType="fade"
         onRequestClose={cancelRestoreConfirmation}
+        panelStyle={styles.modalPanel}
       >
-        <Pressable
-          style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center' }}
-          onPress={cancelRestoreConfirmation}
-        >
-          <Pressable
-            style={{ width: '85%', backgroundColor: theme.backgroundDefault, borderRadius: BorderRadius.xl, overflow: 'hidden' }}
-            onPress={() => {}}
-          >
             <View style={{ paddingVertical: Spacing.lg, paddingHorizontal: Spacing.xl, borderBottomWidth: 1, borderBottomColor: theme.borderLight }}>
               <ThemedText variant="h4" color={theme.textPrimary} style={{ textAlign: 'center' }}>
                 增量恢复确认
@@ -1853,37 +1880,26 @@ export default function BackupScreen() {
               )}
             </View>
             <View style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: theme.borderLight }}>
-              <TouchableOpacity
+              <PressableScale
                 style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', borderRightWidth: 1, borderRightColor: theme.borderLight }}
                 onPress={cancelRestoreConfirmation}
               >
                 <ThemedText variant="body" color={theme.textMuted}>取消</ThemedText>
-              </TouchableOpacity>
-              <TouchableOpacity
+              </PressableScale>
+              <PressableScale
                 style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', backgroundColor: theme.primary }}
                 onPress={submitRestoreConfirmation}
               >
                 <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>确认恢复</ThemedText>
-              </TouchableOpacity>
+              </PressableScale>
             </View>
-          </Pressable>
-        </Pressable>
-      </Modal>
+      </MotionModal>
 
-      <Modal
+      <MotionModal
         visible={showImportPasswordModal}
-        transparent
-        animationType="fade"
         onRequestClose={cancelPendingImport}
+        panelStyle={styles.modalPanel}
       >
-        <Pressable
-          style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center' }}
-          onPress={cancelPendingImport}
-        >
-          <Pressable
-            style={{ width: '85%', backgroundColor: theme.backgroundDefault, borderRadius: BorderRadius.xl, overflow: 'hidden' }}
-            onPress={() => {}}
-          >
             <View style={{ paddingVertical: Spacing.lg, paddingHorizontal: Spacing.xl, borderBottomWidth: 1, borderBottomColor: theme.borderLight }}>
               <ThemedText variant="h4" color={theme.textPrimary} style={{ textAlign: 'center' }}>
                 输入备份密码
@@ -1901,27 +1917,25 @@ export default function BackupScreen() {
                 secureTextEntry
                 autoCapitalize="none"
                 autoCorrect={false}
-                style={{ color: theme.textPrimary, fontSize: 15, paddingVertical: Spacing.sm }}
+                style={styles.passwordInput}
               />
             </View>
             <View style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: theme.borderLight }}>
-              <TouchableOpacity
+              <PressableScale
                 style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', borderRightWidth: 1, borderRightColor: theme.borderLight }}
                 onPress={cancelPendingImport}
               >
                 <ThemedText variant="body" color={theme.textMuted}>取消</ThemedText>
-              </TouchableOpacity>
-              <TouchableOpacity
+              </PressableScale>
+              <PressableScale
                 style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', backgroundColor: theme.primary, opacity: importSubmitting ? 0.5 : 1 }}
                 disabled={importSubmitting}
                 onPress={() => void handleConfirmImportPassword()}
               >
                 <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>开始恢复</ThemedText>
-              </TouchableOpacity>
+              </PressableScale>
             </View>
-          </Pressable>
-        </Pressable>
-      </Modal>
+      </MotionModal>
     </Screen>
   );
 }

@@ -97,7 +97,7 @@ export default function PrivacyPasswordScreen() {
           </View>
         </View>
         <TouchableOpacity style={[styles.button, isLoading && styles.buttonDisabled]} onPress={handleSubmit} disabled={isLoading}>
-          {isLoading ? <ActivityIndicator color="#FFFFFF" /> : <ThemedText style={styles.buttonText}>{hasPassword ? '保存修改' : '设置密码'}</ThemedText>}
+          {isLoading ? <ActivityIndicator color={theme.buttonPrimaryText} /> : <ThemedText style={styles.buttonText}>{hasPassword ? '保存修改' : '设置密码'}</ThemedText>}
         </TouchableOpacity>
       </ScrollView>
     </Screen>

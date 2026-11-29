@@ -9,6 +9,8 @@ import { isSmsConfigured, isDevelopmentSmsCodeEnabled, sendSmsVerificationCode }
 import { logger, maskPhone, maskToken, maskUserId } from "../utils/logger.js";
 import { globalStorage } from "../storage/global-storage.js";
 import { getConfiguredStorageKey } from "../storage/storage-key.js";
+import { getPool } from "../storage/database/postgres-client.js";
+import { recordUploadedObject, removeUploadedObject, StorageQuotaExceededError } from "../storage/object-lifecycle.js";
 import { loginLimiter, verificationCodeLimiter, uploadLimiter, fusionAuthLimiter } from "../middleware/rate-limit.js";
 import { z } from "zod";
 
@@ -557,6 +559,13 @@ router.post("/avatar", authMiddleware, uploadLimiter, upload.single("avatar"), a
     }
 
     await inspectImageBuffer(req.file.buffer, req.file.mimetype);
+    const client = getSupabaseClient();
+    const { data: user } = await client
+      .from("users")
+      .select("avatar_url")
+      .eq("id", userId)
+      .single();
+    const oldAvatarKey = typeof user?.avatar_url === "string" ? user.avatar_url : null;
     // 生成唯一的文件 key
     const safeOriginalName = req.file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_");
     const key = `avatars/${userId}/${Date.now()}_${safeOriginalName}`;
@@ -570,16 +579,40 @@ router.post("/avatar", authMiddleware, uploadLimiter, upload.single("avatar"), a
     const fileKey = getConfiguredStorageKey(uploadedFileKey);
     if (!fileKey || !fileKey.startsWith(`avatars/${userId}/`)) throw new Error("对象存储返回了无效的文件 key");
 
+    const deleteObject = async (keyToDelete: string) => {
+      const storageApi = storage as unknown as {
+        deleteFile?: (input: { fileKey: string }) => Promise<boolean>;
+        deleteObject?: (input: { fileKey: string }) => Promise<boolean>;
+      };
+      const deleteFile = storageApi.deleteFile || storageApi.deleteObject;
+      if (deleteFile) await deleteFile.call(storage, { fileKey: keyToDelete });
+    };
+    try {
+      await recordUploadedObject(getPool(), userId, fileKey, req.file.buffer.length, req.file.mimetype);
+    } catch (error) {
+      await deleteObject(fileKey).catch(() => false);
+      if (error instanceof StorageQuotaExceededError) {
+        return res.status(413).json({ error: "存储空间不足" });
+      }
+      throw error;
+    }
+
     // 只存储 avatar_key（不存储预签名 URL，避免过期）
-    const client = getSupabaseClient();
     const { error: updateError } = await client
       .from("users")
       .update({ avatar_url: fileKey, updated_at: new Date().toISOString() })
       .eq("id", userId);
 
     if (updateError) {
+      await deleteObject(fileKey).catch(() => false);
+      await removeUploadedObject(getPool(), userId, fileKey).catch(() => undefined);
       console.error("更新头像失败:", updateError);
       return res.status(500).json({ error: "更新头像失败" });
+    }
+
+    if (oldAvatarKey && oldAvatarKey !== fileKey) {
+      await deleteObject(oldAvatarKey).catch(error => console.error("清理旧头像失败:", error));
+      await removeUploadedObject(getPool(), userId, oldAvatarKey).catch(error => console.error("清理旧头像配额失败:", error));
     }
 
     // 动态生成签名 URL 返回给客户端（短期有效）

@@ -551,12 +551,12 @@ export function ImageEditorModal({
   };
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={phase === 'processing' ? undefined : onClose}>
       <View style={styles.modalOverlay}>
         <View style={styles.container}>
           {/* Header */}
           <View style={styles.header}>
-            <TouchableOpacity style={styles.closeBtn} onPress={onClose} accessibilityLabel="关闭图片编辑器">
+            <TouchableOpacity style={styles.closeBtn} onPress={onClose} disabled={phase === 'processing'} accessibilityLabel="关闭图片编辑器">
               <FontAwesome6 name="xmark" size={20} color={theme.textPrimary} />
             </TouchableOpacity>
             <ThemedText variant="h4" color={theme.textPrimary}>
@@ -634,8 +634,8 @@ export function ImageEditorModal({
                 <ThemedText variant="small" color={theme.textSecondary}>跳过</ThemedText>
               </TouchableOpacity>
               <Pressable style={styles.edgeConfirmBtn} onPress={handleConfirmEdges} accessibilityLabel="确认裁剪边框">
-                <FontAwesome6 name="check" size={16} color="#FFFFFF" />
-                <ThemedText variant="smallMedium" color="#FFFFFF">确认</ThemedText>
+                <FontAwesome6 name="check" size={16} color={theme.buttonPrimaryText} />
+                <ThemedText variant="smallMedium" color={theme.buttonPrimaryText}>确认</ThemedText>
               </Pressable>
             </View>
           )}

@@ -8,14 +8,12 @@ const syncMode = process.env.SYNC_MODE === 'cloud' ? 'cloud' : 'local';
 // Express 应用初始化
 const app = express();
 
-// 信任代理配置（用于正确获取客户端 IP，配合 express-rate-limit 使用）
-// 安全配置：仅信任本地回环地址和私有网络，防止 X-Forwarded-For 头部被伪造
-// 参考：https://express-rate-limit.millennially.warning/post/express-trust-proxy
-app.set('trust proxy', 'loopback, linklocal, uniquelocal');
+// 只信任显式配置的代理；默认回环代理，避免客户端伪造 X-Forwarded-For。
+app.set('trust proxy', process.env.TRUST_PROXY || 'loopback');
 
 // 端口配置：支持 SERVER_PORT（开发环境）和 PORT（云函数部署）
 const port = parseInt(process.env.SERVER_PORT || process.env.PORT || "5000", 10);
-const host = process.env.HOST || "0.0.0.0";
+const host = process.env.HOST || (syncMode === 'local' ? '127.0.0.1' : '0.0.0.0');
 
 // 安全 CORS 配置：区分开发和生产环境
 const isProduction = process.env.NODE_ENV === 'production';
@@ -44,11 +42,10 @@ app.use(cors({
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization'],
 }));
-app.use(express.json({ limit: '30mb' }));
-app.use(express.urlencoded({ limit: '30mb', extended: true }));
-
-// 全局 API 速率限制
+// 限流必须先于请求体解析，避免未认证请求先触发大体积 JSON/表单解析。
 app.use('/api/v1/', apiLimiter);
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ limit: '1mb', extended: true }));
 
 let scheduleCloudCleanup: (() => Promise<void>) | undefined;
 if (syncMode === 'cloud') {

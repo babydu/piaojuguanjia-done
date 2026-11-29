@@ -6,7 +6,7 @@
   "scripts": {
     "build": "node build.js",
     "typecheck": "tsc --noEmit",
-    "test": "node --test scripts/release-layout.test.cjs && node --import tsx --experimental-test-module-mocks --test tests/*.test.ts",
+    "test": "node --test scripts/release-layout.test.cjs && node --import ./tests/setup-env.mjs --import tsx --experimental-test-module-mocks --test tests/*.test.ts",
     "check": "npm run typecheck && npm run build && npm test",
     "dev": "bash ../.cozeproj/scripts/server_dev_run.sh",
     "start": "NODE_ENV=production PORT=${PORT:-5000} node dist/index.js"
@@ -14,18 +14,15 @@
   "dependencies": {
     "cors": "^2.8.5",
     "coze-coding-dev-sdk": "^0.7.17",
-    "dayjs": "^1.11.19",
     "dotenv": "^17.2.3",
     "express": "^4.22.1",
     "express-rate-limit": "^8.6.0",
     "jsonwebtoken": "^9.0.3",
-    "multer": "^2.0.2",
-    "nodemailer": "^8.0.4",
-    "opencv.js": "^1.2.1",
+    "multer": "^2.5.0",
+    "nodemailer": "^10.0.6",
     "pg": "^8.16.3",
-    "sharp": "^0.35.3",
-    "ws": "^8.19.0",
-    "zod": "^4.2.1"
+    "sharp": "^0.35.5",
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",
@@ -35,7 +32,6 @@
     "@types/node": "^22.10.0",
     "@types/nodemailer": "^8.0.0",
     "@types/pg": "^8.16.0",
-    "@types/ws": "^8.18.1",
     "esbuild": "0.27.2",
     "tsx": "^4.21.0",
     "typescript": "^5.8.3"

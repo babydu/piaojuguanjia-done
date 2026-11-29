@@ -452,7 +452,7 @@ ${ocrText}
       };
     } catch (parseError) {
       console.error('[LLM] JSON解析失败:', parseError);
-      console.error('[LLM] 原始内容:', jsonStr);
+      console.error('[LLM] 原始输出长度:', jsonStr.length);
       return {
         ticketType: '其他',
         suggestedTitle: '',

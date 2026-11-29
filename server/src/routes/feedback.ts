@@ -42,7 +42,7 @@ router.post('/', authMiddleware, async (req: Request, res: Response) => {
       return res.status(500).json({ success: false, error: '提交失败，请稍后重试' });
     }
 
-    console.log(`[Feedback] 新反馈 #${data.id}: [${feedbackType}] ${content.substring(0, 50)}...`);
+    console.log(`[Feedback] 新反馈 #${data.id}: [${feedbackType}] 内容长度 ${content.trim().length}`);
 
     // 发送邮件通知管理员（异步执行，不阻塞响应）
     if (isSmtpConfigured()) {

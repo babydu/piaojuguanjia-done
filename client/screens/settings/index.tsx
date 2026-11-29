@@ -141,6 +141,9 @@ export default function SettingsScreen() {
                     selected && { backgroundColor: theme.primary, borderColor: theme.primary },
                   ]}
                   onPress={() => handleThemeModeChange(option.key)}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected }}
+                  accessibilityLabel={option.label}
                 >
                   <FontAwesome6
                     name={option.icon}
@@ -165,12 +168,6 @@ export default function SettingsScreen() {
           <TouchableOpacity style={styles.row} onPress={() => router.push('/privacy-password')}><View><ThemedText variant="body" color={theme.textPrimary}>隐私箱密码</ThemedText><ThemedText variant="small" color={theme.textMuted}>使用设备安全存储验证</ThemedText></View><FontAwesome6 name="chevron-right" size={14} color={theme.textMuted} /></TouchableOpacity>
         </View>
 
-        <ThemedText variant="small" color={theme.textMuted} style={styles.sectionTitle}>关于</ThemedText>
-        <View style={styles.group}>
-          <TouchableOpacity style={styles.row} onPress={() => router.push('/privacy-policy')}><View><ThemedText variant="body" color={theme.textPrimary}>隐私政策</ThemedText><ThemedText variant="small" color={theme.textMuted}>了解我们如何处理您的数据</ThemedText></View><FontAwesome6 name="chevron-right" size={14} color={theme.textMuted} /></TouchableOpacity>
-          <TouchableOpacity style={styles.row} onPress={() => router.push('/user-agreement')}><View><ThemedText variant="body" color={theme.textPrimary}>用户协议</ThemedText><ThemedText variant="small" color={theme.textMuted}>查看服务使用条款</ThemedText></View><FontAwesome6 name="chevron-right" size={14} color={theme.textMuted} /></TouchableOpacity>
-        </View>
-
         <ThemedText variant="small" color={theme.textMuted} style={styles.sectionTitle}>WebDAV 备份</ThemedText>
         <View style={styles.group}>
           <Toggle label="启用 WebDAV 备份" value={settings.webdav.enabled} onChange={(enabled) => updateWebDav({ enabled })} theme={theme} />
@@ -191,13 +188,19 @@ export default function SettingsScreen() {
           <Field label="API Key" value={llmApiKey} onChangeText={setLlmApiKey} placeholder={hasLlmApiKey ? '已配置，留空保持不变' : undefined} secureTextEntry theme={theme} />
         </View>
         <TouchableOpacity style={[styles.saveButton, saving && styles.saveButtonDisabled]} onPress={saveSettings} disabled={saving}>{saving ? <ActivityIndicator color={theme.buttonPrimaryText} /> : <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>保存本地设置</ThemedText>}</TouchableOpacity>
+
+        <ThemedText variant="small" color={theme.textMuted} style={styles.sectionTitle}>关于</ThemedText>
+        <View style={styles.group}>
+          <TouchableOpacity style={styles.row} onPress={() => router.push('/privacy-policy')}><View><ThemedText variant="body" color={theme.textPrimary}>隐私政策</ThemedText><ThemedText variant="small" color={theme.textMuted}>了解我们如何处理您的数据</ThemedText></View><FontAwesome6 name="chevron-right" size={14} color={theme.textMuted} /></TouchableOpacity>
+          <TouchableOpacity style={styles.row} onPress={() => router.push('/user-agreement')}><View><ThemedText variant="body" color={theme.textPrimary}>用户协议</ThemedText><ThemedText variant="small" color={theme.textMuted}>查看服务使用条款</ThemedText></View><FontAwesome6 name="chevron-right" size={14} color={theme.textMuted} /></TouchableOpacity>
+        </View>
       </ScrollView>
     </Screen>
   );
 }
 
 function Toggle({ label, value, onChange, theme }: { label: string; value: boolean; onChange: (value: boolean) => void; theme: Theme }) {
-  return <View style={styles.row}><ThemedText variant="body" color={theme.textPrimary}>{label}</ThemedText><Switch value={value} onValueChange={onChange} trackColor={{ false: theme.border, true: theme.primary }} /></View>;
+  return <View style={styles.row}><ThemedText variant="body" color={theme.textPrimary}>{label}</ThemedText><Switch value={value} onValueChange={onChange} accessibilityLabel={label} accessibilityState={{ checked: value }} trackColor={{ false: theme.border, true: theme.primary }} /></View>;
 }
 
 function Field({ label, theme, ...props }: { label: string; theme: Theme; value: string; onChangeText: (value: string) => void; placeholder?: string; secureTextEntry?: boolean }) {

@@ -13,7 +13,9 @@ import {
   Dimensions,
   Alert,
   AppState,
+  BackHandler,
 } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 import { FontAwesome6 } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import DateTimePickerModal from 'react-native-modal-datetime-picker';
@@ -368,13 +370,18 @@ export default function TicketEditScreen() {
   };
 
   // 处理返回
-  const handleBackPress = () => {
+  const handleBackPress = useCallback(() => {
     if (hasChanges) {
       setShowExitConfirm(true);
       return true;
     }
     return false;
-  };
+  }, [hasChanges]);
+
+  useFocusEffect(useCallback(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', handleBackPress);
+    return () => subscription.remove();
+  }, [handleBackPress]));
 
   const confirmExit = () => {
     setShowExitConfirm(false);
@@ -457,13 +464,12 @@ export default function TicketEditScreen() {
                 horizontal
                 pagingEnabled
                 showsHorizontalScrollIndicator={false}
-                onScroll={(e) => {
+                onMomentumScrollEnd={(e) => {
                   const newIndex = Math.round(e.nativeEvent.contentOffset.x / SCREEN_WIDTH);
                   if (newIndex !== currentImageIndex && newIndex >= 0 && newIndex < images.length) {
                     setCurrentImageIndex(newIndex);
                   }
                 }}
-                scrollEventThrottle={16}
                 style={styles.imageCarousel}
                 getItemLayout={(_, index) => ({ length: SCREEN_WIDTH, offset: SCREEN_WIDTH * index, index })}
               />

@@ -20,6 +20,17 @@ const ALLOWED_FILE_TYPES = [
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document', // .docx
 ];
 
+const isAllowedDocument = (buffer: Buffer, mimetype: string): boolean => {
+  if (mimetype === 'application/pdf') return buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+  if (mimetype === 'application/msword') {
+    return buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]));
+  }
+  if (mimetype === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
+    return buffer.length >= 4 && buffer.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+  }
+  return false;
+};
+
 // 文件类型验证中间件
 const fileTypeValidator = (req: express.Request, res: express.Response, next: express.NextFunction) => {
   if (!req.file) {
@@ -73,6 +84,8 @@ router.post("/", authMiddleware, uploadLimiter, upload.single("file"), fileTypeV
         }
         throw error;
       }
+    } else if (!isAllowedDocument(buffer, mimetype)) {
+      return res.status(400).json({ error: "文档内容与声明格式不符" });
     }
     const safeOriginalName = originalname.replace(/[^a-zA-Z0-9._-]/g, "_");
     const fileName = `uploads/${userId}/${Date.now()}_${safeOriginalName}`;

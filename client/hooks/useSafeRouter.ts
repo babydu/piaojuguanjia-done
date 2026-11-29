@@ -45,9 +45,13 @@ const LOG_PREFIX = '[SafeRouter]';
 
 const getRouteFallbackParams = (params: Record<string, unknown>) => {
   const id = params.id;
-  return typeof id === 'string' || typeof id === 'number'
-    ? { id: String(id) }
-    : {};
+  const ticketIds = params.ticketIds;
+  return {
+    ...(typeof id === 'string' || typeof id === 'number' ? { id: String(id) } : {}),
+    ...(typeof ticketIds === 'string' || (Array.isArray(ticketIds) && ticketIds.every(value => typeof value === 'string'))
+      ? { ticketIds }
+      : {}),
+  };
 };
 
 const getCurrentParams = (rawParams: Record<string, string | string[]>): Record<string, unknown> => {
