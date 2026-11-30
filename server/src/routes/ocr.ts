@@ -15,8 +15,8 @@ import {
   getLLMServiceStatus,
   isAIServiceEnabledForUser,
 } from "../services/xunfei-llm.js";
-import { authMiddleware, getAuthenticatedUserId } from "../middleware/auth.js";
-import { ocrLimiter } from "../middleware/rate-limit.js";
+import { authMiddleware, getAuthenticatedUserId, getUserPreferences } from "../middleware/auth.js";
+import { ocrLimiter, suggestTagsLimiter } from "../middleware/rate-limit.js";
 import { getSupabaseClient } from "../storage/database/supabase-client.js";
 import { inspectImageBuffer, ImageValidationError } from "../utils/image-security.js";
 
@@ -56,6 +56,41 @@ const OCR_TIMEOUT = 60000; // 60秒
 
 // 最大图片尺寸（像素）- 更激进的压缩策略防止内存溢出
 const MAX_IMAGE_DIMENSION = 1200;
+const MAX_SUGGEST_TAGS_TEXT_LENGTH = 20000;
+
+/** OCR 与标签推荐共享会员月度配额，使用单条 SQL 原子预留，兼容多进程部署。 */
+async function reserveOcrQuota(userId: string): Promise<boolean> {
+  const result = await getSupabaseClient().raw(
+    `UPDATE users
+     SET
+       ocr_count = CASE
+         WHEN ocr_reset_at IS NULL OR ocr_reset_at <= NOW() THEN 1
+         ELSE ocr_count + 1
+       END,
+       ocr_reset_at = CASE
+         WHEN ocr_reset_at IS NULL OR ocr_reset_at <= NOW()
+           THEN date_trunc('month', NOW()) + INTERVAL '1 month'
+         ELSE ocr_reset_at
+       END
+     WHERE id = $1
+        AND (
+          ocr_limit < 0
+          OR ocr_reset_at IS NULL
+          OR ocr_reset_at <= NOW()
+          OR ocr_count < ocr_limit
+        )
+     RETURNING ocr_count, ocr_reset_at`,
+    [userId],
+  );
+  return result.rows.length === 1;
+}
+
+async function refundOcrQuota(userId: string): Promise<void> {
+  await getSupabaseClient().raw(
+    "UPDATE users SET ocr_count = GREATEST(ocr_count - 1, 0) WHERE id = $1",
+    [userId],
+  );
+}
 
 // 缓存 sharp 模块，避免重复导入
 let sharpModule: any = null;
@@ -195,6 +230,15 @@ router.post(
       if (!req.file) {
         return res.status(400).json({ error: "请选择图片" });
       }
+
+      // 云端 OCR 会上传图片，必须同时获得开关与模式授权；设置查询失败按未授权处理。
+      const preferences = await getUserPreferences(req, getSupabaseClient());
+      const cloudOcrAuthorized = preferences?.cloudOcrEnabled === true &&
+        (preferences?.ocrMode === "cloud" || preferences?.ocrMode === "cloud-first");
+      if (!cloudOcrAuthorized) {
+        return res.status(403).json({ error: "请先在设置中明确开启云端 OCR 并选择云端模式" });
+      }
+
       try {
         await inspectImageBuffer(req.file.buffer, req.file.mimetype);
       } catch (error) {
@@ -212,29 +256,7 @@ router.post(
         });
       }
 
-      const quotaResult = await getSupabaseClient().raw(
-          `UPDATE users
-           SET
-             ocr_count = CASE
-               WHEN ocr_reset_at IS NULL OR ocr_reset_at <= NOW() THEN 1
-               ELSE ocr_count + 1
-             END,
-             ocr_reset_at = CASE
-               WHEN ocr_reset_at IS NULL OR ocr_reset_at <= NOW()
-                 THEN date_trunc('month', NOW()) + INTERVAL '1 month'
-               ELSE ocr_reset_at
-             END
-           WHERE id = $1
-              AND (
-                ocr_limit < 0
-                OR ocr_reset_at IS NULL
-                OR ocr_reset_at <= NOW()
-                OR ocr_count < ocr_limit
-              )
-           RETURNING ocr_count, ocr_reset_at`,
-          [userId]
-        );
-      if (quotaResult.rows.length === 0) {
+      if (!await reserveOcrQuota(userId)) {
         return res.status(403).json({ error: "已达到当前会员等级的 OCR 次数上限" });
       }
       ocrQuotaReserved = true;
@@ -252,10 +274,7 @@ router.post(
 
       if (!ocrResult.success) {
         console.error("讯飞OCR识别失败:", ocrResult.error);
-        await getSupabaseClient().raw(
-          "UPDATE users SET ocr_count = GREATEST(ocr_count - 1, 0) WHERE id = $1",
-          [userId]
-        );
+        await refundOcrQuota(userId);
         ocrQuotaReserved = false;
         return res.status(500).json({
           error: ocrResult.error || "OCR识别失败",
@@ -273,19 +292,21 @@ router.post(
         keyInfo: {} as Record<string, string | null>,
       };
 
-      // 如果有识别到文字，用LLM进行结构化分析
+      // 识别文本只有获得用户明确 AI 授权后才能上传 LLM。
       if (ocrResult.text && ocrResult.text.trim()) {
-        if (isLLMServiceAvailable()) {
-          // 传递userId，让服务层检查AI服务设置
+        const aiServiceEnabled = await isAIServiceEnabledForUser(userId);
+        if (!aiServiceEnabled) {
+          console.log("[OCR] 用户未明确启用 AI 服务，跳过文本上传");
+        } else if (!isLLMServiceAvailable()) {
+          console.warn("LLM服务不可用，跳过结构化分析");
+          structuredResult.suggestedTags = ["其他"];
+        } else {
           const analysisResult = await analyzeOCRText(ocrResult.text, { userId });
           structuredResult.ticketType = analysisResult.ticketType || "其他";
           structuredResult.suggestedTitle = analysisResult.suggestedTitle || "";
           structuredResult.summary = analysisResult.summary || "";
           structuredResult.suggestedTags = analysisResult.suggestedTags || [];
           structuredResult.keyInfo = analysisResult.keyInfo || {};
-        } else {
-          console.warn("LLM服务不可用，跳过结构化分析");
-          structuredResult.suggestedTags = ["其他"];
         }
       }
 
@@ -296,10 +317,7 @@ router.post(
     } catch (error) {
       if (ocrQuotaReserved) {
         try {
-          await getSupabaseClient().raw(
-              "UPDATE users SET ocr_count = GREATEST(ocr_count - 1, 0) WHERE id = $1",
-              [getAuthenticatedUserId(req)]
-            );
+          await refundOcrQuota(getAuthenticatedUserId(req));
         } catch (rollbackError) {
           console.error("回滚 OCR 配额失败:", rollbackError);
         }
@@ -316,19 +334,19 @@ router.post(
  * Body: { text: string }
  * Returns: { suggestedTags: string[] }
  */
-router.post("/suggest-tags", authMiddleware, async (req: Request, res: Response) => {
+router.post("/suggest-tags", authMiddleware, suggestTagsLimiter, async (req: Request, res: Response) => {
+  let quotaReserved = false;
   try {
     const userId = getAuthenticatedUserId(req);
-    if (!userId) {
-      return res.status(401).json({ error: "未登录" });
-    }
-
     const { text } = req.body;
-    if (!text || text.trim() === "") {
+    if (typeof text !== "string" || !text.trim()) {
       return res.status(400).json({ error: "请提供文本内容" });
     }
+    if (text.length > MAX_SUGGEST_TAGS_TEXT_LENGTH) {
+      return res.status(400).json({ error: `文本长度不能超过 ${MAX_SUGGEST_TAGS_TEXT_LENGTH} 个字符` });
+    }
 
-    // 检查用户是否启用了AI服务（从服务层统一检查）
+    // 检查用户是否明确启用了AI服务；设置缺失或数据库异常均拒绝。
     const aiServiceEnabled = await isAIServiceEnabledForUser(userId);
     if (!aiServiceEnabled) {
       return res.status(403).json({
@@ -336,15 +354,23 @@ router.post("/suggest-tags", authMiddleware, async (req: Request, res: Response)
       });
     }
 
-    // 检查LLM服务是否可用
     if (!isLLMServiceAvailable()) {
-      return res.status(503).json({
-        error: "标签推荐服务暂时不可用",
-      });
+      return res.status(503).json({ error: "标签推荐服务暂时不可用" });
     }
 
-    // 传递userId，让服务层再次检查AI服务设置（双重保障）
+    // 与云端 OCR 共享月度用户配额，数据库原子计数不受进程数影响。
+    if (!await reserveOcrQuota(userId)) {
+      return res.status(403).json({ error: "已达到当前会员等级的 OCR 次数上限" });
+    }
+    quotaReserved = true;
+
+    // 服务层再次检查 AI 设置，覆盖预留配额期间用户关闭 AI 的竞态。
     const result = await analyzeOCRText(text, { userId });
+    if (result.aiDisabled) {
+      await refundOcrQuota(userId);
+      quotaReserved = false;
+      return res.status(403).json({ error: "AI服务已关闭，请在设置中开启后再使用标签推荐功能" });
+    }
 
     res.json({
       success: true,
@@ -353,6 +379,13 @@ router.post("/suggest-tags", authMiddleware, async (req: Request, res: Response)
       keyInfo: result.keyInfo || {},
     });
   } catch (error) {
+    if (quotaReserved) {
+      try {
+        await refundOcrQuota(getAuthenticatedUserId(req));
+      } catch (refundError) {
+        console.error("回滚标签推荐配额失败:", refundError);
+      }
+    }
     console.error("标签推荐失败:", error);
     res.status(500).json({ error: "标签推荐失败" });
   }
@@ -454,19 +487,21 @@ router.post(
         keyInfo: {} as Record<string, string | null>,
       };
 
-      // 如果有识别到文字，用LLM进行结构化分析
+      // 识别文本只有获得用户明确 AI 授权后才能上传 LLM。
       if (ocrResult.text && ocrResult.text.trim()) {
-        if (isLLMServiceAvailable()) {
-          // 传递userId，让服务层检查AI服务设置
+        const aiServiceEnabled = await isAIServiceEnabledForUser(userId);
+        if (!aiServiceEnabled) {
+          console.log("[OCR] 用户未明确启用 AI 服务，跳过文本上传");
+        } else if (!isLLMServiceAvailable()) {
+          console.warn("LLM服务不可用，跳过结构化分析");
+          structuredResult.suggestedTags = ["其他"];
+        } else {
           const analysisResult = await analyzeOCRText(ocrResult.text, { userId });
           structuredResult.ticketType = analysisResult.ticketType || "其他";
           structuredResult.suggestedTitle = analysisResult.suggestedTitle || "";
           structuredResult.summary = analysisResult.summary || "";
           structuredResult.suggestedTags = analysisResult.suggestedTags || [];
           structuredResult.keyInfo = analysisResult.keyInfo || {};
-        } else {
-          console.warn("LLM服务不可用，跳过结构化分析");
-          structuredResult.suggestedTags = ["其他"];
         }
       }
 

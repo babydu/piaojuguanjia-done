@@ -1,3 +1,4 @@
+import { useI18n } from '@/contexts/I18nProvider';
 import React, { useState, useMemo } from 'react';
 import { ScrollView, TouchableOpacity, View } from 'react-native';
 import { FontAwesome6 } from '@expo/vector-icons';
@@ -16,32 +17,31 @@ interface ThemeOption {
   previewColor: string;
 }
 
-const THEME_OPTIONS: ThemeOption[] = [
-  { key: 'light', name: '浅色模式', desc: '明亮清新的界面', previewColor: '#FFFFFF' },
-  { key: 'dark', name: '深色模式', desc: '护眼暗黑主题', previewColor: '#1F2937' },
-  { key: 'system', name: '跟随系统', desc: '自动切换明暗主题', previewColor: '#4F46E5' },
-];
-
 export default function ThemesScreen() {
+  const { t } = useI18n();
+  const THEME_OPTIONS: ThemeOption[] = [
+    { key: 'light', name: t("浅色模式"), desc: t("明亮清新的界面"), previewColor: '#FFFFFF' },
+    { key: 'dark', name: t("深色模式"), desc: t("护眼暗黑主题"), previewColor: '#1F2937' },
+    { key: 'system', name: t("跟随系统"), desc: t("自动切换明暗主题"), previewColor: '#4F46E5' },
+  ];
   const { theme, isDark, themeMode, setThemeMode } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
 
   // 切换主题模式
   const handleThemeChange = async (mode: ThemeMode) => {
     await setThemeMode(mode);
-    Toast.show({ type: 'success', text1: `已切换到${THEME_OPTIONS.find(t => t.key === mode)?.name}` });
+    Toast.show({ type: 'success', text1: t("已切换到{name}", { name: THEME_OPTIONS.find(option => option.key === mode)?.name ?? '' }) });
   };
 
   return (
     <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
-      <AppHeader title="主题换肤" />
+      <AppHeader title={t("主题换肤")} />
 
       <ScrollView contentContainerStyle={styles.scrollContent}>
         {/* 主题模式选择 */}
         <View style={styles.section}>
           <ThemedText variant="smallMedium" color={theme.textSecondary} style={styles.sectionTitle}>
-            主题模式
-          </ThemedText>
+            {t("主题模式")}</ThemedText>
           <View style={styles.card}>
             {THEME_OPTIONS.map((option, index) => (
               <TouchableOpacity
@@ -80,8 +80,7 @@ export default function ThemesScreen() {
         </View>
 
         <ThemedText variant="small" color={theme.textMuted} style={styles.tipText}>
-          主题设置将自动保存
-        </ThemedText>
+          {t("主题设置将自动保存")}</ThemedText>
       </ScrollView>
     </Screen>
   );

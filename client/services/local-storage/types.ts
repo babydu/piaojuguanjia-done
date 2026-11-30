@@ -147,6 +147,10 @@ export interface UserLlmConfig {
   baseUrl: string;
   model: string;
   timeoutMs: number;
+  /** 云端多模态识别必须显式开启；默认关闭，绝不自动上传票据图片。 */
+  vision?: {
+    enabled: boolean;
+  };
 }
 
 // 默认设置
@@ -177,6 +181,9 @@ export function normalizeLocalSettings(settings: LocalSettings): LocalSettings {
     storageMode: 'local-only',
     cloudBackup: false,
     allowPrivateCloudStorage: false,
+    ...(settings.llm
+      ? { llm: { ...settings.llm, vision: { enabled: settings.llm.vision?.enabled === true } } }
+      : {}),
   };
 }
 

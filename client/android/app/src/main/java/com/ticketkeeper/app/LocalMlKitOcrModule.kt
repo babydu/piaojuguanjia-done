@@ -17,12 +17,18 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.google.android.gms.tasks.Task
+import com.google.mlkit.vision.text.Text
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 class LocalMlKitOcrModule(reactContext: ReactApplicationContext) :
   ReactContextBaseJavaModule(reactContext) {
+
+  private val activeRecognitions = ConcurrentHashMap<String, ActiveRecognition>()
 
   override fun getName(): String = NAME
 
@@ -35,14 +41,16 @@ class LocalMlKitOcrModule(reactContext: ReactApplicationContext) :
   }
 
   @ReactMethod
-  fun recognizeText(imageUri: String, detector: String, promise: Promise) {
+  fun recognizeText(imageUri: String, detector: String, requestId: String, promise: Promise) {
     var recognizer: TextRecognizer? = null
     var loadedImage: LoadedOcrImage? = null
     try {
       loadedImage = loadInputImage(imageUri)
       recognizer = createRecognizer(detector)
       val imageForTask = loadedImage
-      recognizer.process(imageForTask.image)
+      val task = recognizer.process(imageForTask.image)
+      activeRecognitions[requestId] = ActiveRecognition(task, recognizer, imageForTask.bitmap)
+      task
         .addOnSuccessListener { text ->
           val result: WritableMap = Arguments.createMap()
           result.putString("text", text.text)
@@ -52,8 +60,7 @@ class LocalMlKitOcrModule(reactContext: ReactApplicationContext) :
           promise.reject("ERR_OCR", "设备端 OCR 识别失败", error)
         }
         .addOnCompleteListener {
-          recognizer.close()
-          imageForTask.bitmap.recycle()
+          activeRecognitions.remove(requestId)?.closeResources()
         }
     } catch (error: OutOfMemoryError) {
       recognizer?.close()
@@ -63,6 +70,38 @@ class LocalMlKitOcrModule(reactContext: ReactApplicationContext) :
       recognizer?.close()
       loadedImage?.bitmap?.recycle()
       promise.reject("ERR_OCR_IMAGE", "OCR 图片无法读取", error)
+    }
+  }
+
+  @ReactMethod
+  fun cancelRecognition(requestId: String, promise: Promise) {
+    val active = activeRecognitions[requestId]
+    if (active == null) {
+      promise.resolve(false)
+      return
+    }
+    // ML Kit 高层 Task 不暴露 cancel()；关闭 recognizer 会终止识别并释放原生资源。
+    // 必须等任务进入终态后再回复，JS 才能安全释放临时图片并允许重试。
+    active.closeResources()
+    active.task.addOnCompleteListener {
+      promise.resolve(active.task.isCanceled)
+    }
+  }
+
+  private data class ActiveRecognition(
+    val task: Task<Text>,
+    val recognizer: TextRecognizer,
+    val bitmap: Bitmap,
+  ) {
+    private val closed = AtomicBoolean(false)
+
+    fun closeResources() {
+      if (!closed.compareAndSet(false, true)) return
+      try {
+        recognizer.close()
+      } finally {
+        bitmap.recycle()
+      }
     }
   }
 

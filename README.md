@@ -1,10 +1,10 @@
 # 票夹管家（TicketKeeper）
 
-> 版本：1.0.10
+> 版本：1.0.11
 
 一款**本地优先**的个人票据收藏 App：拍照存档、OCR 识别、智能分类、查找回忆、加密备份。所有业务数据保存在设备本地，不依赖账号与自有云端服务。
 
-**English:** TicketKeeper is a local-first Android receipt and ticket manager with on-device OCR, tags, collections, search, trash recovery, encrypted backups, and A4 PDF export/sharing. Business data stays on the device by default; no account or project cloud service is required.
+**English:** TicketKeeper is a local-first Android receipt and ticket manager with on-device OCR, tags, collections, search, trash recovery, encrypted backups, and A4 PDF export/sharing. One APK supports Simplified Chinese, Traditional Chinese, and English. Business data stays on the device by default; no account or project cloud service is required.
 
 - 当前版本已验证目标：Android Release APK（`com.ticketkeeper.app`）
 - Web 导出用于页面预览，iOS 原生适配未纳入当前验收范围
@@ -20,6 +20,7 @@
 - **回收站**：软删除、恢复、30 天过期自动清理
 - **加密备份**：加密导出 / 恢复，可上传至用户自配 WebDAV
 - **主题换肤**：浅色 / 深色 / 跟随系统
+- **多语言**：同一安装包内切换简体中文、繁体中文和 English
 
 备份/恢复通过统一的全局独占锁串行化：操作执行期间禁止操作 App 其他功能，并暂停票据及标签/合集等写操作，避免恢复流程与其他写入互相干扰；操作结束后自动解锁并恢复后续写入。
 
@@ -74,9 +75,9 @@ NODE_ENV=production ./gradlew :app:assembleRelease
 - `android.releaseKeystoreKeyAlias`
 - `android.releaseKeystoreKeyPassword`
 
-keystore 文件本身也应置于已 gitignore 的 `client/android/keystore/`。相对路径以 `client/android/` 为基准，例如 `android.releaseKeystoreFile=keystore/ticketkeeper-release.keystore`。缺少任一属性或文件时，Release 构建会直接失败，不会回退 debug 签名。Android CI 会生成仅用于当次流水线的临时 keystore，验证 Release 打包与签名流程，不产出可发布安装包。
+keystore 文件本身也应置于已 gitignore 的 `client/android/keystore/`。相对路径以 `client/android/` 为基准，例如 `android.releaseKeystoreFile=keystore/ticketkeeper-release.keystore`。缺少任一属性或文件时，Release 构建会直接失败，不会回退 debug 签名。构建还会校验证书 SHA-256 指纹；正式构建默认只接受既有的 `886ba550abca4d06ca7750e65d5a020ec7e7762bcbe97fbd7f889256997281e9`，Android CI 使用一次性证书时通过 `android.releaseCertificateSha256` 显式覆盖，仅验证打包流程，不产出可发布安装包。
 
-产物：`client/android/app/build/outputs/apk/release/app-release.apk`（当前 `versionCode=11`，`versionName=1.0.10`）。
+产物：`client/android/app/build/outputs/apk/release/app-release.apk`（当前 `versionCode=13`，`versionName=1.0.12`）。
 
 依赖安装不会自动修改 manifest；原生 Android 构建前需显式执行 `pnpm --dir client prepare-native-ocr` 应用 `rn-mlkit-ocr` 补丁。
 

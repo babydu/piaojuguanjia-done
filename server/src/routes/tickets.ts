@@ -443,8 +443,8 @@ router.get("/", authMiddleware, async (req: Request, res: Response) => {
     // 排除回收站中的票据
     conditions.push(`t.id NOT IN (SELECT ticket_id FROM recycle_bin WHERE user_id = $1)`);
 
-    // 私密票据必须由服务端显式授权，不能信任客户端自报的 deviceId。
-    if (!allowPrivateCloudStorage) {
+    // 云端存储授权与本次隐私箱解锁必须同时成立，不能信任客户端自报的 deviceId。
+    if (!allowPrivateCloudStorage || !hasValidPrivacyAccess(req)) {
       conditions.push("t.is_private = false");
     }
 
@@ -616,7 +616,7 @@ router.get("/search", authMiddleware, async (req: Request, res: Response) => {
 
     // 排除回收站中的票据
     conditions.push(`t.id NOT IN (SELECT ticket_id FROM recycle_bin WHERE user_id = $1)`);
-    if (!allowPrivateCloudStorage) {
+    if (!allowPrivateCloudStorage || !hasValidPrivacyAccess(req)) {
       conditions.push("t.is_private = false");
     }
 
@@ -776,7 +776,7 @@ router.get("/deleted", authMiddleware, async (req: Request, res: Response) => {
         WHERE rb.user_id = $1 AND rb.deleted_at >= $2
           AND (t.is_private = false OR $3::boolean = true)
         ORDER BY rb.deleted_at DESC
-      `, [userId, thirtyDaysAgo.toISOString(), preferences?.allowPrivateCloudStorage === true]);
+      `, [userId, thirtyDaysAgo.toISOString(), preferences?.allowPrivateCloudStorage === true && hasValidPrivacyAccess(req)]);
       deletedTickets = result.rows;
     } catch (error) {
       console.error("获取回收站失败:", error);

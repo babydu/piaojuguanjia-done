@@ -10,6 +10,7 @@
  */
 
 const { Pool } = require('pg');
+const { readFileSync } = require('fs');
 
 // 从环境变量获取数据库配置
 function getDatabaseConfig() {
@@ -21,18 +22,30 @@ function getDatabaseConfig() {
 
   if (customHost && customDatabase && customUser && customPassword) {
     console.log('[init-database] 使用 POSTGRES_* 环境变量配置');
+    const isProduction = process.env.NODE_ENV === 'production';
+    const isLocalDatabase = ['127.0.0.1', 'localhost', '::1'].includes(customHost);
+    const sslEnabled = process.env.POSTGRES_SSL !== undefined
+      ? process.env.POSTGRES_SSL === 'true'
+      : isProduction;
+    if (isProduction && !sslEnabled && !isLocalDatabase) {
+      throw new Error('[FATAL] 生产环境跨主机 PostgreSQL 必须启用 TLS');
+    }
+    const ca = sslEnabled && process.env.POSTGRES_SSL_CA_FILE
+      ? readFileSync(process.env.POSTGRES_SSL_CA_FILE, 'utf8')
+      : undefined;
     return {
       host: customHost,
       port: parseInt(customPort || '5432', 10),
       database: customDatabase,
       user: customUser,
       password: customPassword,
-      ssl: process.env.POSTGRES_SSL === 'true'
+      ssl: sslEnabled
         ? {
             rejectUnauthorized: !(
-              process.env.NODE_ENV !== 'production' &&
+              !isProduction &&
               process.env.POSTGRES_SSL_REJECT_UNAUTHORIZED === 'false'
             ),
+            ...(ca ? { ca } : {}),
           }
         : false,
     };

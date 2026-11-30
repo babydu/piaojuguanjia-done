@@ -1,6 +1,41 @@
 version: '3.8'
 
 services:
+  # 为容器网络生成内部 TLS 证书；仅服务端证书进入数据库，应用只挂载公开 CA。
+  postgres-tls-init:
+    image: alpine:3.22
+    restart: "no"
+    command:
+      - sh
+      - -ec
+      - |
+        if [ -s /tls/private/server.crt ] && [ -s /tls/private/server.key ] && [ -s /tls/public/ca.crt ]; then
+          exit 0
+        fi
+        if [ -e /tls/private/server.crt ] || [ -e /tls/private/server.key ] || [ -e /tls/public/ca.crt ]; then
+          echo "PostgreSQL TLS certificate volumes are incomplete; recreate both TLS volumes together" >&2
+          exit 1
+        fi
+        apk add --no-cache openssl
+        umask 077
+        openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 3650 \
+          -keyout /tls/private/server.key \
+          -out /tls/private/server.crt \
+          -subj "/CN=postgres" \
+          -addext "subjectAltName=DNS:postgres" \
+          -addext "basicConstraints=critical,CA:TRUE" \
+          -addext "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign"
+        chown 70:70 /tls/private/server.key
+        chmod 600 /tls/private/server.key
+        chmod 644 /tls/private/server.crt
+        cp /tls/private/server.crt /tls/public/ca.crt
+        chmod 644 /tls/public/ca.crt
+    volumes:
+      - postgres_tls_private:/tls/private
+      - postgres_tls_public:/tls/public
+    networks:
+      - ticketkeeper-net
+
   # PostgreSQL 数据库
   postgres:
     image: postgres:15-alpine
@@ -9,10 +44,22 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DATABASE:-ticketkeeper}
       POSTGRES_USER: ${POSTGRES_USER:-ticketkeeper}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme123}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD before starting the database}
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/var/lib/postgresql/tls/server.crt
+      - -c
+      - ssl_key_file=/var/lib/postgresql/tls/server.key
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - postgres_tls_private:/var/lib/postgresql/tls:ro
       - ./init-db:/docker-entrypoint-initdb.d
+    depends_on:
+      postgres-tls-init:
+        condition: service_completed_successfully
     networks:
       - ticketkeeper-net
     # 2C2G 优化配置
@@ -37,14 +84,20 @@ services:
     restart: unless-stopped
     environment:
       NODE_ENV: production
-      SYNC_MODE: ${SYNC_MODE:-cloud}
-      SERVER_PORT: ${SERVER_PORT:-5000}
-      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET before enabling the cloud compatibility service}
+      # 与服务端保持一致：默认本地模式，云同步必须由 SYNC_MODE=cloud 显式开启。
+      SYNC_MODE: ${SYNC_MODE:-local}
+      # Nginx upstream 固定使用 5000；容器内不允许通过 .env 静默改端口。
+      SERVER_PORT: 5000
+      JWT_SECRET: ${JWT_SECRET:?Set a strong JWT_SECRET before starting the service}
+      PRIVACY_SECRET: ${PRIVACY_SECRET:-}
+      ADMIN_USER_IDS: ${ADMIN_USER_IDS:-}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_DATABASE: ${POSTGRES_DATABASE:-ticketkeeper}
       POSTGRES_USER: ${POSTGRES_USER:-ticketkeeper}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD before enabling the cloud compatibility service}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD before starting the service}
+      POSTGRES_SSL: "true"
+      POSTGRES_SSL_CA_FILE: /etc/postgres/certs/ca.crt
       BUCKET_ENDPOINT: ${BUCKET_ENDPOINT}
       BUCKET_NAME: ${BUCKET_NAME}
       BUCKET_ACCESS_KEY: ${BUCKET_ACCESS_KEY}
@@ -55,7 +108,15 @@ services:
       MODELS_ID: ${MODELS_ID}
       MODELS_API: ${MODELS_API}
       MODELS_SECRET: ${MODELS_SECRET}
+      ALIYUN_ACCESS_KEY_ID: ${ALIYUN_ACCESS_KEY_ID:-}
+      ALIYUN_ACCESS_KEY_SECRET: ${ALIYUN_ACCESS_KEY_SECRET:-}
+      ALIYUN_FUSION_SIGN_NAME: ${ALIYUN_FUSION_SIGN_NAME:-}
+      ALIYUN_FUSION_TEMPLATE_CODE: ${ALIYUN_FUSION_TEMPLATE_CODE:-}
+      ALIYUN_LOGIN_SMS_SCHEME_NAME: ${ALIYUN_LOGIN_SMS_SCHEME_NAME:-}
+      ALIYUN_PRIVACY_RESET_SMS_SCHEME_NAME: ${ALIYUN_PRIVACY_RESET_SMS_SCHEME_NAME:-}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+    volumes:
+      - postgres_tls_public:/etc/postgres/certs:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -69,7 +130,7 @@ services:
         reservations:
           memory: 256M
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:$${SERVER_PORT:-5000}/api/v1/health || exit 1"]
+      test: ["CMD-SHELL", "curl -f http://localhost:5000/api/v1/health || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -99,6 +160,10 @@ services:
 
 volumes:
   postgres_data:
+    driver: local
+  postgres_tls_private:
+    driver: local
+  postgres_tls_public:
     driver: local
 
 networks:

@@ -1,3 +1,9 @@
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.math.BigInteger
+import java.util.Arrays
+import java.util.Locale
+
 apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "com.facebook.react"
@@ -98,6 +104,10 @@ def releaseKeystoreKeyPassword = findProperty('android.releaseKeystoreKeyPasswor
 def hasReleaseSigningConfig = [releaseKeystoreFile, releaseKeystoreStorePassword, releaseKeystoreKeyAlias, releaseKeystoreKeyPassword].every { it?.trim() }
 // gradle.properties 中的相对路径以 client/android 为基准，与发布文档和 keystore 目录约定一致。
 def releaseKeystore = releaseKeystoreFile ? rootProject.file(releaseKeystoreFile) : null
+// 正式发布证书的公开 SHA-256 指纹。CI 使用一次性证书时必须显式覆盖为该证书指纹。
+def productionReleaseCertificateSha256 = '886ba550abca4d06ca7750e65d5a020ec7e7762bcbe97fbd7f889256997281e9'
+def expectedReleaseCertificateSha256 = (findProperty('android.releaseCertificateSha256') ?: productionReleaseCertificateSha256)
+    .toString().replace(':', '').toLowerCase(Locale.ROOT)
 
 android {
     ndkVersion rootProject.ext.ndkVersion
@@ -110,8 +120,8 @@ android {
         applicationId 'com.ticketkeeper.app'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 11
-        versionName "1.0.10"
+        versionCode 13
+        versionName "1.0.12"
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
     }
@@ -167,6 +177,27 @@ tasks.register('validateReleaseSigning') {
         }
         if (!releaseKeystore.isFile()) {
             throw new GradleException("Release keystore 不存在: ${releaseKeystore}")
+        }
+
+        def storePasswordChars = releaseKeystoreStorePassword.toCharArray()
+        def keyStore
+        try {
+            keyStore = KeyStore.getInstance('PKCS12')
+            releaseKeystore.withInputStream { keyStore.load(it, storePasswordChars) }
+        } catch (IOException ignored) {
+            keyStore = KeyStore.getInstance('JKS')
+            releaseKeystore.withInputStream { keyStore.load(it, storePasswordChars) }
+        } finally {
+            Arrays.fill(storePasswordChars, '\u0000' as char)
+        }
+        def certificate = keyStore.getCertificate(releaseKeystoreKeyAlias)
+        if (certificate == null) {
+            throw new GradleException('Release keystore 中不存在指定 alias 的证书')
+        }
+        def digest = MessageDigest.getInstance('SHA-256').digest(certificate.encoded)
+        def actualFingerprint = new BigInteger(1, digest).toString(16).padLeft(64, '0')
+        if (actualFingerprint != expectedReleaseCertificateSha256) {
+            throw new GradleException("Release 证书指纹不匹配：期望 ${expectedReleaseCertificateSha256}，实际 ${actualFingerprint}")
         }
     }
 }

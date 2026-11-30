@@ -302,7 +302,7 @@ class PdfDocumentModule(reactContext: ReactApplicationContext) :
         throw PdfExportException("ERR_PDF_OUTPUT", "PDF 输出目录不可用")
       }
       val canonical = directory.canonicalFile
-      val staleBefore = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+      val staleBefore = System.currentTimeMillis() - 5 * 60 * 1000L
       canonical.listFiles()?.forEach { file ->
         if (file.name.endsWith(".tmp") && file.lastModified() < staleBefore) file.delete()
       }

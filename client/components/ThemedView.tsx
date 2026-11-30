@@ -1,3 +1,4 @@
+import { useI18n } from '@/contexts/I18nProvider';
 import React from 'react';
 import { View, ViewProps, ViewStyle } from 'react-native';
 import { useTheme } from '@/hooks/useTheme';
@@ -23,6 +24,7 @@ export function ThemedView({
   children,
   ...props
 }: ThemedViewProps) {
+  const { t } = useI18n();
   const { theme } = useTheme();
   const bgColor = backgroundColor ?? theme[backgroundMap[level]];
 

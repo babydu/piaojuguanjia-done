@@ -48,7 +48,7 @@ jest.mock('@/hooks/useTheme', () => ({
   useTheme: () => ({ theme: { backgroundRoot: '#fff', textSecondary: '#666' } }),
 }));
 jest.mock('@/services/export/PdfExportService', () => ({
-  assertPdfShareAllowed: jest.fn(async () => undefined),
+  sharePdfExport: jest.fn(async (_result: unknown, share: () => Promise<void>) => share()),
   cleanupOldPdfExports: jest.fn(),
   deletePdfExportFile: jest.fn(async () => undefined),
   exportTicketsToPdf: jest.fn(),
@@ -67,6 +67,7 @@ const sharingMock = jest.requireMock('expo-sharing') as {
 const pdfServiceMock = jest.requireMock('@/services/export/PdfExportService') as {
   deletePdfExportFile: jest.Mock;
   exportTicketsToPdf: jest.Mock;
+  sharePdfExport: jest.Mock;
 };
 
 describe('PdfExportScreen', () => {
@@ -99,7 +100,7 @@ describe('PdfExportScreen', () => {
       tree = renderer.create(<PdfExportRoute />);
     });
     expect(tree.root.findAllByType(Text).map(node => node.props.children)).toContainEqual(
-      ['已选择 ', 1, ' 张票据，将在本机生成 A4 PDF，不会上传票据数据。'],
+      '已选择 1 张票据，将在本机生成 A4 PDF，不会上传票据数据。',
     );
     expect(tree.root.findAll(node => node.props.accessibilityLabel === '生成并分享 PDF').length).toBeGreaterThan(0);
     expect(tree.root.findAllByType(View).length).toBeGreaterThan(0);
@@ -118,7 +119,7 @@ describe('PdfExportScreen', () => {
       tree = renderer.create(<PdfExportRoute />);
     });
     expect(tree.root.findAllByType(Text).map(node => node.props.children)).toContainEqual(
-      ['已选择 ', 2, ' 张票据，将在本机生成 A4 PDF，不会上传票据数据。'],
+      '已选择 2 张票据，将在本机生成 A4 PDF，不会上传票据数据。',
     );
     const exportButton = tree.root.findAll(node => node.props.accessibilityLabel === '生成并分享 PDF')[0];
     expect(exportButton.props.disabled).toBe(false);
@@ -147,6 +148,7 @@ describe('PdfExportScreen', () => {
     await act(async () => { await exportButton.props.onPress(); });
 
     expect(sharingMock.shareAsync).toHaveBeenCalledWith('file:///cache/pdf-export/test.pdf', expect.any(Object));
+    expect(pdfServiceMock.sharePdfExport).toHaveBeenCalledWith(expect.objectContaining({ containsPrivate: false }), expect.any(Function));
     expect(pdfServiceMock.deletePdfExportFile).not.toHaveBeenCalled();
     await act(async () => { jest.advanceTimersByTime(60_000); });
     expect(pdfServiceMock.deletePdfExportFile).toHaveBeenCalledWith('file:///cache/pdf-export/test.pdf');

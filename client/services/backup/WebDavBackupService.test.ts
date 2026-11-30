@@ -19,6 +19,7 @@ jest.mock('js-base64', () => ({
 }), { virtual: true });
 
 import {
+  preserveWebDavUploadAfterFailure,
   shouldAttemptAutoBackup,
   uploadWebDavBackup,
   WebDavUploadStateUnknownError,
@@ -34,6 +35,7 @@ const fileName = 'ticket-backup-2026-08-06T12-00-00.ticketbackup';
 const authorization = `Basic ${Buffer.from('alice:password').toString('base64')}`;
 let uploadAsync: jest.Mock;
 let cancelAsync: jest.Mock;
+let settleAsync: jest.Mock;
 
 const config: WebDavBackupConfig = {
   enabled: true,
@@ -53,7 +55,8 @@ describe('WebDavBackupService', () => {
     global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 201 });
     uploadAsync = jest.fn().mockResolvedValue({ status: 201, body: '', headers: {}, mimeType: null });
     cancelAsync = jest.fn().mockResolvedValue(undefined);
-    createUploadTask.mockReturnValue({ uploadAsync, cancelAsync });
+    settleAsync = jest.fn().mockResolvedValue(undefined);
+    createUploadTask.mockReturnValue({ uploadAsync, cancelAsync, settleAsync });
   });
 
   afterEach(() => {
@@ -156,14 +159,15 @@ describe('WebDavBackupService', () => {
     expect(getEndpointCredential).not.toHaveBeenCalled();
   });
 
-  it.each(['network unavailable', 'file unavailable'])('原生 fileUri 上传失败时统一为连接错误：%s', async message => {
+  it.each(['network unavailable', 'file unavailable'])('原生 fileUri 请求失败且无法确认结果时报告未知状态：%s', async message => {
     uploadAsync.mockRejectedValue(new Error(message));
 
     await expect(uploadWebDavBackup({ ...config, remotePath: '/' }, {
       fileName,
       fileUri: 'file:///backup.ticketbackup',
-    })).rejects.toThrow('WebDAV 连接失败');
+    })).rejects.toBeInstanceOf(WebDavUploadStateUnknownError);
     expect(cancelAsync).toHaveBeenCalledTimes(1);
+    expect(settleAsync).toHaveBeenCalledTimes(1);
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
@@ -178,6 +182,33 @@ describe('WebDavBackupService', () => {
     expect(cancelAsync).toHaveBeenCalledTimes(1);
   });
 
+  it('uploadAsync 返回 null 时结算原生任务并接受确定成功响应', async () => {
+    uploadAsync.mockResolvedValue(null);
+    settleAsync.mockResolvedValue({ status: 201 });
+
+    await expect(uploadWebDavBackup({ ...config, remotePath: '/' }, {
+      fileName,
+      fileUri: 'file:///backup.ticketbackup',
+    })).resolves.toBeUndefined();
+    expect(settleAsync).toHaveBeenCalledTimes(1);
+    expect(cancelAsync).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['空结果', undefined],
+    ['结算错误', new Error('native settlement failed')],
+  ])('uploadAsync 返回 null 且%s时报告未知状态', async (_name, settlement) => {
+    uploadAsync.mockResolvedValue(null);
+    if (settlement instanceof Error) settleAsync.mockRejectedValue(settlement);
+    else settleAsync.mockResolvedValue(settlement);
+
+    await expect(uploadWebDavBackup({ ...config, remotePath: '/' }, {
+      fileName,
+      fileUri: 'file:///backup.ticketbackup',
+    })).rejects.toBeInstanceOf(WebDavUploadStateUnknownError);
+    expect(settleAsync).toHaveBeenCalledTimes(1);
+  });
+
   it('创建原生上传任务失败时统一为连接错误', async () => {
     createUploadTask.mockImplementation(() => {
       throw new Error('file unavailable');
@@ -190,7 +221,7 @@ describe('WebDavBackupService', () => {
     expect(uploadAsync).not.toHaveBeenCalled();
   });
 
-  it('fileUri 上传超时时先取消原生任务再返回连接错误', async () => {
+  it('fileUri 上传超时时先取消原生任务再报告未知状态', async () => {
     jest.useFakeTimers();
     const events: string[] = [];
     uploadAsync.mockReturnValue(new Promise(() => undefined));
@@ -202,7 +233,7 @@ describe('WebDavBackupService', () => {
       fileName,
       fileUri: 'file:///backup.ticketbackup',
     });
-    const rejection = expect(result).rejects.toThrow('WebDAV 连接失败');
+    const rejection = expect(result).rejects.toBeInstanceOf(WebDavUploadStateUnknownError);
     result.catch(() => events.push('reject'));
     await jest.advanceTimersByTimeAsync(180_000);
     await rejection;
@@ -229,6 +260,15 @@ describe('WebDavBackupService', () => {
     expect(cancelAsync).toHaveBeenCalledTimes(1);
   });
 
+  it('Web 自动上传未知结果时保留副本并标记为禁止重试', () => {
+    const upload = { fileName, payload: 'encrypted', stateUnknown: false };
+    const preserved = preserveWebDavUploadAfterFailure(upload, new WebDavUploadStateUnknownError());
+    expect(preserved).toEqual({ ...upload, stateUnknown: true });
+    expect(preserved.payload).toBe(upload.payload);
+    expect(upload.stateUnknown).toBe(false);
+    expect(preserveWebDavUploadAfterFailure(upload, new Error('known failure'))).toBe(upload);
+  });
+
   it('拒绝无效的上传文件名', async () => {
     await expect(uploadWebDavBackup(config, {
       fileName: 'backup.zip',
@@ -248,15 +288,45 @@ describe('WebDavBackupService', () => {
     expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
-  it('在网络失败时中止上传并返回连接错误', async () => {
-    global.fetch = jest.fn().mockRejectedValue(new Error('network unavailable'));
-    const payload = 'encrypted';
+  it('PUT 网络失败且结果未知时禁止按连接错误重试', async () => {
+    global.fetch = jest.fn()
+      .mockResolvedValueOnce({ ok: true, status: 201 })
+      .mockResolvedValueOnce({ ok: true, status: 201 })
+      .mockRejectedValueOnce(new Error('network unavailable'));
 
     await expect(uploadWebDavBackup(config, {
-      fileName: 'ticket-backup-2026-08-06T12-00-00.ticketbackup',
-      payload: payload,
-    })).rejects.toThrow('WebDAV 连接失败');
-    expect(global.fetch).toHaveBeenCalledTimes(1);
+      fileName,
+      payload: 'encrypted',
+    })).rejects.toBeInstanceOf(WebDavUploadStateUnknownError);
+    expect(global.fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('PUT 超时 abort 后报告未知状态', async () => {
+    jest.useFakeTimers();
+    global.fetch = jest.fn()
+      .mockResolvedValueOnce({ ok: true, status: 201 })
+      .mockResolvedValueOnce({ ok: true, status: 201 })
+      .mockImplementationOnce((_url: string, options: { signal: AbortSignal }) => new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(new Error('aborted')));
+      }));
+
+    const result = uploadWebDavBackup(config, { fileName, payload: 'encrypted' });
+    const rejection = expect(result).rejects.toBeInstanceOf(WebDavUploadStateUnknownError);
+    await jest.advanceTimersByTimeAsync(180_000);
+    await rejection;
+  });
+
+  it('目录创建请求超时 abort 时也报告未知状态', async () => {
+    jest.useFakeTimers();
+    global.fetch = jest.fn().mockImplementation((_url: string, options: { signal: AbortSignal }) => new Promise((_resolve, reject) => {
+      options.signal.addEventListener('abort', () => reject(new Error('aborted')));
+    }));
+
+    const result = uploadWebDavBackup(config, { fileName, payload: 'encrypted' });
+    const rejection = expect(result).rejects.toBeInstanceOf(WebDavUploadStateUnknownError);
+    await jest.advanceTimersByTimeAsync(180_000);
+    await rejection;
+    expect(createUploadTask).not.toHaveBeenCalled();
   });
 
   it('接受已存在目录的 MKCOL 405 响应', async () => {

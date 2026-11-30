@@ -1,3 +1,4 @@
+import { useI18n } from '@/contexts/I18nProvider';
 import React, {
   createContext,
   useCallback,
@@ -25,6 +26,7 @@ type AppOperationContextValue = {
 const AppOperationContext = createContext<AppOperationContextValue | null>(null);
 
 export function AppOperationProvider({ children }: { children: ReactNode }) {
+  const { t } = useI18n();
   const [operation, setOperation] = useState<OperationState | null>(null);
   const operationIdRef = useRef(0);
   const activeRef = useRef(false);
@@ -34,7 +36,7 @@ export function AppOperationProvider({ children }: { children: ReactNode }) {
     task: (mutation: LocalTicketMutationContext) => Promise<T>,
   ): Promise<T> => {
     if (activeRef.current) {
-      throw new Error('当前已有独占操作正在执行，请等待完成');
+      throw new Error(t("当前已有独占操作正在执行，请等待完成"));
     }
 
     activeRef.current = true;
@@ -46,7 +48,7 @@ export function AppOperationProvider({ children }: { children: ReactNode }) {
       activeRef.current = false;
       setOperation(current => (current?.id === id ? null : current));
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     if (!operation) return;
@@ -76,13 +78,13 @@ export function AppOperationProvider({ children }: { children: ReactNode }) {
           accessibilityRole="progressbar"
           accessibilityViewIsModal
           accessibilityLiveRegion="polite"
-          accessibilityLabel={`${operation.label}中，其他功能暂不可用`}
+          accessibilityLabel={t("{name}中，其他功能暂不可用", { name: operation.label })}
           style={styles.overlay}
         >
           <View accessible={false} style={styles.card}>
             <ActivityIndicator size="large" color="#2563eb" />
             <Text style={styles.title}>{operation.label}</Text>
-            <Text style={styles.description}>为防止数据冲突，其他功能暂不可操作</Text>
+            <Text style={styles.description}>{t("为防止数据冲突，其他功能暂不可操作")}</Text>
           </View>
         </View>
       )}

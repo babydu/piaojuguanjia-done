@@ -3,6 +3,7 @@ jest.mock('./PrivateStorageCryptoService', () => ({
 }));
 
 import {
+  getPrivacySessionGeneration,
   isPrivacySessionUnlocked,
   lockPrivacySession,
   registerPrivacyCacheCleanup,
@@ -16,6 +17,11 @@ describe('PrivacySession', () => {
     lockPrivacySession();
   });
 
+  afterEach(() => {
+    lockPrivacySession();
+    jest.useRealTimers();
+  });
+
   it('仅在显式解锁期间允许访问私密内容', () => {
     expect(isPrivacySessionUnlocked()).toBe(false);
 
@@ -24,6 +30,16 @@ describe('PrivacySession', () => {
 
     lockPrivacySession();
     expect(isPrivacySessionUnlocked()).toBe(false);
+  });
+
+  it('锁定再解锁会生成新的隐私会话代次', () => {
+    unlockPrivacySession();
+    const first = getPrivacySessionGeneration();
+    lockPrivacySession();
+    const locked = getPrivacySessionGeneration();
+    unlockPrivacySession();
+    expect(locked).toBeGreaterThan(first);
+    expect(getPrivacySessionGeneration()).toBeGreaterThan(locked);
   });
 
   it('自动使超过 TTL 的解锁会话失效', () => {

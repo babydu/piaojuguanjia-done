@@ -1,12 +1,15 @@
 import { Colors } from '@/constants/theme';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { createContext, useContext, useState, useEffect, useMemo, useCallback, ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef, ReactNode } from 'react';
 import { useColorScheme } from './useColorScheme';
 
 const THEME_STORAGE_KEY = '@ticket_manager_theme';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type AccentColor = 'blue' | 'purple' | 'green' | 'orange' | 'pink';
+
+const THEME_MODES: readonly ThemeMode[] = ['light', 'dark', 'system'];
+const ACCENT_COLORS: readonly AccentColor[] = ['blue', 'purple', 'green', 'orange', 'pink'];
 
 interface ThemeContextType {
   themeMode: ThemeMode;
@@ -25,9 +28,10 @@ interface ThemeProviderProps {
 
 export function ThemeProvider({ children }: ThemeProviderProps) {
   const systemColorScheme = useColorScheme();
-  const [themeMode, setThemeModeState] = useState<ThemeMode>('light');
+  // 水合完成前跟随系统，避免先渲染浅色再跳到已保存的深色主题。
+  const [themeMode, setThemeModeState] = useState<ThemeMode>('system');
   const [accentColor, setAccentColorState] = useState<AccentColor>('blue');
-  const [isLoading, setIsLoading] = useState(true);
+  const selectionVersion = useRef(0);
 
   // 初始化时从存储加载主题设置
   useEffect(() => {
@@ -36,31 +40,32 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
 
   // 根据主题模式和系统主题获取实际主题
   const getActualTheme = (mode: ThemeMode): 'light' | 'dark' => {
-    if (mode === 'system') {
-      return systemColorScheme === 'dark' ? 'dark' : 'light';
-    }
-    return mode;
+    if (mode === 'dark') return 'dark';
+    if (mode === 'light') return 'light';
+    return systemColorScheme === 'dark' ? 'dark' : 'light';
   };
 
   const loadThemeSettings = async () => {
     try {
       const savedThemeMode = await AsyncStorage.getItem(THEME_STORAGE_KEY + '_mode');
       const savedAccentColor = await AsyncStorage.getItem(THEME_STORAGE_KEY + '_accent');
-      
-      if (savedThemeMode) {
+
+      // 用户已显式切换时，迟到的旧存储读取不能覆盖新选择。
+      if (selectionVersion.current !== 0) return;
+      if (savedThemeMode && THEME_MODES.includes(savedThemeMode as ThemeMode)) {
         setThemeModeState(savedThemeMode as ThemeMode);
       }
-      if (savedAccentColor) {
+      if (savedAccentColor && ACCENT_COLORS.includes(savedAccentColor as AccentColor)) {
         setAccentColorState(savedAccentColor as AccentColor);
       }
     } catch (error) {
       console.error('加载主题设置失败:', error);
-    } finally {
-      setIsLoading(false);
     }
   };
 
   const setThemeMode = useCallback(async (mode: ThemeMode) => {
+    if (!THEME_MODES.includes(mode)) return;
+    selectionVersion.current += 1;
     try {
       await AsyncStorage.setItem(THEME_STORAGE_KEY + '_mode', mode);
       setThemeModeState(mode);
@@ -70,6 +75,8 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
   }, []);
 
   const setAccentColor = useCallback(async (color: AccentColor) => {
+    if (!ACCENT_COLORS.includes(color)) return;
+    selectionVersion.current += 1;
     try {
       await AsyncStorage.setItem(THEME_STORAGE_KEY + '_accent', color);
       setAccentColorState(color);

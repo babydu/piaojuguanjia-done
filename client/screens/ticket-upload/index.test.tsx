@@ -1,0 +1,243 @@
+import React from 'react';
+import { Alert, BackHandler, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import TicketUploadScreen from './index';
+import { unifiedStorageService } from '@/services/local-storage';
+import { getPrivacyPasswordStatus } from '@/services/security/PrivacyPasswordService';
+import { getLlmEndpointHost, recognizeTicketWithCloudVision } from '@/services/ai/CloudTicketRecognitionService';
+
+const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), canGoBack: () => true };
+let mockBackHandler: (() => boolean) | null = null;
+
+jest.setTimeout(20_000);
+
+jest.mock('@/contexts/I18nProvider', () => ({
+  useI18n: () => ({ t: (key: string, params: Record<string, unknown> = {}) => key === '证件' ? 'ID document' : key.replace(/\{(\w+)\}/g, (_match, name: string) => String(params[name] ?? `{${name}}`)) }),
+}));
+jest.mock('@/hooks/useTheme', () => ({
+  useTheme: () => ({ theme: require('@/constants/theme').Colors.light, isDark: false }),
+}));
+jest.mock('@/hooks/useSafeRouter', () => ({ useSafeRouter: () => mockRouter }));
+jest.mock('@/components/Screen', () => ({ Screen: ({ children }: { children: React.ReactNode }) => require('react').createElement(require('react-native').View, null, children) }));
+jest.mock('@/components/ThemedText', () => ({
+  ThemedText: ({ children }: { children: React.ReactNode }) => require('react').createElement(require('react-native').Text, null, children),
+}));
+jest.mock('@expo/vector-icons', () => ({ FontAwesome6: () => require('react').createElement(require('react-native').View) }));
+jest.mock('expo-image', () => ({ Image: () => require('react').createElement(require('react-native').View) }));
+jest.mock('react-native-toast-message', () => ({ show: jest.fn() }));
+jest.mock('react-native-modal-datetime-picker', () => ({ __esModule: true, default: () => null }));
+jest.mock('expo-image-picker', () => ({
+  requestCameraPermissionsAsync: jest.fn(async () => ({ status: 'granted' })),
+  requestMediaLibraryPermissionsAsync: jest.fn(async () => ({ status: 'granted' })),
+  launchCameraAsync: jest.fn(),
+  launchImageLibraryAsync: jest.fn(async () => ({ canceled: false, assets: [{ uri: 'file:///original.jpg' }] })),
+}));
+jest.mock('expo-location', () => ({ requestForegroundPermissionsAsync: jest.fn(), getCurrentPositionAsync: jest.fn(), reverseGeocodeAsync: jest.fn() }));
+jest.mock('expo-file-system/legacy', () => ({ getInfoAsync: jest.fn(async () => ({ exists: true, size: 1024 })), deleteAsync: jest.fn() }));
+jest.mock('@/components/ImageEditor', () => ({
+  ImageEditorModal: ({ visible, onSave }: { visible: boolean; onSave: (uri: string) => void }) => visible
+    ? require('react').createElement(require('react-native').TouchableOpacity, { accessibilityLabel: 'mock-save-image', onPress: () => onSave('file:///edited.jpg') })
+    : null,
+}));
+jest.mock('@/services/local-storage', () => ({
+  unifiedStorageService: {
+    initialize: jest.fn(async () => undefined),
+    getCollections: jest.fn(async () => []),
+    getTags: jest.fn(async () => []),
+    getSettings: jest.fn(async () => ({ aiServiceEnabled: true })),
+    createTicket: jest.fn(),
+  },
+}));
+jest.mock('@/services/security/PrivacyPasswordService', () => ({ getPrivacyPasswordStatus: jest.fn() }));
+jest.mock('@/services/ai/UserAiService', () => ({ requestLlmTicketOrganization: jest.fn() }));
+jest.mock('@/services/ai/CloudTicketRecognitionService', () => ({
+  getLlmEndpointHost: jest.fn(() => 'api.example.test'),
+  recognizeTicketWithCloudVision: jest.fn(),
+}));
+jest.mock('@/services/ai/LocalOcrService', () => ({ recognizeLocalOcrText: jest.fn() }));
+jest.mock('@/services/ai/LocalTagSuggester', () => ({ suggestTagsFromText: jest.fn(() => []) }));
+
+const createTicket = unifiedStorageService.createTicket as jest.Mock;
+const passwordStatus = getPrivacyPasswordStatus as jest.Mock;
+const getSettings = unifiedStorageService.getSettings as jest.Mock;
+const recognizeVision = recognizeTicketWithCloudVision as jest.Mock;
+const recognizeLocalOcr = jest.requireMock('@/services/ai/LocalOcrService').recognizeLocalOcrText as jest.Mock;
+let visionEnabled = false;
+
+function button(tree: ReactTestRenderer, label: string) {
+  const result = tree.root.findAllByType(TouchableOpacity).find(node => node.props.accessibilityLabel === label);
+  if (!result) throw new Error(`Missing button: ${label}`);
+  return result;
+}
+
+async function prepareDraft(tree: ReactTestRenderer) {
+  await act(async () => { await button(tree, '从相册选择图片').props.onPress(); });
+  await act(async () => { await button(tree, 'mock-save-image').props.onPress(); });
+  const title = tree.root.findAllByType(TextInput).find(node => node.props.placeholder === '给票据起个名字');
+  await act(async () => { title!.props.onChangeText('测试票据'); });
+}
+
+describe('TicketUploadScreen 提交与草稿保护', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockBackHandler = null;
+    visionEnabled = false;
+    getSettings.mockImplementation(async () => ({
+      aiServiceEnabled: true,
+      llm: { enabled: true, baseUrl: 'https://api.example.test/v1', model: 'vision-model', timeoutMs: 40_000, vision: { enabled: visionEnabled } },
+    }));
+    recognizeLocalOcr.mockResolvedValue('本地识别文本');
+    recognizeVision.mockResolvedValue({
+      transcription: '展览门票 2026-12-31',
+      documentType: '门票',
+      ticketDate: '2026-12-31',
+      organization: { title: '展览门票', summary: '入场凭证', tags: ['展览'] },
+      uncertainFields: [],
+      warnings: [],
+    });
+    createTicket.mockResolvedValue({ id: 'created' });
+    passwordStatus.mockResolvedValue({ hasPassword: true });
+    jest.spyOn(BackHandler, 'addEventListener').mockImplementation((_event, handler) => {
+      mockBackHandler = handler;
+      return { remove: jest.fn() };
+    });
+    jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('私密密码异步检查期间同步 ref 阻止双击重复创建', async () => {
+    let resolvePassword!: (value: { hasPassword: boolean }) => void;
+    passwordStatus.mockReturnValue(new Promise(resolve => { resolvePassword = resolve; }));
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<TicketUploadScreen />); });
+    await prepareDraft(tree);
+    await act(async () => { await button(tree, '隐私票据').props.onPress(); });
+
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+    act(() => {
+      first = button(tree, '保存票据').props.onPress();
+      second = button(tree, '保存票据').props.onPress();
+    });
+    expect(passwordStatus).toHaveBeenCalledTimes(1);
+    expect(createTicket).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolvePassword({ hasPassword: true });
+      await Promise.all([first, second]);
+    });
+    expect(createTicket).toHaveBeenCalledTimes(1);
+    expect(mockRouter.replace).toHaveBeenCalledWith('/');
+    await act(async () => tree.unmount());
+  });
+
+  it('创建失败后 finally 释放提交锁，允许重试', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    createTicket.mockRejectedValueOnce(new Error('创建失败'));
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<TicketUploadScreen />); });
+    await prepareDraft(tree);
+
+    await act(async () => { await button(tree, '保存票据').props.onPress(); });
+    expect(button(tree, '保存票据').props.disabled).toBe(false);
+    await act(async () => { await button(tree, '保存票据').props.onPress(); });
+    expect(createTicket).toHaveBeenCalledTimes(2);
+    await act(async () => tree.unmount());
+  });
+
+  it('云端多模态必须逐次确认，选择图片和取消时都不会运行本地 OCR 或上传', async () => {
+    visionEnabled = true;
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<TicketUploadScreen />); });
+    await prepareDraft(tree);
+    expect(recognizeLocalOcr).not.toHaveBeenCalled();
+    const smart = tree.root.findAllByType(TouchableOpacity).find(node => node.findAllByType(Text).some(text => text.props.children === '云端多模态识别'));
+    await act(async () => { await smart!.props.onPress(); });
+
+    expect(Alert.alert).toHaveBeenCalledWith('允许上传票据图片？', expect.stringContaining('api.example.test'), expect.any(Array), expect.any(Object));
+    expect(recognizeLocalOcr).not.toHaveBeenCalled();
+    expect(recognizeVision).not.toHaveBeenCalled();
+    const buttons = (Alert.alert as jest.Mock).mock.calls[0][2] as Array<{ onPress?: () => void }>;
+    await act(async () => { buttons[0].onPress?.(); });
+    expect(recognizeLocalOcr).not.toHaveBeenCalled();
+    expect(recognizeVision).not.toHaveBeenCalled();
+    await act(async () => tree.unmount());
+  });
+
+  it('确认后直接发送全部图片并填充多模态结果，不运行本地 OCR', async () => {
+    visionEnabled = true;
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<TicketUploadScreen />); });
+    await prepareDraft(tree);
+    const smart = tree.root.findAllByType(TouchableOpacity).find(node => node.findAllByType(Text).some(text => text.props.children === '云端多模态识别'));
+    await act(async () => { await smart!.props.onPress(); });
+    const buttons = (Alert.alert as jest.Mock).mock.calls[0][2] as Array<{ onPress?: () => void }>;
+    await act(async () => { buttons[1].onPress?.(); });
+
+    expect(recognizeVision).toHaveBeenCalledTimes(1);
+    expect(recognizeLocalOcr).not.toHaveBeenCalled();
+    expect(recognizeVision.mock.calls[0][1]).toEqual(['file:///edited.jpg']);
+    expect(recognizeVision.mock.calls[0][2].isPrivate).toBe(false);
+    expect(tree.root.findAllByType(TextInput).find(node => node.props.placeholder === '票据内容概述（可AI自动生成）')?.props.value).toBe('入场凭证');
+    await act(async () => tree.unmount());
+  });
+
+  it('已启用多模态时仍可手动选择不上传图片的本地 OCR', async () => {
+    visionEnabled = true;
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<TicketUploadScreen />); });
+    await prepareDraft(tree);
+    const local = tree.root.findAllByType(TouchableOpacity).find(node => node.findAllByType(Text).some(text => text.props.children === '使用本地 OCR'));
+    await act(async () => { await local!.props.onPress(); });
+
+    expect(recognizeLocalOcr).toHaveBeenCalledTimes(1);
+    expect(recognizeVision).not.toHaveBeenCalled();
+    expect(Alert.alert).not.toHaveBeenCalled();
+    await act(async () => tree.unmount());
+  });
+
+  it('私密票据即使已启用多模态也只调用本地 OCR', async () => {
+    visionEnabled = true;
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<TicketUploadScreen />); });
+    await prepareDraft(tree);
+    await act(async () => { await button(tree, '隐私票据').props.onPress(); });
+    const smart = tree.root.findAllByType(TouchableOpacity).find(node => node.findAllByType(Text).some(text => text.props.children === '智能识别'));
+    await act(async () => { await smart!.props.onPress(); });
+
+    expect(recognizeLocalOcr).toHaveBeenCalledTimes(1);
+    expect(recognizeVision).not.toHaveBeenCalled();
+    expect(Alert.alert).not.toHaveBeenCalled();
+    await act(async () => tree.unmount());
+  });
+
+  it('英文界面点击预设标签时仍持久化稳定标识', async () => {
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<TicketUploadScreen />); });
+    await prepareDraft(tree);
+    const preset = tree.root.findAllByType(TouchableOpacity).find(node =>
+      node.findAllByType(Text).some(text => text.props.children === 'ID document'),
+    );
+    expect(preset).toBeDefined();
+    await act(async () => { await preset!.props.onPress(); });
+    await act(async () => { await button(tree, '保存票据').props.onPress(); });
+
+    expect(createTicket.mock.calls[0][0].tags).toContain('证件');
+    await act(async () => tree.unmount());
+  });
+
+  it('硬件返回对未保存草稿提示确认，取消后仍保留页面', async () => {
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<TicketUploadScreen />); });
+    await prepareDraft(tree);
+
+    act(() => { expect(mockBackHandler?.()).toBe(true); });
+    expect(Alert.alert).toHaveBeenCalledWith('放弃未保存的草稿？', '当前填写的内容尚未保存', expect.any(Array));
+    const buttons = (Alert.alert as jest.Mock).mock.calls[0][2] as Array<{ onPress?: () => void }>;
+    expect(mockRouter.back).not.toHaveBeenCalled();
+    act(() => { buttons[1].onPress?.(); });
+    expect(mockRouter.back).toHaveBeenCalledTimes(1);
+    await act(async () => tree.unmount());
+  });
+});

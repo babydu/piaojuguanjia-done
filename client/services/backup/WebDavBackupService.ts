@@ -7,14 +7,27 @@ import { getEndpointCredential } from '@/services/security/SecureCredentialStore
 const MAX_AUTO_BACKUP_INTERVAL_HOURS = 24 * 30;
 const UPLOAD_TIMEOUT_MS = 180_000;
 const BACKUP_FILE_PATTERN = /^ticket-backup-[0-9T-]+\.ticketbackup$/;
-const UPLOAD_TIMED_OUT = Symbol('WebDAV upload timed out');
-const UPLOAD_CANCELLATION_FAILED = Symbol('WebDAV upload cancellation failed');
+const UPLOAD_STATE_UNKNOWN = Symbol('WebDAV upload state unknown');
+
+type SettleableUploadTask = ReturnType<typeof FileSystem.createUploadTask> & {
+  settleAsync?: () => Promise<unknown>;
+};
 
 export class WebDavUploadStateUnknownError extends Error {
   constructor() {
     super('WebDAV 上传状态未知，请确认远端文件后再重试');
     this.name = 'WebDavUploadStateUnknownError';
   }
+}
+
+/** 自动上传失败后保留待上传副本；未知状态必须禁用重试入口。 */
+export function preserveWebDavUploadAfterFailure<T extends object>(
+  upload: T,
+  error: unknown,
+): T & { stateUnknown?: boolean } {
+  return error instanceof WebDavUploadStateUnknownError
+    ? { ...upload, stateUnknown: true }
+    : upload;
 }
 
 export type WebDavBackupUpload = {
@@ -100,13 +113,30 @@ function buildRemoteDirectoryUrls(config: WebDavBackupConfig): string[] {
   return urls;
 }
 
+function assertWebDavUploadResponse(response: unknown): void {
+  if (!response || typeof response !== 'object' || !('status' in response) || typeof response.status !== 'number') {
+    throw new WebDavUploadStateUnknownError();
+  }
+  if (response.status >= 200 && response.status < 300) return;
+  if (response.status === 401 || response.status === 403) {
+    throw new Error('WebDAV 身份验证失败');
+  }
+  throw new Error(`WebDAV 上传失败 (${response.status})`);
+}
+
+/** 兼容提供 settleAsync 的原生任务；旧版 Expo 没有该方法时安全返回空结果。 */
+async function settleWebDavUploadTask(task: SettleableUploadTask): Promise<unknown> {
+  return task.settleAsync?.();
+}
+
 async function putWebDavFileUri(
   url: string,
   fileUri: string,
   authorization: string,
 ): Promise<void> {
-  let task: ReturnType<typeof FileSystem.createUploadTask> | undefined;
+  let task: SettleableUploadTask | undefined;
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  let uploadStarted = false;
   try {
     task = FileSystem.createUploadTask(url, fileUri, {
       httpMethod: 'PUT',
@@ -118,44 +148,46 @@ async function putWebDavFileUri(
     });
     const timeout = new Promise<never>((_resolve, reject) => {
       timeoutId = setTimeout(() => {
-        // Await native cancellation before rejecting so no upload keeps running
-        // in the background after the caller receives the timeout error.
-        task!.cancelAsync().then(
-          () => reject(UPLOAD_TIMED_OUT),
-          () => reject(UPLOAD_CANCELLATION_FAILED),
+        // 超时即视为状态未知；取消成功也不能证明远端没有提交。
+        void Promise.resolve().then(() => task!.cancelAsync()).then(
+          () => reject(UPLOAD_STATE_UNKNOWN),
+          () => reject(UPLOAD_STATE_UNKNOWN),
         );
       }, UPLOAD_TIMEOUT_MS);
     });
-    const response = await Promise.race([task.uploadAsync(), timeout]);
-    if (response && response.status >= 200 && response.status < 300) {
-      return;
+    uploadStarted = true;
+    let response = await Promise.race([task.uploadAsync(), timeout]);
+    if (!response) {
+      // 取消可能让 uploadAsync 返回 null；必须结算原生任务，不能按连接失败重试。
+      try {
+        response = await settleWebDavUploadTask(task) as typeof response;
+      } catch {
+        throw new WebDavUploadStateUnknownError();
+      }
+      if (!response) throw new WebDavUploadStateUnknownError();
     }
-    if (response && (response.status === 401 || response.status === 403)) {
-      throw new Error('WebDAV 身份验证失败');
-    }
-    if (response) {
-      throw new Error(`WebDAV 上传失败 (${response.status})`);
-    }
-    throw UPLOAD_TIMED_OUT;
+    assertWebDavUploadResponse(response);
   } catch (error) {
-    if (error === UPLOAD_CANCELLATION_FAILED) {
-      throw new WebDavUploadStateUnknownError();
-    }
-    if (error === UPLOAD_TIMED_OUT) {
-      throw new Error('WebDAV 连接失败');
-    }
+    if (error === UPLOAD_STATE_UNKNOWN) throw new WebDavUploadStateUnknownError();
+    if (error instanceof WebDavUploadStateUnknownError) throw error;
     if (error instanceof Error && (error.message === 'WebDAV 身份验证失败' || error.message.startsWith('WebDAV 上传失败'))) {
       throw error;
     }
-    if (task) {
-      try {
-        await task.cancelAsync();
-      } catch {
-        // The native task may still be running; do not invite an immediate retry.
-        throw new WebDavUploadStateUnknownError();
-      }
+    if (!task || !uploadStarted) throw new Error('WebDAV 连接失败');
+    // 请求可能已被远端接收；取消并结算后仍无确定响应时禁止盲目重试。
+    try {
+      await task.cancelAsync();
+    } catch {
+      // 取消失败也保持未知状态，后续结算只用于识别确定响应。
     }
-    throw new Error('WebDAV 连接失败');
+    let settled: unknown;
+    try {
+      settled = await settleWebDavUploadTask(task);
+    } catch {
+      throw new WebDavUploadStateUnknownError();
+    }
+    if (settled) assertWebDavUploadResponse(settled);
+    throw new WebDavUploadStateUnknownError();
   } finally {
     if (timeoutId !== undefined) clearTimeout(timeoutId);
   }
@@ -189,7 +221,8 @@ async function putWebDavFile(
     if (error instanceof Error && (error.message === 'WebDAV 身份验证失败' || error.message.startsWith('WebDAV 上传失败'))) {
       throw error;
     }
-    throw new Error('WebDAV 连接失败');
+    // PUT 已发起后，超时、abort 或网络中断都无法证明远端未提交。
+    throw new WebDavUploadStateUnknownError();
   } finally {
     clearTimeout(timeoutId);
   }
@@ -215,6 +248,7 @@ async function ensureWebDavDirectory(url: string, authorization: string): Promis
     if (error instanceof Error && (error.message === 'WebDAV 身份验证失败' || error.message.startsWith('WebDAV 目录创建失败'))) {
       throw error;
     }
+    if (controller.signal.aborted) throw new WebDavUploadStateUnknownError();
     throw new Error('WebDAV 连接失败');
   } finally {
     clearTimeout(timeoutId);

@@ -967,3 +967,27 @@ export function openBackupFile(
 ): Promise<BackupStreamReader> {
   return BackupStreamReader.open(adapter, uri, password, options);
 }
+
+/** 保留关闭失败的 reader 实例，稍后重试同一句柄，而不是只保留已失效的路径。 */
+export class BackupReaderReleaseRegistry {
+  private readonly retained = new Map<BackupStreamReader, string | undefined>();
+
+  async release(reader: BackupStreamReader, sourceUri?: string): Promise<boolean> {
+    try {
+      await reader.close();
+    } catch {
+      this.retained.set(reader, sourceUri);
+      return false;
+    }
+    this.retained.delete(reader);
+    return true;
+  }
+
+  async retry(): Promise<Array<{ reader: BackupStreamReader; sourceUri?: string }>> {
+    const released: Array<{ reader: BackupStreamReader; sourceUri?: string }> = [];
+    for (const [reader, sourceUri] of [...this.retained]) {
+      if (await this.release(reader, sourceUri)) released.push({ reader, sourceUri });
+    }
+    return released;
+  }
+}

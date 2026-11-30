@@ -20,19 +20,28 @@ if (fs.existsSync(envPath)) {
   });
 }
 
-const sslEnabled = envVars.POSTGRES_SSL === 'true' || process.env.POSTGRES_SSL === 'true';
+const isProduction = process.env.NODE_ENV === 'production';
+const host = envVars.POSTGRES_HOST || process.env.POSTGRES_HOST;
+const configuredSsl = envVars.POSTGRES_SSL ?? process.env.POSTGRES_SSL;
+const sslEnabled = configuredSsl !== undefined ? configuredSsl === 'true' : isProduction;
+if (isProduction && !sslEnabled && !['127.0.0.1', 'localhost', '::1'].includes(host || '')) {
+  throw new Error('[FATAL] 生产环境跨主机 PostgreSQL 必须启用 TLS');
+}
 const rejectUnauthorized = !(
-  process.env.NODE_ENV !== 'production' &&
+  !isProduction &&
   (envVars.POSTGRES_SSL_REJECT_UNAUTHORIZED || process.env.POSTGRES_SSL_REJECT_UNAUTHORIZED) === 'false'
 );
 
+const caFile = envVars.POSTGRES_SSL_CA_FILE || process.env.POSTGRES_SSL_CA_FILE;
+const ca = sslEnabled && caFile ? fs.readFileSync(caFile, 'utf8') : undefined;
+
 const pool = new Pool({
-  host: envVars.POSTGRES_HOST || process.env.POSTGRES_HOST,
+  host,
   port: parseInt(envVars.POSTGRES_PORT || process.env.POSTGRES_PORT || '5432'),
   database: envVars.POSTGRES_DATABASE || process.env.POSTGRES_DATABASE,
   user: envVars.POSTGRES_USER || process.env.POSTGRES_USER,
   password: envVars.POSTGRES_PASSWORD || process.env.POSTGRES_PASSWORD,
-  ssl: sslEnabled ? { rejectUnauthorized } : false,
+  ssl: sslEnabled ? { rejectUnauthorized, ...(ca ? { ca } : {}) } : false,
 });
 
 async function migrate() {

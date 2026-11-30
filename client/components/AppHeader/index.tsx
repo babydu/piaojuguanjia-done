@@ -1,3 +1,4 @@
+import { useI18n } from '@/contexts/I18nProvider';
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   View,
@@ -28,17 +29,17 @@ interface AppHeaderProps {
   onBackPress?: () => boolean | void;
 }
 
-const MENU_ITEMS = [
-  { icon: 'trash', label: '回收站', route: '/recycle-bin' },
-  { icon: 'folder', label: '合集管理', route: '/collections' },
-  { icon: 'tags', label: '标签管理', route: '/tags' },
-  { icon: 'cloud-arrow-up', label: '数据备份', route: '/backup' },
-  { icon: 'gear', label: '设置', route: '/settings' },
-  { icon: 'mobile-screen-button', label: '个人版功能', route: '/membership' },
-  { icon: 'circle-question', label: '帮助反馈', route: '/help' },
-];
-
 export default function AppHeader({ showBack = false, title, rightAction, onBackPress }: AppHeaderProps) {
+  const { t } = useI18n();
+  const MENU_ITEMS = [
+    { icon: 'trash', label: t("回收站"), route: '/recycle-bin' },
+    { icon: 'folder', label: t("合集管理"), route: '/collections' },
+    { icon: 'tags', label: t("标签管理"), route: '/tags' },
+    { icon: 'cloud-arrow-up', label: t("数据备份"), route: '/backup' },
+    { icon: 'gear', label: t("设置"), route: '/settings' },
+    { icon: 'mobile-screen-button', label: t("个人版功能"), route: '/membership' },
+    { icon: 'circle-question', label: t("帮助反馈"), route: '/help' },
+  ];
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const router = useSafeRouter();
@@ -124,11 +125,11 @@ export default function AppHeader({ showBack = false, title, rightAction, onBack
         {/* Left Section */}
         <View style={styles.leftSection}>
           {showBack ? (
-            <PressableScale style={styles.iconButton} onPress={handleBack} accessibilityRole="button" accessibilityLabel="返回">
+            <PressableScale style={styles.iconButton} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }} onPress={handleBack} accessibilityRole="button" accessibilityLabel={t("返回")}>
               <FontAwesome6 name="arrow-left" size={18} color={theme.textPrimary} />
             </PressableScale>
           ) : (
-            <PressableScale style={styles.avatarButton} onPress={handleAvatarPress} accessibilityRole="button" accessibilityLabel="个人资料">
+            <PressableScale style={styles.avatarButton} onPress={handleAvatarPress} accessibilityRole="button" accessibilityLabel={t("个人资料")}>
               {isPresetAvatar(user?.avatar) ? (
                 <View style={[styles.avatar, { backgroundColor: `${resolvePresetAvatar(user?.avatar).color}25` }]}>
                   <FontAwesome6 name={resolvePresetAvatar(user?.avatar).icon as never} size={16} color={resolvePresetAvatar(user?.avatar).color} />
@@ -156,7 +157,7 @@ export default function AppHeader({ showBack = false, title, rightAction, onBack
               <FontAwesome6 name="ticket" size={14} color={theme.buttonPrimaryText} />
             </View>
             <ThemedText variant="smallMedium" color={theme.textPrimary} style={styles.logoText} numberOfLines={1}>
-              {title || '票夹管家'}
+              {title || t("票夹管家")}
             </ThemedText>
           </TouchableOpacity>
         </View>
@@ -165,7 +166,7 @@ export default function AppHeader({ showBack = false, title, rightAction, onBack
         <View style={styles.rightSection}>
           {rightAction}
           {!showBack && (
-            <PressableScale style={styles.iconButton} onPress={() => setMenuVisible(true)} accessibilityRole="button" accessibilityLabel="打开菜单">
+            <PressableScale style={styles.iconButton} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }} onPress={() => setMenuVisible(true)} accessibilityRole="button" accessibilityLabel={t("打开菜单")}>
               <FontAwesome6 name="bars" size={18} color={theme.textPrimary} />
             </PressableScale>
           )}
@@ -197,9 +198,10 @@ export default function AppHeader({ showBack = false, title, rightAction, onBack
             {/* 关闭按钮 */}
             <PressableScale
               style={styles.closeButton}
+              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
               onPress={() => setMenuVisible(false)}
               accessibilityRole="button"
-              accessibilityLabel="关闭菜单"
+              accessibilityLabel={t("关闭菜单")}
             >
               <FontAwesome6 name="xmark" size={18} color={theme.textPrimary} />
             </PressableScale>
@@ -211,11 +213,9 @@ export default function AppHeader({ showBack = false, title, rightAction, onBack
               </View>
               <View>
                 <ThemedText variant="h4" color={theme.textPrimary}>
-                  票夹管家
-                </ThemedText>
+                  {t("票夹管家")}</ThemedText>
                 <ThemedText variant="small" color={theme.textMuted}>
-                  管理您的票据收藏
-                </ThemedText>
+                  {t("管理您的票据收藏")}</ThemedText>
               </View>
             </View>
 

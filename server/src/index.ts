@@ -40,7 +40,7 @@ app.use(cors({
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Privacy-Token'],
 }));
 // 限流必须先于请求体解析，避免未认证请求先触发大体积 JSON/表单解析。
 app.use('/api/v1/', apiLimiter);

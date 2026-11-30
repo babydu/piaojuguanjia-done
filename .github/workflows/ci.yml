@@ -128,6 +128,12 @@ jobs:
             -storepass android-ci -keypass android-ci -alias ticketkeeper-ci \
             -dname "CN=TicketKeeper CI,O=CI,C=US" \
             -keyalg RSA -keysize 2048 -validity 1
+          cert_fingerprint=$(keytool -list -v \
+            -keystore "$RUNNER_TEMP/android-release/ticketkeeper-ci.keystore" \
+            -storepass android-ci -alias ticketkeeper-ci 2>/dev/null \
+            | sed -n 's/.*SHA256: //p' | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          test ${#cert_fingerprint} -eq 64
+          echo "CI_CERTIFICATE_SHA256=$cert_fingerprint" >> "$GITHUB_ENV"
 
       - name: Assemble signed Release APK
         working-directory: client/android
@@ -138,13 +144,17 @@ jobs:
             -Pandroid.releaseKeystoreFile="$RUNNER_TEMP/android-release/ticketkeeper-ci.keystore" \
             -Pandroid.releaseKeystoreStorePassword=android-ci \
             -Pandroid.releaseKeystoreKeyAlias=ticketkeeper-ci \
-            -Pandroid.releaseKeystoreKeyPassword=android-ci
+            -Pandroid.releaseKeystoreKeyPassword=android-ci \
+            -Pandroid.releaseCertificateSha256="$CI_CERTIFICATE_SHA256"
 
       - name: Verify APK signature and version
         run: |
           APK="client/android/app/build/outputs/apk/release/app-release.apk"
           test -s "$APK"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK"
+          apk_certificate=$( "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK" \
+            | sed -n 's/.*certificate SHA-256 digest: //p' | tr -d ':')
+          test "$apk_certificate" = "$CI_CERTIFICATE_SHA256"
           version_code=$(node -p "require('fs').readFileSync('client/android/app/build.gradle','utf8').match(/versionCode\\s+(\\d+)/)[1]")
           version_name=$(node -p "require('fs').readFileSync('client/android/app/build.gradle','utf8').match(/versionName\\s+['\"]([^'\"]+)['\"]/)[1]")
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep -F "versionCode='$version_code'"

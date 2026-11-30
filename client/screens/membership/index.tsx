@@ -1,3 +1,4 @@
+import { useI18n } from '@/contexts/I18nProvider';
 import React, { useMemo } from 'react';
 import { ScrollView, View } from 'react-native';
 import { FontAwesome6 } from '@expo/vector-icons';
@@ -10,36 +11,35 @@ import { createStyles } from './styles';
 
 type FeatureIconName = React.ComponentProps<typeof FontAwesome6>['name'];
 
-const LOCAL_FEATURES: Array<{ icon: FeatureIconName; text: string }> = [
-  { icon: 'mobile-screen-button', text: '设备本地票据与图片' },
-  { icon: 'lock', text: '隐私箱保护' },
-  { icon: 'file-export', text: '本地导出与加密备份' },
-  { icon: 'hard-drive', text: '用户自配 WebDAV 备份' },
-  { icon: 'wand-magic-sparkles', text: '用户自配 OCR 与 LLM' },
-];
-
 export default function MembershipScreen() {
+  const { t } = useI18n();
+  const LOCAL_FEATURES: Array<{ icon: FeatureIconName; text: string }> = [
+    { icon: 'mobile-screen-button', text: t("设备本地票据与图片") },
+    { icon: 'lock', text: t("隐私箱保护") },
+    { icon: 'file-export', text: t("本地导出与加密备份") },
+    { icon: 'hard-drive', text: t("用户自配 WebDAV 备份") },
+    { icon: 'wand-magic-sparkles', text: t("用户自配 OCR 与 LLM") },
+  ];
   const { theme, isDark } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
 
   return (
     <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
-      <AppHeader title="个人版" />
+      <AppHeader title={t("个人版")} />
       <ScrollView contentContainerStyle={styles.scrollContent}>
         <View style={styles.header}>
           <View style={styles.crownIcon}>
             <FontAwesome6 name="mobile-screen-button" size={28} color={theme.primary} />
           </View>
-          <ThemedText variant="h4" color={theme.textPrimary}>个人版本地功能</ThemedText>
+          <ThemedText variant="h4" color={theme.textPrimary}>{t("个人版本地功能")}</ThemedText>
           <ThemedText variant="small" color={theme.textSecondary} style={{ marginTop: Spacing.xs, textAlign: 'center' }}>
-            票据数据由当前设备保存和控制。
-          </ThemedText>
+            {t("票据数据由当前设备保存和控制。")}</ThemedText>
           <View style={styles.memberBadge}>
-            <ThemedText style={styles.memberBadgeText}>本地优先</ThemedText>
+            <ThemedText style={styles.memberBadgeText}>{t("本地优先")}</ThemedText>
           </View>
         </View>
 
-        <ThemedText style={styles.sectionTitle}>可用功能</ThemedText>
+        <ThemedText style={styles.sectionTitle}>{t("可用功能")}</ThemedText>
         <View style={styles.benefitsList}>
           {LOCAL_FEATURES.map((feature, index) => (
             <View
@@ -56,8 +56,7 @@ export default function MembershipScreen() {
         </View>
 
         <ThemedText style={styles.disclaimer}>
-          当前版本不提供会员购买、试用、续费或云端权益查询。外部 OCR、LLM 和 WebDAV 服务由您在设置中单独配置。
-        </ThemedText>
+          {t("当前版本不提供会员购买、试用、续费或云端权益查询。外部 OCR、LLM 和 WebDAV 服务由您在设置中单独配置。")}</ThemedText>
       </ScrollView>
     </Screen>
   );

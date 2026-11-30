@@ -1,4 +1,5 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import { useI18n } from '@/contexts/I18nProvider';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   ScrollView,
   TouchableOpacity,
@@ -14,6 +15,7 @@ import {
   AppState,
 } from 'react-native';
 import { FontAwesome6 } from '@expo/vector-icons';
+import { useFocusEffect } from 'expo-router';
 import { Image } from 'expo-image';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
@@ -29,6 +31,7 @@ import { unifiedStorageService, LocalTicket } from '@/services/local-storage';
 import { getPrivacyPasswordStatus, verifyPrivacyPassword } from '@/services/security/PrivacyPasswordService';
 import { isPrivacySessionUnlocked, subscribePrivacySession, unlockPrivacySession } from '@/services/security/PrivacySession';
 import { createStyles } from './styles';
+import { parseLocalDate } from '@/utils/dateParser';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
 const IMAGE_WIDTH = SCREEN_WIDTH - 32; // 减去左右边距
@@ -78,6 +81,7 @@ function ZoomableImage({
   style?: object;
   onZoomStateChange?: (zoomed: boolean) => void;
 }) {
+  const { t } = useI18n();
   const scale = useSharedValue(1);
   const savedScale = useSharedValue(1);
   const translateX = useSharedValue(0);
@@ -173,10 +177,14 @@ function ZoomableImage({
 }
 
 export default function TicketDetailScreen() {
+  const { t, formatDate } = useI18n();
   const { theme, isDark } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const router = useSafeRouter();
   const params = useSafeSearchParams<{ id: string }>();
+  const ticketRequestRef = useRef(0);
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const [ticket, setTicket] = useState<Ticket | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -185,14 +193,14 @@ export default function TicketDetailScreen() {
   const [ocrExpanded, setOcrExpanded] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [imageErrors, setImageErrors] = useState<Set<string>>(new Set());
-  
+
   // 隐私验证状态
   const [needPrivacyVerify, setNeedPrivacyVerify] = useState(false);
   const [privacyPassword, setPrivacyPassword] = useState('');
   const [verifying, setVerifying] = useState(false);
   const [privacyUnlocked, setPrivacyUnlocked] = useState(isPrivacySessionUnlocked());
   const [passwordHint, setPasswordHint] = useState<string | null>(null);
-  
+
   // 图片灯箱状态
   const [lightboxVisible, setLightboxVisible] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState(0);
@@ -235,33 +243,35 @@ export default function TicketDetailScreen() {
     };
   }, []);
 
-  // 加载票据详情
-  useEffect(() => {
-    const fetchTicket = async () => {
-      if (!params.id) {
-        setTicket(null);
-        setNeedPrivacyVerify(false);
-        setIsLoading(false);
-        return;
-      }
+  // 聚焦时加载（编辑返回也会刷新），并忽略卸载、失焦或 ID 变化后的旧响应。
+  useFocusEffect(useCallback(() => {
+    let cancelled = false;
+    const requestId = ++ticketRequestRef.current;
+    const ticketId = params.id;
+    const isCurrent = () => !cancelled && ticketRequestRef.current === requestId;
 
-        setIsLoading(true);
-        try {
-          const indexItem = (await unifiedStorageService.getTicketIndex()).tickets.find(item => item.id === params.id);
-          if (indexItem?.isPrivate && !privacyUnlocked && !isPrivacySessionUnlocked()) {
-            setNeedPrivacyVerify(true);
-            setIsLoading(false);
-            return;
-          }
-          // 优先尝试从本地获取
-        const localTicket = await unifiedStorageService.getTicket(params.id);
-        
+    setTicket(null);
+    setNeedPrivacyVerify(false);
+    setImageErrors(new Set());
+    setCurrentImageIndex(0);
+    setIsLoading(true);
+
+    const fetchTicket = async () => {
+      if (!ticketId) return;
+
+      try {
+        const indexItem = (await unifiedStorageService.getTicketIndex()).tickets.find(item => item.id === ticketId);
+        if (!isCurrent()) return;
+        if (indexItem?.isPrivate && !privacyUnlocked && !isPrivacySessionUnlocked()) {
+          setNeedPrivacyVerify(true);
+          return;
+        }
+        const localTicket = await unifiedStorageService.getTicket(ticketId);
+        if (!isCurrent()) return;
+
         if (localTicket) {
-          // 检查是否是本地票据（通过判断是否有 localPath 属性）
           const isLocalTicket = 'localPath' in localTicket && typeof localTicket.localPath === 'string';
-          
           if (isLocalTicket) {
-            // 本地票据
             const localData = localTicket as LocalTicket;
             const ticketData: Ticket = {
               id: localData.id,
@@ -293,7 +303,8 @@ export default function TicketDetailScreen() {
               } : undefined,
               isLocal: true,
             };
-            
+            if (!isCurrent()) return;
+
             if (ticketData.isPrivate && !privacyUnlocked && !isPrivacySessionUnlocked()) {
               setTicket(ticketData);
               setNeedPrivacyVerify(true);
@@ -301,27 +312,31 @@ export default function TicketDetailScreen() {
               setTicket(ticketData);
               setNeedPrivacyVerify(false);
             }
-            setIsLoading(false);
             return;
           }
         }
 
-        Toast.show({ type: 'error', text1: '票据不存在', text2: '未找到本地票据' });
+        Toast.show({ type: 'error', text1: tRef.current("票据不存在"), text2: tRef.current("未找到本地票据") });
       } catch (error) {
+        if (!isCurrent()) return;
         console.error('获取票据详情失败:', error);
-        Toast.show({ type: 'error', text1: '加载失败', text2: '无法加载票据详情' });
+        Toast.show({ type: 'error', text1: tRef.current("加载失败"), text2: tRef.current("无法加载票据详情") });
       } finally {
-        setIsLoading(false);
+        if (isCurrent()) setIsLoading(false);
       }
     };
 
-    fetchTicket();
-  }, [params.id, privacyUnlocked]);
+    void fetchTicket();
+    return () => {
+      cancelled = true;
+      if (ticketRequestRef.current === requestId) ticketRequestRef.current += 1;
+    };
+  }, [params.id, privacyUnlocked]));
 
   // 验证隐私密码
   const handleVerifyPrivacy = async () => {
     if (!privacyPassword) {
-      Toast.show({ type: 'error', text1: '请输入密码' });
+      Toast.show({ type: 'error', text1: t("请输入密码") });
       return;
     }
 
@@ -329,7 +344,7 @@ export default function TicketDetailScreen() {
     try {
       const status = await getPrivacyPasswordStatus();
       if (!status.hasPassword) {
-        Toast.show({ type: 'info', text1: '请先设置隐私箱密码' });
+        Toast.show({ type: 'info', text1: t("请先设置隐私箱密码") });
         router.push('/privacy-password');
         return;
       }
@@ -338,13 +353,13 @@ export default function TicketDetailScreen() {
         setPrivacyUnlocked(true);
         setNeedPrivacyVerify(false);
         setPrivacyPassword('');
-        Toast.show({ type: 'success', text1: '验证成功' });
+        Toast.show({ type: 'success', text1: t("验证成功") });
       } else {
         setPasswordHint(status.hint);
-        Toast.show({ type: 'error', text1: '密码错误' });
+        Toast.show({ type: 'error', text1: t("密码错误") });
       }
     } catch (error) {
-      Toast.show({ type: 'error', text1: '无法验证隐私箱密码' });
+      Toast.show({ type: 'error', text1: t("无法验证隐私箱密码") });
     } finally {
       setVerifying(false);
     }
@@ -355,25 +370,25 @@ export default function TicketDetailScreen() {
 
     setIsDeleting(true);
     setShowDeleteConfirm(false);
-    
+
     try {
       // 本地个人版将票据移入回收站，不执行任何云端删除。
       const deleted = await unifiedStorageService.deleteTicket(ticket.id);
-      
+
       if (deleted) {
-        Toast.show({ 
-          type: 'success', 
-          text1: '删除成功', 
-          text2: '票据已移至回收站',
-          position: 'top' 
+        Toast.show({
+          type: 'success',
+          text1: t("删除成功"),
+          text2: t("票据已移至回收站"),
+          position: 'top'
         });
         setTimeout(() => router.back(), 500);
       } else {
-        Toast.show({ type: 'error', text1: '删除失败', text2: '票据不存在' });
+        Toast.show({ type: 'error', text1: t("删除失败"), text2: t("票据不存在") });
       }
     } catch (error) {
       console.error('删除票据失败:', error);
-      Toast.show({ type: 'error', text1: '删除失败', text2: '请稍后重试' });
+      Toast.show({ type: 'error', text1: t("删除失败"), text2: t("请稍后重试") });
     } finally {
       setIsDeleting(false);
     }
@@ -384,17 +399,16 @@ export default function TicketDetailScreen() {
     router.push('/ticket-edit', { id: ticket.id });
   };
 
-  const formatDate = (dateStr: string | null | undefined) => {
-    if (!dateStr) return '';
-    const date = new Date(dateStr);
-    return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+  const formatTicketDate = (dateStr: string | null | undefined) => {
+    const date = parseLocalDate(dateStr);
+    return date ? formatDate(date, { year: 'numeric', month: 'numeric', day: 'numeric' }) : '';
   };
 
   const renderImageItem = ({ item, index }: { item: { id: string; url: string }; index: number }) => {
     const hasError = imageErrors.has(item.id);
-    
+
     return (
-      <TouchableOpacity 
+      <TouchableOpacity
         style={styles.imageSlide}
         activeOpacity={0.9}
         onPress={() => {
@@ -415,8 +429,8 @@ export default function TicketDetailScreen() {
         ) : (
           <View style={styles.imageErrorContainer}>
             <FontAwesome6 name="image" size={40} color={theme.textMuted} />
-            <ThemedText variant="small" color={theme.textMuted} style={{ marginTop: Spacing.sm }}>图片加载失败</ThemedText>
-            <TouchableOpacity 
+            <ThemedText variant="small" color={theme.textMuted} style={{ marginTop: Spacing.sm }}>{t("图片加载失败")}</ThemedText>
+            <TouchableOpacity
               style={{ marginTop: Spacing.sm, padding: Spacing.sm }}
               onPress={() => {
                 const newErrors = new Set(imageErrors);
@@ -424,7 +438,7 @@ export default function TicketDetailScreen() {
                 setImageErrors(newErrors);
               }}
             >
-              <ThemedText variant="small" color={theme.primary}>点击重试</ThemedText>
+              <ThemedText variant="small" color={theme.primary}>{t("点击重试")}</ThemedText>
             </TouchableOpacity>
           </View>
         )}
@@ -436,7 +450,7 @@ export default function TicketDetailScreen() {
       </TouchableOpacity>
     );
   };
-  
+
   // 灯箱图片列表项
   const renderLightboxItem = ({ item }: { item: { id: string; url: string } }) => {
     return (
@@ -455,7 +469,7 @@ export default function TicketDetailScreen() {
   if (isLoading) {
     return (
       <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
-        <AppHeader showBack title="票据详情" />
+        <AppHeader showBack title={t("票据详情")} />
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color={theme.primary} />
         </View>
@@ -467,23 +481,21 @@ export default function TicketDetailScreen() {
   if (needPrivacyVerify && !privacyUnlocked) {
     return (
       <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
-        <AppHeader showBack title="隐私票据" />
+        <AppHeader showBack title={t("隐私票据")} />
         <View style={styles.privacyVerifyContainer}>
           <View style={styles.lockIconContainer}>
             <FontAwesome6 name="lock" size={40} color={theme.primary} />
           </View>
-          
+
           <ThemedText variant="h4" color={theme.textPrimary} style={styles.privacyTitle}>
-            这是一个私密票据
-          </ThemedText>
+            {t("这是一个私密票据")}</ThemedText>
           <ThemedText variant="body" color={theme.textSecondary} style={styles.privacyDesc}>
-            请输入隐私密码查看内容
-          </ThemedText>
+            {t("请输入隐私密码查看内容")}</ThemedText>
 
           <View style={styles.privacyInputContainer}>
             <TextInput
               style={styles.privacyInput}
-              placeholder="请输入密码"
+              placeholder={t("请输入密码")}
               placeholderTextColor={theme.textMuted}
               secureTextEntry
               value={privacyPassword}
@@ -497,20 +509,20 @@ export default function TicketDetailScreen() {
             <View style={styles.hintBox}>
               <FontAwesome6 name="lightbulb" size={14} color={theme.textMuted} />
               <ThemedText variant="small" color={theme.textMuted} style={styles.hintText}>
-                提示：{passwordHint}
+                {t("提示：")}{passwordHint}
               </ThemedText>
             </View>
           )}
 
-          <TouchableOpacity 
-            style={styles.privacyButton} 
+          <TouchableOpacity
+            style={styles.privacyButton}
             onPress={handleVerifyPrivacy}
             disabled={verifying}
           >
             {verifying ? (
               <ActivityIndicator color="#FFFFFF" />
             ) : (
-              <ThemedText style={styles.privacyButtonText}>验证</ThemedText>
+              <ThemedText style={styles.privacyButtonText}>{t("验证")}</ThemedText>
             )}
           </TouchableOpacity>
 
@@ -519,8 +531,7 @@ export default function TicketDetailScreen() {
           onPress={() => router.push('/privacy-password')}
         >
           <ThemedText variant="small" color={theme.primary}>
-            修改隐私箱密码
-          </ThemedText>
+            {t("修改隐私箱密码")}</ThemedText>
         </TouchableOpacity>
         </View>
       </Screen>
@@ -530,10 +541,10 @@ export default function TicketDetailScreen() {
   if (!ticket) {
     return (
       <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
-        <AppHeader showBack title="票据详情" />
+        <AppHeader showBack title={t("票据详情")} />
         <View style={styles.errorContainer}>
           <FontAwesome6 name="ticket" size={48} color={theme.textMuted} />
-          <ThemedText variant="body" color={theme.textMuted}>票据不存在</ThemedText>
+          <ThemedText variant="body" color={theme.textMuted}>{t("票据不存在")}</ThemedText>
         </View>
       </Screen>
     );
@@ -541,16 +552,16 @@ export default function TicketDetailScreen() {
 
   return (
     <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
-      <AppHeader 
-        showBack 
-        title={ticket.title || '票据详情'}
+      <AppHeader
+        showBack
+        title={ticket.title || t("票据详情")}
         rightAction={
           <View style={styles.headerActions}>
             <TouchableOpacity
               style={styles.headerBtn}
               onPress={() => router.push('/pdf-export', { ticketIds: ticket.id })}
               accessibilityRole="button"
-              accessibilityLabel="导出 PDF 并分享"
+              accessibilityLabel={t("导出 PDF 并分享")}
             >
               <FontAwesome6 name="file-pdf" size={16} color={theme.textPrimary} />
             </TouchableOpacity>
@@ -584,7 +595,7 @@ export default function TicketDetailScreen() {
               index,
             })}
           />
-          
+
           {/* 分页指示器 */}
           {ticket.images.length > 1 && (
             <View style={styles.pagination}>
@@ -611,7 +622,7 @@ export default function TicketDetailScreen() {
             {ticket.isPrivate && (
               <View style={styles.privateBadge}>
                 <FontAwesome6 name="lock" size={12} color={theme.primary} />
-                <ThemedText variant="caption" color={theme.primary} style={{ marginLeft: 4 }}>私密</ThemedText>
+                <ThemedText variant="caption" color={theme.primary} style={{ marginLeft: 4 }}>{t("私密")}</ThemedText>
               </View>
             )}
           </View>
@@ -633,8 +644,7 @@ export default function TicketDetailScreen() {
               <View style={styles.summaryHeader}>
                 <FontAwesome6 name="wand-magic-sparkles" size={14} color={theme.primary} />
                 <ThemedText variant="smallMedium" color={theme.primary} style={styles.summaryLabel}>
-                  AI 简介
-                </ThemedText>
+                  {t("AI 简介")}</ThemedText>
               </View>
               <ThemedText variant="body" color={theme.textSecondary} style={styles.summaryText}>
                 {ticket.summary}
@@ -648,20 +658,20 @@ export default function TicketDetailScreen() {
               <View style={styles.infoItem}>
                 <FontAwesome6 name="calendar" size={14} color={theme.textMuted} />
                 <ThemedText variant="body" color={theme.textSecondary} style={styles.infoText}>
-                  {formatDate(ticket.ticketDate)}
+                  {formatTicketDate(ticket.ticketDate)}
                 </ThemedText>
               </View>
             )}
-            
+
             {ticket.expiryDate && (
               <View style={styles.infoItem}>
                 <FontAwesome6 name="clock" size={14} color={theme.textMuted} />
                 <ThemedText variant="body" color={theme.textSecondary} style={styles.infoText}>
-                  有效期至 {formatDate(ticket.expiryDate)}
+                  {t("有效期至")}{formatTicketDate(ticket.expiryDate)}
                 </ThemedText>
               </View>
             )}
-            
+
             {ticket.location && (
               <View style={styles.infoItem}>
                 <FontAwesome6 name="location-dot" size={14} color={theme.textMuted} />
@@ -670,7 +680,7 @@ export default function TicketDetailScreen() {
                 </ThemedText>
               </View>
             )}
-            
+
             {ticket.collection && (
               <View style={styles.infoItem}>
                 <FontAwesome6 name="folder" size={14} color={theme.textMuted} />
@@ -685,8 +695,7 @@ export default function TicketDetailScreen() {
           {ticket.notes && (
             <View style={styles.notesSection}>
               <ThemedText variant="smallMedium" color={theme.textMuted} style={styles.sectionLabel}>
-                备注
-              </ThemedText>
+                {t("备注")}</ThemedText>
               <ThemedText variant="body" color={theme.textSecondary}>
                 {ticket.notes}
               </ThemedText>
@@ -696,17 +705,16 @@ export default function TicketDetailScreen() {
           {/* OCR识别文本 */}
           {ticket.ocrText && (
             <View style={styles.ocrSection}>
-              <TouchableOpacity 
-                style={styles.ocrHeader} 
+              <TouchableOpacity
+                style={styles.ocrHeader}
                 onPress={() => setOcrExpanded(!ocrExpanded)}
               >
                 <ThemedText variant="smallMedium" color={theme.textMuted}>
-                  识别文本
-                </ThemedText>
-                <FontAwesome6 
-                  name={ocrExpanded ? "chevron-up" : "chevron-down"} 
-                  size={12} 
-                  color={theme.textMuted} 
+                  {t("识别文本")}</ThemedText>
+                <FontAwesome6
+                  name={ocrExpanded ? "chevron-up" : "chevron-down"}
+                  size={12}
+                  color={theme.textMuted}
                 />
               </TouchableOpacity>
               {ocrExpanded && (
@@ -729,26 +737,24 @@ export default function TicketDetailScreen() {
         <Pressable style={styles.modalOverlay} onPress={() => setShowDeleteConfirm(false)}>
           <Pressable style={styles.confirmModal} onPress={e => e.stopPropagation()}>
             <ThemedText variant="h4" color={theme.textPrimary} style={{ marginBottom: Spacing.md }}>
-              确认删除
-            </ThemedText>
+              {t("确认删除")}</ThemedText>
             <ThemedText variant="body" color={theme.textSecondary} style={{ marginBottom: Spacing.lg }}>
-              删除后将移至回收站，可在30天内恢复
-            </ThemedText>
+              {t("删除后将移至回收站，可在30天内恢复")}</ThemedText>
             <View style={styles.modalButtons}>
-              <TouchableOpacity 
+              <TouchableOpacity
                 style={styles.cancelBtn}
                 onPress={() => setShowDeleteConfirm(false)}
               >
-                <ThemedText variant="bodyMedium" color={theme.textSecondary}>取消</ThemedText>
+                <ThemedText variant="bodyMedium" color={theme.textSecondary}>{t("取消")}</ThemedText>
               </TouchableOpacity>
-              <TouchableOpacity 
+              <TouchableOpacity
                 style={styles.deleteBtn}
                 onPress={handleDeleteConfirm}
               >
                 {isDeleting ? (
                   <ActivityIndicator color="#FFFFFF" size="small" />
                 ) : (
-                  <ThemedText variant="bodyMedium" color="#FFFFFF">删除</ThemedText>
+                  <ThemedText variant="bodyMedium" color="#FFFFFF">{t("删除")}</ThemedText>
                 )}
               </TouchableOpacity>
             </View>

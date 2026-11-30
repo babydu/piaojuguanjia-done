@@ -21,6 +21,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.util.UUID
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sign
@@ -223,7 +224,7 @@ class PerspectiveImageModule(reactContext: ReactApplicationContext) :
     (second.x - first.x) * (third.y - second.y) - (second.y - first.y) * (third.x - second.x)
 
   private fun saveBitmap(bitmap: Bitmap): WritableMap {
-    val file = File(reactApplicationContext.cacheDir, "receipt-${System.currentTimeMillis()}.jpg")
+    val file = File(reactApplicationContext.cacheDir, "receipt-${UUID.randomUUID()}.jpg")
     FileOutputStream(file).use { output ->
       if (!bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)) {
         throw IllegalStateException("Image save failed")

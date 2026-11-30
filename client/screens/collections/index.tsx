@@ -1,3 +1,4 @@
+import { useI18n } from '@/contexts/I18nProvider';
 import React, { useState, useMemo, useCallback } from 'react';
 import {
   ScrollView,
@@ -25,6 +26,7 @@ interface Collection {
 }
 
 export default function CollectionsScreen() {
+  const { t } = useI18n();
   const { theme, isDark } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const router = useSafeRouter();
@@ -73,12 +75,12 @@ export default function CollectionsScreen() {
 
   const handleDeleteCollection = (collection: Collection) => {
     Alert.alert(
-      '删除确认',
-      `确定要删除合集"${collection.name}"吗？`,
+      t("删除确认"),
+      t("确定要删除合集\"{name}\"吗？", { name: collection.name }),
       [
-        { text: '取消', style: 'cancel' },
+        { text: t("取消"), style: 'cancel' },
         {
-          text: '删除',
+          text: t("删除"),
           style: 'destructive',
           onPress: async () => {
             try {
@@ -87,7 +89,7 @@ export default function CollectionsScreen() {
               fetchCollections();
             } catch (error) {
               console.error('删除合集失败:', error);
-              Alert.alert('错误', '删除失败，请重试');
+              Alert.alert(t("错误"), t("删除失败，请重试"));
             }
           },
         },
@@ -97,7 +99,7 @@ export default function CollectionsScreen() {
 
   const handleSaveCollection = async () => {
     if (!collectionName.trim()) {
-      Alert.alert('错误', '合集名称不能为空');
+      Alert.alert(t("错误"), t("合集名称不能为空"));
       return;
     }
 
@@ -113,7 +115,7 @@ export default function CollectionsScreen() {
       fetchCollections();
     } catch (error) {
       console.error('保存合集失败:', error);
-      Alert.alert('错误', '保存失败，请重试');
+      Alert.alert(t("错误"), t("保存失败，请重试"));
     }
   };
 
@@ -128,12 +130,10 @@ export default function CollectionsScreen() {
           <FontAwesome6 name="arrow-left" size={20} color={theme.textPrimary} />
         </TouchableOpacity>
         <ThemedText variant="h4" color={theme.textPrimary} style={styles.headerTitle}>
-          合集管理
-        </ThemedText>
+          {t("合集管理")}</ThemedText>
         <TouchableOpacity style={styles.addButton} onPress={handleAddCollection}>
           <ThemedText variant="smallMedium" color={theme.buttonPrimaryText}>
-            新建
-          </ThemedText>
+            {t("新建")}</ThemedText>
         </TouchableOpacity>
       </View>
 
@@ -149,8 +149,7 @@ export default function CollectionsScreen() {
                   {collection.name}
                 </ThemedText>
                 <ThemedText variant="caption" color={theme.textMuted} style={styles.collectionCount}>
-                  {collection.ticketCount} 张票据
-                </ThemedText>
+                  {t("{count} 张票据", { count: collection.ticketCount })}</ThemedText>
               </View>
               <View style={styles.collectionActions}>
                 <TouchableOpacity style={styles.actionButton} onPress={() => handleEditCollection(collection)}>
@@ -166,8 +165,7 @@ export default function CollectionsScreen() {
           <View style={styles.emptyState}>
             <FontAwesome6 name="folder" size={64} color={theme.textMuted} />
             <ThemedText variant="body" color={theme.textMuted} style={styles.emptyStateText}>
-              暂无合集
-            </ThemedText>
+              {t("暂无合集")}</ThemedText>
           </View>
         )}
       </ScrollView>
@@ -182,11 +180,11 @@ export default function CollectionsScreen() {
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
             <ThemedText variant="h4" color={theme.textPrimary} style={styles.modalTitle}>
-              {editingCollection ? '编辑合集' : '新建合集'}
+              {editingCollection ? t("编辑合集") : t("新建合集")}
             </ThemedText>
             <TextInput
               style={styles.modalInput}
-              placeholder="请输入合集名称"
+              placeholder={t("请输入合集名称")}
               placeholderTextColor={theme.textMuted}
               value={collectionName}
               onChangeText={setCollectionName}
@@ -198,16 +196,14 @@ export default function CollectionsScreen() {
                 onPress={() => setModalVisible(false)}
               >
                 <ThemedText variant="body" color={theme.textPrimary} style={styles.cancelButtonText}>
-                  取消
-                </ThemedText>
+                  {t("取消")}</ThemedText>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.modalButton, styles.confirmButton]}
                 onPress={handleSaveCollection}
               >
                 <ThemedText variant="body" color={theme.buttonPrimaryText} style={styles.confirmButtonText}>
-                  确定
-                </ThemedText>
+                  {t("确定")}</ThemedText>
               </TouchableOpacity>
             </View>
           </View>

@@ -1,6 +1,6 @@
 # 票夹管家 - 开发说明
 
-> 版本：1.0.10
+> 版本：1.0.11
 > 更新：2026-11-28（L17 云端遗留清理、P4 原生流式备份与最终复盘修复）
 
 本文档面向接续开发的开发者，说明如何搭建环境、运行、验证、构建与发布。项目整体报告见 [DEVELOPMENT_REPORT.md](./DEVELOPMENT_REPORT.md)。
@@ -125,11 +125,12 @@ ANDROID_HOME=/usr/lib/android-sdk \
 - 正式 keystore：`client/android/keystore/ticketkeeper-release.keystore`（alias `ticketkeeper`），密码在同目录 `credentials.txt`（该目录已 gitignore，**严禁入库**）。
 - 相对路径以 `client/android/` 为基准，例如 `android.releaseKeystoreFile=keystore/ticketkeeper-release.keystore`。
 - `android.releaseKeystoreFile`、`android.releaseKeystoreStorePassword`、`android.releaseKeystoreKeyAlias`、`android.releaseKeystoreKeyPassword` 必须全部经 `~/.gradle/gradle.properties` 或命令行注入；缺失配置或 keystore 文件时 `assembleRelease` 失败，不再回退 debug 签名。
+- 构建会校验证书 SHA-256 指纹。正式发布默认期望 `886ba550abca4d06ca7750e65d5a020ec7e7762bcbe97fbd7f889256997281e9`；CI 一次性证书通过 `android.releaseCertificateSha256` 显式覆盖。
 - 商店首发后 keystore 不可更换，请妥善保管。
 
 ### 权限治理
 
-最终 Manifest 保留：CAMERA、INTERNET、ACCESS_NETWORK_STATE、READ_EXTERNAL_STORAGE（maxSdkVersion=32）、ACCESS_COARSE_LOCATION、ACCESS_FINE_LOCATION、VIBRATE。敏感权限通过 `app.config.ts` 的 `blockedPermissions` + Manifest `tools:node="remove"` 双保险移除。新增第三方库后请复核 Manifest merge 结果。
+源 Manifest 显式移除相册选择器不需要的 `READ_EXTERNAL_STORAGE`，并继续移除录音、悬浮窗、生物识别等不需要的权限；`CAMERA`、`INTERNET`、定位与 `VIBRATE` 按现有功能保留。敏感权限通过 `app.config.ts` 的 `blockedPermissions` + Manifest `tools:node="remove"` 双保险移除。新增第三方库后请复核 Manifest merge 结果。
 
 > 提示：`app.config.ts` 的 `blockedPermissions` 与 `AndroidManifest.xml` 均已去掉 `ACCESS_FINE_LOCATION` 的 `tools:node="remove"`（H3）。
 

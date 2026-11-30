@@ -1,37 +1,65 @@
 import { type Request, type Response, type NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 
+const defaultSecret = 'ticketkeeper-jwt-secret-key-change-in-production';
+
+/** 拒绝可预测的示例值、重复字符和低字符熵，避免“长度足够”被误认为安全。 */
+function validateJwtSecret(secret: string): void {
+  if (secret !== secret.trim()) {
+    throw new Error('[FATAL] JWT_SECRET 不得包含首尾空白');
+  }
+  if (secret.length < 32) {
+    throw new Error('[FATAL] JWT_SECRET 长度必须至少 32 个字符');
+  }
+  if (secret === defaultSecret) {
+    throw new Error('[FATAL] JWT_SECRET 不得使用公开的默认密钥');
+  }
+  if (/(?:your[_-]|change[_-]?(?:me|this|in)|replace[_-]?(?:me|this)|example|placeholder|sample|dummy|ticketkeeper|test[_-]?secret|development[_-]?secret|production[_-]?secret|password|passwd|qwerty|asdfgh|zxcvbn|letmein|<[^>]+>|\$\{[^}]+\})/i.test(secret)) {
+    throw new Error('[FATAL] JWT_SECRET 不得使用占位符或示例值，请用 openssl rand -base64 32 生成');
+  }
+
+  const counts = new Map<string, number>();
+  for (const character of secret) counts.set(character, (counts.get(character) || 0) + 1);
+  const entropy = -[...counts.values()].reduce((sum, count) => {
+    const probability = count / secret.length;
+    return sum + probability * Math.log2(probability);
+  }, 0);
+  const hasSequentialRun = [...secret].some((_character, index) => {
+    if (index + 7 >= secret.length) return false;
+    const step = secret.charCodeAt(index + 1) - secret.charCodeAt(index);
+    return step !== 0 && Array.from({ length: 8 }, (_, offset) => (
+      secret.charCodeAt(index + offset) === secret.charCodeAt(index) + step * offset
+    )).every(Boolean);
+  });
+  const isRepeatedBlock = Array.from({ length: Math.floor(secret.length / 2) }, (_, index) => index + 1)
+    .some((period) => secret.length % period === 0 && secret.slice(0, period).repeat(secret.length / period) === secret);
+  if (counts.size < 6 || entropy < 2.5 || hasSequentialRun || isRepeatedBlock || /(.)\1{7,}/.test(secret)) {
+    throw new Error('[FATAL] JWT_SECRET 熵过低，请用 openssl rand -base64 32 生成');
+  }
+}
+
 // JWT 密钥列表 - 支持多个密钥用于平滑迁移
 // 主密钥用于签名新 token，所有密钥都可用于验证
 export function getJwtSecrets(): { primary: string; all: string[] } {
   const secret = process.env.JWT_SECRET;
-  const defaultSecret = 'ticketkeeper-jwt-secret-key-change-in-production';
-  
-  // 生产环境强制要求配置 JWT_SECRET
-  if (process.env.NODE_ENV === 'production') {
-    if (!secret) {
-      throw new Error('[FATAL] 生产环境必须配置 JWT_SECRET 环境变量');
-    }
-    if (secret === defaultSecret) {
-      throw new Error('[FATAL] 生产环境不得使用公开的默认 JWT 密钥');
-    }
-    if (secret.length < 32) {
-      throw new Error('[FATAL] JWT_SECRET 长度必须至少 32 个字符');
-    }
+
+  // 显式配置的密钥在任何环境都必须通过校验，避免示例值意外进入部署。
+  if (secret) {
+    validateJwtSecret(secret);
     return { primary: secret, all: [secret] };
   }
-  
-  // 仅显式开发/测试环境允许公开默认密钥；其他未配置环境直接失败。
-  if (!secret) {
-    if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') {
-      console.warn('[Auth] 警告: 非生产环境使用默认 JWT 密钥');
-      return { primary: defaultSecret, all: [defaultSecret] };
-    }
-    throw new Error('[FATAL] 必须配置 JWT_SECRET 环境变量');
+
+  // 生产环境强制要求配置 JWT_SECRET。
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('[FATAL] 生产环境必须配置 JWT_SECRET 环境变量');
   }
 
-  // 配置自定义密钥后不再接受公开默认密钥，避免旧 Token 永久绕过密钥轮换。
-  return { primary: secret, all: [secret] };
+  // 仅显式开发/测试环境允许公开默认密钥；其他未配置环境直接失败。
+  if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') {
+    console.warn('[Auth] 警告: 非生产环境使用默认 JWT 密钥');
+    return { primary: defaultSecret, all: [defaultSecret] };
+  }
+  throw new Error('[FATAL] 必须配置 JWT_SECRET 环境变量');
 }
 
 const JWT_SECRETS = getJwtSecrets();

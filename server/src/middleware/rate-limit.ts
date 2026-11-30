@@ -82,6 +82,23 @@ export const ocrLimiter: RequestHandler = rateLimit({
 });
 
 /**
+ * 标签推荐专用限流：认证后按用户 ID 计数，每分钟最多 5 次。
+ * express-rate-limit 默认是单进程内存存储，不能作为多实例强保证；
+ * 跨实例配额由 OCR 路由中的数据库原子计数负责。
+ */
+export const suggestTagsLimiter: RequestHandler = rateLimit({
+  windowMs: 60 * 1000,
+  max: 5,
+  keyGenerator: (req) => req.userId || 'anonymous',
+  message: {
+    success: false,
+    error: '标签推荐请求过于频繁，请稍后再试',
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+/**
  * 文件上传速率限制
  * 1分钟内最多5次
  */

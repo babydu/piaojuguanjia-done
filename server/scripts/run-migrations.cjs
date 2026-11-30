@@ -1,4 +1,4 @@
-const { existsSync } = require("fs");
+const { existsSync, readFileSync } = require("fs");
 const { readdir, readFile } = require("fs/promises");
 const { join } = require("path");
 const { Pool } = require("pg");
@@ -10,18 +10,32 @@ function getConfig() {
     throw new Error(`数据库迁移缺少配置: ${missing.join(", ")}`);
   }
 
+  const isProduction = process.env.NODE_ENV === "production";
+  const isLocalDatabase = ["127.0.0.1", "localhost", "::1"].includes(process.env.POSTGRES_HOST);
+  const sslEnabled = process.env.POSTGRES_SSL !== undefined
+    ? process.env.POSTGRES_SSL === "true"
+    : isProduction;
+  if (isProduction && !sslEnabled && !isLocalDatabase) {
+    throw new Error("[FATAL] 生产环境跨主机 PostgreSQL 必须启用 TLS");
+  }
+  let ca;
+  if (sslEnabled && process.env.POSTGRES_SSL_CA_FILE) {
+    ca = readFileSync(process.env.POSTGRES_SSL_CA_FILE, "utf8");
+  }
+
   return {
     host: process.env.POSTGRES_HOST,
     port: Number(process.env.POSTGRES_PORT || 5432),
     database: process.env.POSTGRES_DATABASE,
     user: process.env.POSTGRES_USER,
     password: process.env.POSTGRES_PASSWORD,
-    ssl: process.env.POSTGRES_SSL === "true"
+    ssl: sslEnabled
       ? {
           rejectUnauthorized: !(
-            process.env.NODE_ENV !== "production" &&
+            !isProduction &&
             process.env.POSTGRES_SSL_REJECT_UNAUTHORIZED === "false"
           ),
+          ...(ca ? { ca } : {}),
         }
       : false,
   };

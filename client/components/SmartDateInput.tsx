@@ -1,3 +1,4 @@
+import { useI18n } from '@/contexts/I18nProvider';
 import React, { useState, useMemo } from 'react';
 import { 
   View, 
@@ -58,6 +59,8 @@ export const SmartDateInput = ({
   iconColor,
   iconSize = 18
 }: SmartDateInputProps) => {
+  const { t, language } = useI18n();
+  const displayPlaceholder = placeholder ? t(placeholder) : '';
   const [isDatePickerVisible, setDatePickerVisibility] = useState(false);
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
@@ -148,7 +151,7 @@ export const SmartDateInput = ({
           ]}
           numberOfLines={1}
         >
-          {displayString || placeholder}
+          {displayString || displayPlaceholder}
         </Text>
         
         <FontAwesome6 
@@ -176,9 +179,9 @@ export const SmartDateInput = ({
         // 自动适配系统深色模式，或者根据 isDark 变量控制
         isDarkModeEnabled={isDark}
         // 强制使用中文环境
-        locale="zh-CN"
-        confirmTextIOS="确定"
-        cancelTextIOS="取消"
+        locale={language === 'en' ? 'en-US' : language === 'zh-TW' ? 'zh-TW' : 'zh-CN'}
+        confirmTextIOS={t("确定")}
+        cancelTextIOS={t("取消")}
       />
     </View>
   );

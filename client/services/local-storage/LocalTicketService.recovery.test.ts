@@ -1,0 +1,289 @@
+const mockFiles = new Map<string, string>();
+const mockDirs = new Set<string>();
+const mockSqliteStores: Array<{ close: jest.Mock; replaceAll: jest.Mock }> = [];
+let mockUuidCounter = 0;
+
+const mockNorm = (path: string): string => path.replace(/\/+$/, '') || '/';
+const mockParentOf = (path: string): string => {
+  const index = path.lastIndexOf('/');
+  return index <= 0 ? '/' : path.slice(0, index);
+};
+const mockEnsureDir = (path: string): void => {
+  const normalized = mockNorm(path);
+  if (normalized === '/' || mockDirs.has(normalized) || mockFiles.has(normalized)) return;
+  mockEnsureDir(mockParentOf(normalized));
+  mockDirs.add(normalized);
+};
+
+jest.mock('react-native', () => ({ Platform: { OS: 'android' } }), { virtual: true });
+jest.mock('expo-file-system/legacy', () => ({
+  documentDirectory: 'file:///docs/',
+  cacheDirectory: 'file:///cache/',
+  EncodingType: { UTF8: 'utf8', Base64: 'base64' },
+  getInfoAsync: jest.fn(async (path: string) => {
+    const normalized = mockNorm(path);
+    if (mockFiles.has(normalized)) return { exists: true, isDirectory: false, size: mockFiles.get(normalized)!.length, uri: normalized };
+    if (mockDirs.has(normalized)) return { exists: true, isDirectory: true, size: 0, uri: normalized };
+    return { exists: false, isDirectory: false, size: 0, uri: normalized };
+  }),
+  makeDirectoryAsync: jest.fn(async (path: string) => { mockEnsureDir(path); }),
+  readDirectoryAsync: jest.fn(async (path: string) => {
+    const normalized = mockNorm(path);
+    if (!mockDirs.has(normalized)) throw new Error(`Directory not found: ${path}`);
+    const prefix = `${normalized}/`;
+    const children = new Set<string>();
+    for (const file of mockFiles.keys()) {
+      if (!file.startsWith(prefix)) continue;
+      const relative = file.slice(prefix.length);
+      if (relative && !relative.includes('/')) children.add(relative);
+    }
+    for (const dir of mockDirs) {
+      if (!dir.startsWith(prefix)) continue;
+      const relative = dir.slice(prefix.length);
+      if (relative && !relative.includes('/')) children.add(relative);
+    }
+    return [...children];
+  }),
+  readAsStringAsync: jest.fn(async (path: string, options?: { encoding?: string }) => {
+    const normalized = mockNorm(path);
+    if (!mockFiles.has(normalized)) throw new Error(`File not found: ${path}`);
+    const value = mockFiles.get(normalized)!;
+    return options?.encoding === 'base64' ? Buffer.from(value).toString('base64') : value;
+  }),
+  writeAsStringAsync: jest.fn(async (path: string, content: string, options?: { encoding?: string }) => {
+    const normalized = mockNorm(path);
+    mockEnsureDir(mockParentOf(normalized));
+    mockFiles.set(normalized, options?.encoding === 'base64' ? Buffer.from(content, 'base64').toString('utf8') : content);
+  }),
+  deleteAsync: jest.fn(async (path: string, options?: { idempotent?: boolean }) => {
+    const normalized = mockNorm(path);
+    if (!mockFiles.has(normalized) && !mockDirs.has(normalized)) {
+      if (!options?.idempotent) throw new Error(`File not found: ${path}`);
+      return;
+    }
+    for (const file of [...mockFiles.keys()]) if (file.startsWith(`${normalized}/`)) mockFiles.delete(file);
+    for (const dir of [...mockDirs]) if (dir.startsWith(`${normalized}/`)) mockDirs.delete(dir);
+    mockFiles.delete(normalized);
+    mockDirs.delete(normalized);
+  }),
+  moveAsync: jest.fn(async ({ from, to }: { from: string; to: string }) => {
+    const source = mockNorm(from);
+    const target = mockNorm(to);
+    if (mockFiles.has(source)) {
+      mockEnsureDir(mockParentOf(target));
+      mockFiles.set(target, mockFiles.get(source)!);
+      mockFiles.delete(source);
+      return;
+    }
+    if (!mockDirs.has(source)) throw new Error(`File not found: ${from}`);
+    const prefix = `${source}/`;
+    mockEnsureDir(target);
+    for (const file of [...mockFiles.keys()]) {
+      if (!file.startsWith(prefix)) continue;
+      mockFiles.set(`${target}/${file.slice(prefix.length)}`, mockFiles.get(file)!);
+      mockFiles.delete(file);
+    }
+    for (const dir of [...mockDirs]) {
+      if (!dir.startsWith(prefix)) continue;
+      mockDirs.add(`${target}/${dir.slice(prefix.length)}`);
+      mockDirs.delete(dir);
+    }
+    mockDirs.delete(source);
+  }),
+  copyAsync: jest.fn(async ({ from, to }: { from: string; to: string }) => {
+    const source = mockNorm(from);
+    if (!mockFiles.has(source)) throw new Error(`File not found: ${from}`);
+    const target = mockNorm(to);
+    mockEnsureDir(mockParentOf(target));
+    mockFiles.set(target, mockFiles.get(source)!);
+  }),
+}), { virtual: true });
+jest.mock('expo-crypto', () => ({
+  randomUUID: jest.fn(() => `00000000-0000-4000-8000-${String(++mockUuidCounter).padStart(12, '0')}`),
+}), { virtual: true });
+jest.mock('expo-image-manipulator', () => ({
+  SaveFormat: { JPEG: 'jpeg' },
+  manipulateAsync: jest.fn(),
+}), { virtual: true });
+jest.mock('@/services/security/PrivateStorageCryptoService', () => ({
+  clearPrivateStorageKeyCache: jest.fn(),
+  decryptFile: jest.fn(),
+  encryptFile: jest.fn(),
+}), { virtual: true });
+jest.mock('@/services/security/PrivacySession', () => ({
+  isPrivacySessionUnlocked: jest.fn(() => true),
+  lockPrivacySession: jest.fn(),
+  registerPrivacyCacheCleanup: jest.fn(),
+}), { virtual: true });
+jest.mock('./SqliteTicketIndexStore', () => ({
+  SqliteTicketIndexStore: class {
+    close = jest.fn(async () => undefined);
+    replaceAll = jest.fn(async () => undefined);
+    constructor() { mockSqliteStores.push(this); }
+  },
+}));
+
+import { LocalTicketService } from './LocalTicketService';
+
+const testServices: LocalTicketService[] = [];
+let originalDeleteImplementation: ReturnType<typeof jest.fn> | undefined;
+let originalMoveImplementation: ReturnType<typeof jest.fn> | undefined;
+const createService = (): LocalTicketService => {
+  const service = new LocalTicketService();
+  testServices.push(service);
+  return service;
+};
+
+const root = 'file:///docs/TicketManager';
+const readJson = (path: string) => JSON.parse(mockFiles.get(path)!) as any;
+
+describe('LocalTicketService 数据恢复故障注入', () => {
+  beforeEach(() => {
+    mockFiles.clear();
+    mockDirs.clear();
+    mockSqliteStores.length = 0;
+    testServices.length = 0;
+    mockUuidCounter = 0;
+    jest.clearAllMocks();
+    const fileSystem = jest.requireMock('expo-file-system/legacy') as typeof import('expo-file-system/legacy');
+    originalDeleteImplementation = fileSystem.deleteAsync.getMockImplementation();
+    originalMoveImplementation = fileSystem.moveAsync.getMockImplementation();
+  });
+
+  afterEach(async () => {
+    for (const service of testServices) {
+      const internals = service as any;
+      if (internals.indexFlushTimer !== null) clearTimeout(internals.indexFlushTimer);
+      await internals.mutationTail;
+      await internals.indexWriteChain;
+    }
+    jest.restoreAllMocks();
+    const fileSystem = jest.requireMock('expo-file-system/legacy') as typeof import('expo-file-system/legacy');
+    fileSystem.deleteAsync.mockImplementation(originalDeleteImplementation!);
+    fileSystem.moveAsync.mockImplementation(originalMoveImplementation!);
+  });
+
+  it('启动回滚发现 previous 缺失时保留 staging、journal 和活动副本', async () => {
+    const stagingRoot = `${root}/import-staging/restore-missing`;
+    const ticketId = 'restored-ticket';
+    const activeMeta = `${root}/tickets/${ticketId}/meta.json`;
+    mockEnsureDir(`${root}/tickets/${ticketId}`);
+    mockEnsureDir(stagingRoot);
+    mockFiles.set(activeMeta, JSON.stringify({
+      id: ticketId,
+      title: '未结算恢复副本',
+      isPrivate: false,
+      isCloudSynced: false,
+      images: [],
+      tags: [],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }));
+    mockFiles.set(`${root}/.restore-journal.json`, JSON.stringify({
+      version: 1,
+      phase: 'publishing',
+      stagingRoot,
+      tickets: [{ ticketId, hadPreviousTicket: true }],
+      createdCollectionIds: [],
+      createdTagIds: [],
+      updatedAt: new Date().toISOString(),
+    }));
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const restarted = createService();
+    await expect(restarted.getTicketIndex()).rejects.toThrow('无法安全回滚');
+    expect(mockFiles.has(activeMeta)).toBe(true);
+    expect(mockDirs.has(stagingRoot)).toBe(true);
+    expect(mockFiles.has(`${root}/.restore-journal.json`)).toBe(true);
+  });
+
+  it('清空数据在删除 baseDir 前关闭索引，并重新初始化写链', async () => {
+    const service = createService();
+    await service.createTicket({ title: '待清空票据', isPrivate: false }, []);
+    const store = mockSqliteStores[0];
+    expect(store).toBeDefined();
+    const fileSystem = jest.requireMock('expo-file-system/legacy') as typeof import('expo-file-system/legacy');
+    const deleteImplementation = fileSystem.deleteAsync.getMockImplementation();
+    const deleteSpy = jest.spyOn(fileSystem, 'deleteAsync').mockImplementation(async (path: string, options?: { idempotent?: boolean }) => {
+      if (path === root) expect(store.close).toHaveBeenCalledTimes(1);
+      return deleteImplementation!(path, options);
+    });
+
+    await service.clearAllData();
+    expect(await service.getTickets()).toEqual([]);
+    await expect(service.createTicket({ title: '清空后的新票', isPrivate: false }, []))
+      .resolves.toMatchObject({ title: '清空后的新票' });
+    expect(mockSqliteStores.length).toBeGreaterThanOrEqual(2);
+    deleteSpy.mockRestore();
+  });
+
+  it('回收站 ID 冲突恢复先写最终元数据再移动，目录与 ID 一致', async () => {
+    const service = createService();
+    const original = await service.createTicket({ title: '冲突恢复票', isPrivate: false }, []);
+    await service.deleteTicket(original.id);
+    mockEnsureDir(`${root}/tickets/${original.id}`);
+
+    expect(await service.restoreTicket(original.id)).toBe(true);
+    const restored = (await service.getTickets()).find(item => item.title === '冲突恢复票');
+    expect(restored).toBeDefined();
+    expect(restored!.id).not.toBe(original.id);
+    expect(readJson(`${root}/tickets/${restored!.id}/meta.json`).id).toBe(restored!.id);
+    expect(mockFiles.has(`${root}/trash/${original.id}/meta.json`)).toBe(false);
+  });
+
+  it('回收站恢复移动失败时复原旧元数据并保留全部文件', async () => {
+    const service = createService();
+    const original = await service.createTicket({ title: '移动失败仍保留', isPrivate: false }, []);
+    await service.deleteTicket(original.id);
+    const trashDir = `${root}/trash/${original.id}`;
+    const originalMeta = mockFiles.get(`${trashDir}/meta.json`)!;
+    mockFiles.set(`${trashDir}/keep.bin`, 'ticket-data');
+    mockEnsureDir(`${root}/tickets/${original.id}`);
+    const fileSystem = jest.requireMock('expo-file-system/legacy') as typeof import('expo-file-system/legacy');
+    const moveImplementation = fileSystem.moveAsync.getMockImplementation();
+    const moveSpy = jest.spyOn(fileSystem, 'moveAsync').mockImplementation(async ({ from, to }) => {
+      if (from === trashDir) throw new Error('模拟恢复移动失败');
+      return moveImplementation!({ from, to });
+    });
+
+    await expect(service.restoreTicket(original.id)).rejects.toThrow('模拟恢复移动失败');
+    expect(mockFiles.get(`${trashDir}/meta.json`)).toBe(originalMeta);
+    expect(readJson(`${trashDir}/meta.json`).id).toBe(original.id);
+    expect(mockFiles.get(`${trashDir}/keep.bin`)).toBe('ticket-data');
+    expect(mockDirs.has(`${root}/tickets/${original.id}`)).toBe(true);
+    moveSpy.mockRestore();
+  });
+
+  it('恢复元数据隐式新建的活动标签先记 journal，启动回滚可撤销', async () => {
+    const service = createService();
+    let stagingRoot = '';
+    let createdTagId = '';
+    await service.runExclusiveOperation('测试隐式标签恢复', async mutation => {
+      stagingRoot = await mutation.beginStagedRestore();
+      const directory = `${stagingRoot}/restored-tag-ticket`;
+      await jest.requireMock('expo-file-system/legacy').makeDirectoryAsync(directory, { intermediates: true });
+      await mutation.writeRestoredTicketMetadata(directory, {
+        id: 'restored-tag-ticket',
+        title: '含恢复标签的票据',
+        isPrivate: false,
+        isCloudSynced: false,
+        images: [],
+        tags: ['恢复过程新建标签'],
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }, stagingRoot);
+      const journal = readJson(`${root}/.restore-journal.json`);
+      expect(journal.createdTagIds).toHaveLength(1);
+      createdTagId = journal.createdTagIds[0];
+      expect(readJson(`${root}/tags.json`).tags).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: createdTagId, name: '恢复过程新建标签' }),
+      ]));
+    });
+
+    const restarted = createService();
+    await restarted.initialize();
+    expect(readJson(`${root}/tags.json`).tags.some((tag: { id: string }) => tag.id === createdTagId)).toBe(false);
+    expect(mockFiles.has(`${root}/.restore-journal.json`)).toBe(false);
+    expect(mockDirs.has(stagingRoot)).toBe(false);
+  });
+});

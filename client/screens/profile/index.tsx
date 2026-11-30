@@ -1,3 +1,4 @@
+import { useI18n } from '@/contexts/I18nProvider';
 import React, { useMemo, useState, useCallback } from 'react';
 import {
   ScrollView,
@@ -10,6 +11,7 @@ import {
 import { FontAwesome6 } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system/legacy';
+import * as Crypto from 'expo-crypto';
 import Toast from 'react-native-toast-message';
 import { useTheme } from '@/hooks/useTheme';
 import { Screen } from '@/components/Screen';
@@ -34,6 +36,7 @@ interface Stats {
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 
 export default function ProfileScreen() {
+  const { t } = useI18n();
   const { theme, isDark } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const router = useSafeRouter();
@@ -92,17 +95,19 @@ export default function ProfileScreen() {
     return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
   };
 
-  const saveAvatar = async (value: string) => {
+  const saveAvatar = async (value: string): Promise<boolean> => {
     setIsSavingAvatar(true);
     try {
       await unifiedStorageService.updateSettings({ avatar: value });
       updateUser({ avatar: value });
       setAvatarValue(value);
       setAvatarModalVisible(false);
-      Toast.show({ type: 'success', text1: '头像已更新', text2: '头像仅保存在当前设备' });
+      Toast.show({ type: 'success', text1: t("头像已更新"), text2: t("头像仅保存在当前设备") });
+      return true;
     } catch (error) {
       console.error('保存头像失败:', error);
-      Toast.show({ type: 'error', text1: '头像保存失败', text2: '请稍后重试' });
+      Toast.show({ type: 'error', text1: t("头像保存失败"), text2: t("请稍后重试") });
+      return false;
     } finally {
       setIsSavingAvatar(false);
     }
@@ -111,7 +116,7 @@ export default function ProfileScreen() {
   const handlePickAvatar = async () => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
-      Toast.show({ type: 'info', text1: '需要相册权限', text2: '允许访问相册后才能选择头像' });
+      Toast.show({ type: 'info', text1: t("需要相册权限"), text2: t("允许访问相册后才能选择头像") });
       return;
     }
 
@@ -128,7 +133,7 @@ export default function ProfileScreen() {
     const asset = result.assets[0];
     const allowedMimeTypes = ['image/jpeg', 'image/png', 'image/webp'];
     if (asset.mimeType && !allowedMimeTypes.includes(asset.mimeType)) {
-      Toast.show({ type: 'error', text1: '图片格式不支持', text2: '请选择 JPG、PNG 或 WebP 图片' });
+      Toast.show({ type: 'error', text1: t("图片格式不支持"), text2: t("请选择 JPG、PNG 或 WebP 图片") });
       return;
     }
 
@@ -136,24 +141,38 @@ export default function ProfileScreen() {
       const fileInfo = await FileSystem.getInfoAsync(asset.uri);
       const fileSize = asset.fileSize ?? (fileInfo.exists && 'size' in fileInfo ? fileInfo.size : undefined);
       if (typeof fileSize !== 'number' || fileSize > MAX_AVATAR_BYTES) {
-        Toast.show({ type: 'error', text1: '图片过大', text2: '头像图片大小不能超过 5 MiB' });
+        Toast.show({ type: 'error', text1: t("图片过大"), text2: t("头像图片大小不能超过 5 MiB") });
         return;
       }
       const documentDirectory = (FileSystem as typeof FileSystem & { documentDirectory?: string }).documentDirectory;
       if (!documentDirectory) {
-        if (!asset.base64 || !asset.mimeType) throw new Error('本地目录不可用');
+        if (!asset.base64 || !asset.mimeType) throw new Error(t("本地目录不可用"));
         await saveAvatar(`data:${asset.mimeType};base64,${asset.base64}`);
         return;
       }
       const avatarDirectory = `${documentDirectory}profile/`;
       await FileSystem.makeDirectoryAsync(avatarDirectory, { intermediates: true });
+      const currentSettings = await unifiedStorageService.getSettings();
+      const previousAvatar = currentSettings.avatar;
       const extension = asset.mimeType === 'image/png' ? 'png' : asset.mimeType === 'image/webp' ? 'webp' : 'jpg';
-      const destination = `${avatarDirectory}avatar-${Date.now()}.${extension}`;
+      const destination = `${avatarDirectory}avatar-${Crypto.randomUUID()}.${extension}`;
       await FileSystem.copyAsync({ from: asset.uri, to: destination });
-      await saveAvatar(destination);
+      try {
+        if (!await saveAvatar(destination)) {
+          await FileSystem.deleteAsync(destination, { idempotent: true }).catch(() => undefined);
+          return;
+        }
+      } catch (error) {
+        await FileSystem.deleteAsync(destination, { idempotent: true }).catch(() => undefined);
+        throw error;
+      }
+      // 新头像已持久化后再删除旧自定义文件，避免失败时丢失当前头像。
+      if (previousAvatar?.startsWith(avatarDirectory) && previousAvatar !== destination) {
+        await FileSystem.deleteAsync(previousAvatar, { idempotent: true }).catch(() => undefined);
+      }
     } catch (error) {
       console.error('处理头像图片失败:', error);
-      Toast.show({ type: 'error', text1: '头像处理失败', text2: '请重新选择图片' });
+      Toast.show({ type: 'error', text1: t("头像处理失败"), text2: t("请重新选择图片") });
     }
   };
 
@@ -180,7 +199,7 @@ export default function ProfileScreen() {
       statusBarStyle={isDark ? 'light' : 'dark'}
       safeAreaEdges={['top']}
     >
-      <AppHeader title="个人中心" />
+      <AppHeader title={t("个人中心")} />
 
       <ScrollView contentContainerStyle={styles.scrollContent}>
         {/* Header */}
@@ -197,12 +216,10 @@ export default function ProfileScreen() {
               </View>
             </TouchableOpacity>
             <ThemedText variant="h4" color={theme.textPrimary} style={styles.phoneText}>
-               本机资料
-            </ThemedText>
+               {t("本机资料")}</ThemedText>
             <View style={styles.memberBadge}>
               <ThemedText variant="captionMedium" color="#FFFFFF">
-                 个人版
-              </ThemedText>
+                 {t("个人版")}</ThemedText>
             </View>
           </View>
         </View>
@@ -210,8 +227,7 @@ export default function ProfileScreen() {
         {/* Stats Cards */}
         <View style={styles.statsSection}>
           <ThemedText variant="smallMedium" color={theme.textMuted} style={styles.sectionTitle}>
-            数据统计
-          </ThemedText>
+            {t("数据统计")}</ThemedText>
 
           {isLoadingStats ? (
             <View style={styles.statsLoading}>
@@ -227,7 +243,7 @@ export default function ProfileScreen() {
                 <ThemedText variant="h3" color={theme.textPrimary}>
                   {stats?.ticketCount || 0}
                 </ThemedText>
-                <ThemedText variant="small" color={theme.textMuted}>票据数量</ThemedText>
+                <ThemedText variant="small" color={theme.textMuted}>{t("票据数量")}</ThemedText>
               </View>
 
               {/* 图片数量 */}
@@ -238,7 +254,7 @@ export default function ProfileScreen() {
                 <ThemedText variant="h3" color={theme.textPrimary}>
                   {stats?.imageCount || 0}
                 </ThemedText>
-                <ThemedText variant="small" color={theme.textMuted}>图片数量</ThemedText>
+                <ThemedText variant="small" color={theme.textMuted}>{t("图片数量")}</ThemedText>
               </View>
 
               {/* OCR次数 */}
@@ -249,7 +265,7 @@ export default function ProfileScreen() {
                 <ThemedText variant="h3" color={theme.textPrimary}>
                   {stats?.ocrCount || 0}
                 </ThemedText>
-                <ThemedText variant="small" color={theme.textMuted}>OCR识别</ThemedText>
+                <ThemedText variant="small" color={theme.textMuted}>{t("OCR识别")}</ThemedText>
               </View>
             </View>
           )}
@@ -261,11 +277,10 @@ export default function ProfileScreen() {
             <View style={styles.storageTitleRow}>
               <FontAwesome6 name="hard-drive" size={16} color={theme.primary} />
               <ThemedText variant="bodyMedium" color={theme.textPrimary} style={styles.storageTitle}>
-                存储空间
-              </ThemedText>
+                {t("存储空间")}</ThemedText>
             </View>
             <ThemedText variant="small" color={theme.textMuted} style={styles.storageUsage}>
-              已占用 {formatBytes(stats?.storageUsed || 0)}
+              {t("已占用 {size}", { size: formatBytes(stats?.storageUsed || 0) })}
             </ThemedText>
           </View>
         </View>
@@ -273,15 +288,13 @@ export default function ProfileScreen() {
         {/* Menu Section */}
         <View style={styles.menuSection}>
           <ThemedText variant="smallMedium" color={theme.textMuted} style={styles.menuTitle}>
-             应用设置
-          </ThemedText>
+             {t("应用设置")}</ThemedText>
 
           <TouchableOpacity style={styles.menuItem} onPress={() => router.push('/settings')}>
             <View style={styles.menuLeft}>
               <FontAwesome6 name="gear" size={20} color={theme.textPrimary} />
               <ThemedText variant="body" color={theme.textPrimary} style={styles.menuText}>
-                设置
-              </ThemedText>
+                {t("设置")}</ThemedText>
             </View>
             <FontAwesome6 name="chevron-right" size={16} color={theme.textMuted} />
           </TouchableOpacity>
@@ -290,8 +303,7 @@ export default function ProfileScreen() {
             <View style={styles.menuLeft}>
               <FontAwesome6 name="lock" size={20} color={theme.primary} />
               <ThemedText variant="body" color={theme.textPrimary} style={styles.menuText}>
-                隐私箱
-              </ThemedText>
+                {t("隐私箱")}</ThemedText>
             </View>
             <FontAwesome6 name="chevron-right" size={16} color={theme.textMuted} />
           </TouchableOpacity>
@@ -308,7 +320,7 @@ export default function ProfileScreen() {
         <View style={styles.modalOverlay}>
           <View style={styles.avatarModal}>
             <View style={styles.avatarModalHeader}>
-              <ThemedText variant="h4" color={theme.textPrimary}>选择头像</ThemedText>
+              <ThemedText variant="h4" color={theme.textPrimary}>{t("选择头像")}</ThemedText>
               <TouchableOpacity onPress={() => setAvatarModalVisible(false)} disabled={isSavingAvatar}>
                 <FontAwesome6 name="xmark" size={20} color={theme.textMuted} />
               </TouchableOpacity>
@@ -316,12 +328,10 @@ export default function ProfileScreen() {
             <TouchableOpacity style={styles.uploadAvatarButton} onPress={handlePickAvatar} disabled={isSavingAvatar}>
               <FontAwesome6 name="image" size={18} color={theme.buttonPrimaryText} />
               <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText} style={styles.uploadAvatarText}>
-                从相册上传
-              </ThemedText>
+                {t("从相册上传")}</ThemedText>
             </TouchableOpacity>
             <ThemedText variant="smallMedium" color={theme.textSecondary} style={styles.presetTitle}>
-              选择预设卡通头像
-            </ThemedText>
+              {t("选择预设卡通头像")}</ThemedText>
             <View style={styles.presetGrid}>
               {PRESET_AVATARS.map(preset => {
                 const value = `preset:${preset.id}`;
@@ -342,8 +352,7 @@ export default function ProfileScreen() {
               })}
             </View>
             <ThemedText variant="caption" color={theme.textMuted} style={styles.avatarPrivacyHint}>
-              自定义图片仅保存到当前设备，最大 5 MiB
-            </ThemedText>
+              {t("自定义图片仅保存到当前设备，最大 5 MiB")}</ThemedText>
           </View>
         </View>
       </Modal>

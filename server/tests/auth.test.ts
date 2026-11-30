@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import express from 'express';
 import jwt from 'jsonwebtoken';
@@ -17,19 +18,32 @@ test('authenticated user IDs are narrowed at runtime', () => {
   }
 });
 
-test('production JWT configuration fails closed for missing, public, and short secrets', () => {
+test('JWT configuration fails closed for missing, placeholder, and low-entropy secrets', () => {
   const previousEnv = process.env.NODE_ENV;
   const previousSecret = process.env.JWT_SECRET;
   try {
     process.env.NODE_ENV = 'production';
     delete process.env.JWT_SECRET;
     assert.throws(() => getJwtSecrets(), /必须配置 JWT_SECRET/);
-    process.env.JWT_SECRET = 'ticketkeeper-jwt-secret-key-change-in-production';
-    assert.throws(() => getJwtSecrets(), /不得使用公开的默认 JWT 密钥/);
+    for (const insecure of [
+      'ticketkeeper-jwt-secret-key-change-in-production',
+      'your_32_chars_random_secret_here_change_this',
+      'replace-with-a-long-example-secret-value-1234567890',
+      'a'.repeat(64),
+      'abcd'.repeat(16),
+      'aB3dE5gH7jK9mN1p'.repeat(4),
+      'abcdefghijklmnopqrstuvwxyzABCDEF',
+    ]) {
+      process.env.JWT_SECRET = insecure;
+      assert.throws(() => getJwtSecrets(), /JWT_SECRET/, insecure);
+    }
     process.env.JWT_SECRET = 'too-short';
     assert.throws(() => getJwtSecrets(), /长度必须至少 32/);
-    process.env.JWT_SECRET = 'a'.repeat(32);
-    assert.deepEqual(getJwtSecrets(), { primary: 'a'.repeat(32), all: ['a'.repeat(32)] });
+    process.env.JWT_SECRET = randomBytes(32).toString('base64');
+    assert.deepEqual(getJwtSecrets(), {
+      primary: process.env.JWT_SECRET,
+      all: [process.env.JWT_SECRET],
+    });
   } finally {
     if (previousEnv === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = previousEnv;

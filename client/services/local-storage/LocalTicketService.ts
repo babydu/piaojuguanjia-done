@@ -129,7 +129,7 @@ export interface LocalTicketMutationContext {
   ): Promise<void>;
   discardStagedRestore(stagingRoot: string): Promise<void>;
   rollbackStagedRestore(stagingRoot: string): Promise<void>;
-  writeRestoredTicketMetadata(directory: string, ticket: LocalTicket): Promise<void>;
+  writeRestoredTicketMetadata(directory: string, ticket: LocalTicket, stagingRoot?: string): Promise<void>;
   publishStagedRestores(stagingRoot: string, ticketIds: string[]): Promise<void>;
 }
 
@@ -196,12 +196,16 @@ export class LocalTicketService {
     }
   }
 
-  async writeRestoredTicketMetadata(directory: string, ticket: LocalTicket): Promise<void> {
-    return this.withMutation(() => this.writeRestoredTicketMetadataInternal(directory, ticket));
+  async writeRestoredTicketMetadata(directory: string, ticket: LocalTicket, stagingRoot?: string): Promise<void> {
+    return this.withMutation(() => this.writeRestoredTicketMetadataInternal(directory, ticket, stagingRoot));
   }
 
-  private async writeRestoredTicketMetadataInternal(directory: string, ticket: LocalTicket): Promise<void> {
-    const prepared = await this.prepareTicketTagRefs(ticket);
+  private async writeRestoredTicketMetadataInternal(
+    directory: string,
+    ticket: LocalTicket,
+    stagingRoot?: string,
+  ): Promise<void> {
+    const prepared = await this.prepareTicketTagRefs(ticket, stagingRoot);
     await this.writeTicketMetadata(directory, prepared);
   }
 
@@ -224,18 +228,22 @@ export class LocalTicketService {
   }
 
   /** 写元数据前补齐稳定标签引用，并保留标签表中零计数标签的 ID。 */
-  private async prepareTicketTagRefs(ticket: LocalTicket): Promise<LocalTicket> {
+  private async prepareTicketTagRefs(ticket: LocalTicket, stagingRoot?: string): Promise<LocalTicket> {
     const tagsPath = `${this.baseDir}/${TAGS_FILE}`;
     const data = await this.readJsonFile<LocalTagsData>(tagsPath, DEFAULT_TAGS_DATA);
     const { refs } = resolveTicketTagRefs(ticket.tags, ticket.tagRefs, data.tags, () => Crypto.randomUUID());
-    let tagsChanged = false;
+    const createdTagIds: string[] = [];
     for (const ref of refs) {
       if (!data.tags.some(tag => tag.id === ref.id || tag.name === ref.name)) {
         data.tags.push({ id: ref.id, name: ref.name, count: 0, isCloudSynced: false });
-        tagsChanged = true;
+        createdTagIds.push(ref.id);
       }
     }
-    if (tagsChanged) {
+    // 与显式恢复标签相同：先落日志再写活动标签表，确保发布回滚能撤销这些隐式新建项。
+    if (stagingRoot && createdTagIds.length > 0) {
+      await this.recordStagedRestoreSideEffectsInternal(stagingRoot, [], createdTagIds);
+    }
+    if (createdTagIds.length > 0) {
       data.lastUpdated = new Date().toISOString();
       await this.writeJsonFile(tagsPath, data);
     }
@@ -530,7 +538,10 @@ export class LocalTicketService {
         try {
           if (entry.hadPreviousTicket) {
             const previousInfo = await FileSystem.getInfoAsync(previousDir);
-            if (!previousInfo.exists) continue;
+            if (!previousInfo.exists) {
+              rollbackErrors.push(new Error(`启动回滚原始票据缺失: ${entry.ticketId}`));
+              continue;
+            }
             await FileSystem.deleteAsync(activeDir, { idempotent: true });
             await FileSystem.moveAsync({ from: previousDir, to: activeDir });
           } else {
@@ -840,8 +851,8 @@ export class LocalTicketService {
             this.recordStagedRestoreSideEffectsInternal(stagingRoot, collectionIds, tagIds),
           discardStagedRestore: stagingRoot => this.discardStagedRestoreInternal(stagingRoot),
           rollbackStagedRestore: stagingRoot => this.rollbackStagedRestoreInternal(stagingRoot),
-          writeRestoredTicketMetadata: (directory, ticket) =>
-            this.writeRestoredTicketMetadataInternal(directory, ticket),
+          writeRestoredTicketMetadata: (directory, ticket, stagingRoot) =>
+            this.writeRestoredTicketMetadataInternal(directory, ticket, stagingRoot),
           publishStagedRestores: (stagingRoot, ticketIds) =>
             this.publishStagedRestoresInternal(stagingRoot, ticketIds),
         };
@@ -2103,18 +2114,28 @@ export class LocalTicketService {
 
     if (!this.isSafeTicketId(ticketId)) return false;
     const trashDir = `${this.baseDir}/${TRASH_DIR}/${ticketId}`;
-    let ticket = await this.readTicketMetadata(trashDir);
-    if (!ticket) return false;
+    const originalTicket = await this.readTicketMetadata(trashDir);
+    if (!originalTicket) return false;
 
-    delete ticket.trashedAt;
-    ticket.updatedAt = new Date().toISOString();
     const ticketDir = await this.allocateRestoredTicketDir(`${this.baseDir}/${TICKETS_DIR}`, ticketId);
     const restoredId = ticketDir.split('/').pop() || ticketId;
-    if (restoredId !== ticket.id) {
-      ticket.id = restoredId;
+    let ticket: LocalTicket = {
+      ...originalTicket,
+      id: restoredId,
+      updatedAt: new Date().toISOString(),
+    };
+    delete ticket.trashedAt;
+    // 先提交最终 ID，再原子移动目录，消除“已移动但元数据仍是旧 ID”的崩溃窗口。
+    await this.writeTicketMetadata(trashDir, ticket);
+    try {
+      await FileSystem.moveAsync({ from: trashDir, to: ticketDir });
+    } catch (error) {
+      // 移动失败时恢复回收站元数据，避免目录与元数据 ID 不一致；原件数据始终保留。
+      await this.writeTicketMetadata(trashDir, originalTicket).catch(rollbackError => {
+        console.error('[LocalStorage] 回收站恢复移动失败后元数据复原失败:', ticketId, rollbackError);
+      });
+      throw error;
     }
-    await FileSystem.moveAsync({ from: trashDir, to: ticketDir });
-    await this.writeTicketMetadata(ticketDir, ticket);
     if (!ticket.isPrivate) {
       ticket = await this.ensurePublicThumbnail(ticketDir, ticket);
     }
@@ -3026,6 +3047,14 @@ export class LocalTicketService {
       return;
     }
     
+    // 先结算索引写链并关闭影子库，避免已打开连接指向即将删除的目录。
+    if (this.indexFlushTimer !== null) {
+      clearTimeout(this.indexFlushTimer);
+      this.indexFlushTimer = null;
+    }
+    await this.indexWriteChain;
+    await this.closeSqliteIndexStore();
+
     // 明文缓存位于系统 cacheDirectory，不在 baseDir 内，必须单独清除。
     await this.clearPrivateImageCache();
 

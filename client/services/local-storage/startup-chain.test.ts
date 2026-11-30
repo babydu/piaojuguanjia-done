@@ -146,7 +146,7 @@ jest.mock('expo-secure-store', () => {
     deleteItemAsync: jest.fn(async (key: string) => { store.delete(key); }),
     WHEN_UNLOCKED_THIS_DEVICE_ONLY: 1,
   };
-}, { virtual: true });
+});
 
 jest.mock('expo-crypto', () => {
   const mockRandomHex = (size: number): string => {
@@ -278,6 +278,41 @@ describe('启动链集成（内存文件系统）', () => {
       expect(ticketsAfter[0].title).toBe('新票据');
       const detail = await storage.getTicket(created.id);
       expect(detail?.ocrText).toBe('OCR 文本 新票据');
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '启动链递归清理嵌套 images 中的进程遗留明文与临时文件',
+    async () => {
+      const root = 'file:///docs/TicketManager';
+      const nested = `${root}/tickets/ticket-stale/images/nested`;
+      mockEnsureDir(nested);
+      mockFiles.set(`${root}/tickets/ticket-stale/meta.json`, JSON.stringify({
+        id: 'ticket-stale',
+        title: '含遗留临时文件的票据',
+        isPrivate: false,
+        isCloudSynced: false,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        images: [],
+        tags: [],
+      }));
+      mockFiles.set(`${root}/tickets/ticket-stale/.meta.json.plain`, 'plaintext');
+      mockFiles.set(`${nested}/photo.jpg.tmp`, 'partial');
+      mockFiles.set(`${nested}/abandoned.plain`, 'plaintext');
+      mockFiles.set(`${nested}/photo.jpg.enc`, 'ciphertext');
+      mockFiles.set(`${nested}/photo.jpg`, 'public-image');
+
+      const { UnifiedStorageService } = await freshModules();
+      const storage = new UnifiedStorageService();
+      await storage.initialize();
+
+      expect(mockFiles.has(`${root}/tickets/ticket-stale/.meta.json.plain`)).toBe(false);
+      expect(mockFiles.has(`${nested}/photo.jpg.tmp`)).toBe(false);
+      expect(mockFiles.has(`${nested}/abandoned.plain`)).toBe(false);
+      expect(mockFiles.has(`${nested}/photo.jpg.enc`)).toBe(true);
+      expect(mockFiles.has(`${nested}/photo.jpg`)).toBe(true);
     },
     TEST_TIMEOUT,
   );

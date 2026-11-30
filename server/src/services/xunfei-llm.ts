@@ -48,24 +48,25 @@ interface ChatResponse {
  */
 export async function isAIServiceEnabledForUser(userId?: string): Promise<boolean> {
   if (!userId) {
-    // 没有用户ID时默认启用（兼容旧逻辑）
+    // 仅供不接收用户请求的旧内部调用兼容；所有 HTTP 路由必须传入已认证 userId。
     return true;
   }
   
   try {
     const client = getSupabaseClient();
-    const { data: user } = await client
+    const { data: user, error } = await client
       .from("users")
       .select("preferences")
       .eq("id", userId)
       .single();
-    
-    const preferences = (user?.preferences as any) || {};
-    // 默认启用AI服务（undefined或true都表示启用）
-    return preferences?.aiServiceEnabled !== false;
+
+    // 用户设置缺失、查询返回错误或抛出异常时都拒绝上传文本到 LLM。
+    if (error || !user) return false;
+    const preferences = (user.preferences as any) || {};
+    return preferences.aiServiceEnabled === true;
   } catch (error) {
     console.error('[LLM] 检查AI服务设置失败:', error);
-    return true; // 出错时默认启用
+    return false;
   }
 }
 

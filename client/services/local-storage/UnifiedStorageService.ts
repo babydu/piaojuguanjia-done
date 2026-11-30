@@ -8,6 +8,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { localTicketService, type LocalTicketMutationContext } from './LocalTicketService';
 import { validateWebDavConfig } from '@/services/backup/WebDavBackupService';
 import { validateUserLlmConfig } from '@/services/ai/UserAiService';
+import { cleanupLegacyPrivateTemporaryFiles } from '@/services/security/PrivateStorageCryptoService';
 import {
   type LocalCollection,
   type LocalSettings,
@@ -80,6 +81,11 @@ export class UnifiedStorageService {
       await AsyncStorage.setItem(WEB_SETTINGS_KEY, JSON.stringify(this.settings));
     } else {
       await localTicketService.initialize();
+      const baseDirectory = localTicketService.getBaseDir();
+      await Promise.all([
+        cleanupLegacyPrivateTemporaryFiles(`${baseDirectory}/tickets`),
+        cleanupLegacyPrivateTemporaryFiles(`${baseDirectory}/trash`),
+      ]);
       this.settings = await localTicketService.getSettings();
       void localTicketService.cleanExpiredTrash().catch(() => undefined);
     }

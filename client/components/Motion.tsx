@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useI18n } from '@/contexts/I18nProvider';
+import React, { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
   AccessibilityInfo,
   Animated,
@@ -13,23 +14,35 @@ import {
   type ViewStyle,
 } from 'react-native';
 
-/** 所有轻量动效都遵循系统的“减少动态效果”设置。 */
-export function useReducedMotion() {
-  const [reducedMotion, setReducedMotion] = useState(false);
+let reducedMotionSnapshot = false;
+const reducedMotionListeners = new Set<() => void>();
+let reducedMotionSubscription: { remove: () => void } | null = null;
 
-  useEffect(() => {
-    let active = true;
-    AccessibilityInfo.isReduceMotionEnabled()
-      .then(value => { if (active) setReducedMotion(value); })
+function updateReducedMotion(value: boolean): void {
+  reducedMotionSnapshot = value;
+  for (const listener of reducedMotionListeners) listener();
+}
+
+function subscribeReducedMotion(listener: () => void): () => void {
+  reducedMotionListeners.add(listener);
+  if (!reducedMotionSubscription) {
+    void AccessibilityInfo.isReduceMotionEnabled()
+      .then(updateReducedMotion)
       .catch(() => undefined);
-    const subscription = AccessibilityInfo.addEventListener('reduceMotionChanged', setReducedMotion);
-    return () => {
-      active = false;
-      subscription.remove();
-    };
-  }, []);
+    reducedMotionSubscription = AccessibilityInfo.addEventListener('reduceMotionChanged', updateReducedMotion);
+  }
+  return () => {
+    reducedMotionListeners.delete(listener);
+    if (reducedMotionListeners.size === 0) {
+      reducedMotionSubscription?.remove();
+      reducedMotionSubscription = null;
+    }
+  };
+}
 
-  return reducedMotion;
+/** 所有轻量动效共享一个系统“减少动态效果”订阅，长列表不会每行注册监听器。 */
+export function useReducedMotion(): boolean {
+  return useSyncExternalStore(subscribeReducedMotion, () => reducedMotionSnapshot, () => false);
 }
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
@@ -51,6 +64,7 @@ export function PressableScale({
   accessibilityRole = 'button',
   ...props
 }: PressableScaleProps) {
+  const { t } = useI18n();
   const scale = useRef(new Animated.Value(1)).current;
   const reducedMotion = useReducedMotion();
 
@@ -96,6 +110,7 @@ type FadeSlideInProps = {
 
 /** 用于短列表或静态区域的入场，避免给长列表每行增加动画节点。 */
 export function FadeSlideIn({ children, index = 0, distance = 10, style }: FadeSlideInProps) {
+  const { t } = useI18n();
   const progress = useRef(new Animated.Value(0)).current;
   const reducedMotion = useReducedMotion();
 
@@ -138,6 +153,7 @@ type MotionModalProps = {
 
 /** 备份页和下拉选择器共用的弹层：遮罩淡入，面板轻微缩放上移。 */
 export function MotionModal({ visible, onRequestClose, children, panelStyle }: MotionModalProps) {
+  const { t } = useI18n();
   const [mounted, setMounted] = useState(visible);
   const progress = useRef(new Animated.Value(0)).current;
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -212,7 +228,7 @@ export function MotionModal({ visible, onRequestClose, children, panelStyle }: M
             onPress={onRequestClose}
             disabled={!visible}
             accessibilityRole="button"
-            accessibilityLabel="关闭弹窗"
+            accessibilityLabel={t("关闭弹窗")}
           />
         </Animated.View>
         <Animated.View pointerEvents={visible ? 'box-none' : 'none'} style={[styles.center, panelAnimatedStyle]}>

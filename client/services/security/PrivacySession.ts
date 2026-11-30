@@ -2,6 +2,7 @@ import { clearPrivateStorageKeyCache } from './PrivateStorageCryptoService';
 
 const PRIVACY_SESSION_TTL_MS = 5 * 60 * 1000;
 let unlockedUntil = 0;
+let sessionGeneration = 0;
 let lockTimer: ReturnType<typeof setTimeout> | null = null;
 let cacheCleanup: (() => Promise<void>) | null = null;
 const listeners = new Set<(unlocked: boolean) => void>();
@@ -32,6 +33,7 @@ export function subscribePrivacySession(listener: (unlocked: boolean) => void): 
 }
 
 export function unlockPrivacySession(): void {
+  sessionGeneration += 1;
   unlockedUntil = Date.now() + PRIVACY_SESSION_TTL_MS;
   scheduleAutomaticLock();
   notifySessionState();
@@ -42,6 +44,7 @@ export function lockPrivacySession(): void {
   if (lockTimer !== null) clearTimeout(lockTimer);
   lockTimer = null;
   unlockedUntil = 0;
+  sessionGeneration += 1;
   clearPrivateStorageKeyCache();
   if (cacheCleanup) {
     void cacheCleanup().catch(error => console.error('[Privacy] 清理私密缓存失败:', error));
@@ -58,6 +61,11 @@ export function touchPrivacySession(): void {
   }
   unlockedUntil = Date.now() + PRIVACY_SESSION_TTL_MS;
   scheduleAutomaticLock();
+}
+
+/** 每次解锁/锁定都会变化，用于识别导出期间发生的隐私会话替换。 */
+export function getPrivacySessionGeneration(): number {
+  return sessionGeneration;
 }
 
 export function isPrivacySessionUnlocked(): boolean {

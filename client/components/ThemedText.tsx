@@ -1,3 +1,4 @@
+import { useI18n } from '@/contexts/I18nProvider';
 import React from 'react';
 import { Text, TextProps, TextStyle } from 'react-native';
 import { useTheme } from '@/hooks/useTheme';
@@ -17,6 +18,7 @@ export function ThemedText({
   children,
   ...props
 }: ThemedTextProps) {
+  const { t } = useI18n();
   const { theme } = useTheme();
   const typographyStyle = Typography[variant];
 

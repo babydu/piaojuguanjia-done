@@ -40,7 +40,7 @@ describe('批量备份范围选择', () => {
     expect(() => selectTicketsForBackup(tickets, null)).toThrow('所选票据已失效');
   });
 
-  it('公开备份恢复不读取范围外的锁定私密票，但冲突私密 ID 仍必须可读', async () => {
+  it('恢复范围内公开票也读取真实元数据，范围外锁定私密票不阻断', async () => {
     const index: TicketIndex = {
       version: 1,
       lastUpdated: '2026-01-01T00:00:00.000Z',
@@ -49,11 +49,24 @@ describe('批量备份范围选择', () => {
         { id: ID_B, title: '私密票据', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', isPrivate: true, isCloudSynced: false, imageCount: 0 },
       ],
     };
-    const getTicket = jest.fn().mockResolvedValue(null);
+    const getTicket = jest.fn().mockResolvedValue({ updatedAt: '2026-01-03T00:00:00.000Z' });
     const timestamps = await buildExistingTicketTimestampMap(index, [ID_A], getTicket);
-    expect(getTicket).not.toHaveBeenCalled();
+    expect(getTicket).toHaveBeenCalledTimes(1);
+    expect(getTicket).toHaveBeenCalledWith(ID_A);
+    expect(timestamps.get(ID_A)?.updatedAt).toBe('2026-01-03T00:00:00.000Z');
     expect(timestamps.get(ID_B)?.updatedAt).toBe('2026-01-01T00:00:00.000Z');
-    await expect(buildExistingTicketTimestampMap(index, [ID_B], getTicket)).rejects.toThrow('无法读取现有私密票据');
+  });
+
+  it.each([false, true])('恢复范围内元数据不可读时拒绝覆盖（isPrivate=%s）', async isPrivate => {
+    const index: TicketIndex = {
+      version: 1,
+      lastUpdated: '2026-01-01T00:00:00.000Z',
+      tickets: [
+        { id: ID_A, title: '现有票', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z', isPrivate, isCloudSynced: false, imageCount: 0 },
+      ],
+    };
+    await expect(buildExistingTicketTimestampMap(index, [ID_A], jest.fn().mockResolvedValue(null)))
+      .rejects.toThrow(isPrivate ? '无法读取现有私密票据' : '无法读取现有票据');
   });
 
   it('元数据不包含范围外私密合集或标签名称', () => {

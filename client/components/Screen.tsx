@@ -140,19 +140,19 @@ const KeyboardAwareScrollable = ({
       : {}),
   };
 
-  const t = element.type;
+  const elementType = element.type;
 
   // 根据组件类型返回对应的 KeyboardAware 版本
   // 注意：不再使用 KeyboardAvoidingView，直接替换为增强版 ScrollView
-  if (t === ScrollView) {
+  if (elementType === ScrollView) {
     return <KeyboardAwareScrollView {...(commonProps as React.ComponentProps<typeof KeyboardAwareScrollView>)} />;
   }
 
-  if (t === FlatList) {
+  if (elementType === FlatList) {
     return <KeyboardAwareFlatList {...(commonProps as React.ComponentProps<typeof KeyboardAwareFlatList>)} />;
   }
 
-  if (t === SectionList) {
+  if (elementType === SectionList) {
     return <KeyboardAwareSectionList {...(commonProps as React.ComponentProps<typeof KeyboardAwareSectionList>)} />;
   }
 

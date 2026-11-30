@@ -84,7 +84,7 @@ export const createStyles = (theme: Theme) => {
       marginBottom: Spacing.sm,
     },
     ticketList: {
-      paddingHorizontal: Spacing.md,
+      paddingHorizontal: 0,
     },
     // Ticket Card
     ticketCard: {

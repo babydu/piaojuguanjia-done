@@ -3,8 +3,11 @@ import type { LocalTicketMutationContext } from '@/services/local-storage/LocalT
 
 jest.mock('expo-file-system/legacy', () => ({
   cacheDirectory: 'file:///cache/',
+  EncodingType: { UTF8: 'utf8' },
   getInfoAsync: jest.fn(),
   readDirectoryAsync: jest.fn(),
+  readAsStringAsync: jest.fn(),
+  writeAsStringAsync: jest.fn(),
   deleteAsync: jest.fn(),
 }));
 jest.mock('expo-crypto', () => ({
@@ -19,15 +22,19 @@ jest.mock('@/services/local-storage', () => ({
     clearPrivateImageCache: jest.fn(async () => undefined),
   },
 }));
+let mockPrivacyGeneration = 1;
 jest.mock('@/services/security/PrivacySession', () => ({
+  getPrivacySessionGeneration: jest.fn(() => mockPrivacyGeneration),
   isPrivacySessionUnlocked: jest.fn(() => true),
 }));
 jest.mock('./NativePdfWriter', () => ({ writePdf: jest.fn() }));
 
 import {
   cleanupOldPdfExports,
+  deletePdfExportFile,
   exportTicketsToPdf,
   parsePdfTicketIds,
+  sharePdfExport,
 } from './PdfExportService';
 import { DEFAULT_PDF_CONTENT, buildPdfPages } from './pdfLayout';
 import type { PdfWriteResult } from './pdfTypes';
@@ -35,6 +42,8 @@ import type { PdfWriteResult } from './pdfTypes';
 const fileSystem = jest.requireMock('expo-file-system/legacy') as {
   getInfoAsync: jest.Mock;
   readDirectoryAsync: jest.Mock;
+  readAsStringAsync: jest.Mock;
+  writeAsStringAsync: jest.Mock;
   deleteAsync: jest.Mock;
 };
 const storageMock = jest.requireMock('@/services/local-storage').unifiedStorageService as {
@@ -45,6 +54,7 @@ const storageMock = jest.requireMock('@/services/local-storage').unifiedStorageS
   clearPrivateImageCache: jest.Mock;
 };
 const privacyMock = jest.requireMock('@/services/security/PrivacySession') as {
+  getPrivacySessionGeneration: jest.Mock;
   isPrivacySessionUnlocked: jest.Mock;
 };
 const writerMock = jest.requireMock('./NativePdfWriter') as { writePdf: jest.Mock };
@@ -77,6 +87,8 @@ const result: PdfWriteResult = { uri: 'file:///cache/pdf-export/test.pdf', pageC
 describe('PdfExportService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockPrivacyGeneration = 1;
+    privacyMock.getPrivacySessionGeneration.mockImplementation(() => mockPrivacyGeneration);
     privacyMock.isPrivacySessionUnlocked.mockReturnValue(true);
     storageMock.resolveTicketImageUri.mockImplementation(async (_id: string, path: string) => `file:///images/${path}`);
     writerMock.writePdf.mockResolvedValue(result);
@@ -84,7 +96,13 @@ describe('PdfExportService', () => {
       path.startsWith('file:///images/') ? { exists: true, size: 1024 } : { exists: false },
     );
     fileSystem.readDirectoryAsync.mockResolvedValue([]);
+    fileSystem.readAsStringAsync.mockRejectedValue(new Error('manifest missing'));
+    fileSystem.writeAsStringAsync.mockResolvedValue(undefined);
     fileSystem.deleteAsync.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   it('清洗、去重并校验导出票据 ID', () => {
@@ -128,7 +146,7 @@ describe('PdfExportService', () => {
     expect(pages[0].elements.some(element => element.type === 'text' && element.text === '识别内容')).toBe(true);
   });
 
-  it('私密图片原生写入完成后才释放缓存租约', async () => {
+  it('私密图片租约跨过原生写入并保持到系统分享结束', async () => {
     const privateTicket = ticket({
       isPrivate: true,
       images: [{ id: 'private-image', fileName: 'private.jpg', localPath: 'private.jpg.enc', sortOrder: 0 }],
@@ -141,10 +159,89 @@ describe('PdfExportService', () => {
     expect(storageMock.retainPrivateImageCache).toHaveBeenCalledTimes(1);
     expect(storageMock.releasePrivateImageCache).not.toHaveBeenCalled();
     finishWrite(result);
-    await expect(exporting).resolves.toEqual({ ...result, containsPrivate: true });
+    const exported = await exporting;
+    expect(exported).toEqual({ ...result, containsPrivate: true });
+    expect(storageMock.releasePrivateImageCache).not.toHaveBeenCalled();
+
+    let finishShare!: () => void;
+    const sharing = sharePdfExport(exported, () => new Promise<void>(resolve => { finishShare = resolve; }));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(storageMock.releasePrivateImageCache).not.toHaveBeenCalled();
+    finishShare();
+    await sharing;
     expect(storageMock.releasePrivateImageCache).toHaveBeenCalledTimes(1);
     expect(storageMock.releasePrivateImageCache.mock.invocationCallOrder[0])
       .toBeGreaterThan(writerMock.writePdf.mock.invocationCallOrder[0]);
+  });
+
+  it('公开票异常引用 .enc 时也标记私密 PDF 并在分享后释放租约', async () => {
+    const anomalousTicket = ticket({
+      images: [{ id: 'encrypted-image', fileName: 'photo.jpg', localPath: 'photo.jpg.enc', sortOrder: 0 }],
+    });
+    const exported = await exportTicketsToPdf([ID_A], mutationWith(jest.fn().mockResolvedValue(anomalousTicket)), options);
+
+    expect(exported.containsPrivate).toBe(true);
+    expect(storageMock.retainPrivateImageCache).toHaveBeenCalledTimes(1);
+    expect(storageMock.releasePrivateImageCache).not.toHaveBeenCalled();
+    await sharePdfExport(exported, async () => undefined);
+    expect(storageMock.releasePrivateImageCache).toHaveBeenCalledTimes(1);
+  });
+
+  it('公开票引用密文但隐私锁定时不写 PDF 并释放已取得租约', async () => {
+    const anomalousTicket = ticket({
+      images: [{ id: 'encrypted-image', fileName: 'photo.jpg', localPath: 'photo.jpg.enc', sortOrder: 0 }],
+    });
+    privacyMock.isPrivacySessionUnlocked.mockReturnValue(false);
+    storageMock.resolveTicketImageUri.mockRejectedValueOnce(new Error('请先解锁隐私箱'));
+
+    await expect(exportTicketsToPdf([ID_A], mutationWith(jest.fn().mockResolvedValue(anomalousTicket)), options))
+      .rejects.toThrow('请先解锁隐私箱');
+    expect(storageMock.retainPrivateImageCache).toHaveBeenCalledTimes(1);
+    expect(storageMock.releasePrivateImageCache).toHaveBeenCalledTimes(1);
+    expect(writerMock.writePdf).not.toHaveBeenCalled();
+  });
+
+  it('导出期间锁定再解锁会因隐私代次变化删除 PDF 并取消分享', async () => {
+    const privateTicket = ticket({
+      isPrivate: true,
+      images: [{ id: 'private-image', fileName: 'private.jpg', localPath: 'private.jpg.enc', sortOrder: 0 }],
+    });
+    writerMock.writePdf.mockImplementationOnce(async () => {
+      mockPrivacyGeneration += 2;
+      return result;
+    });
+
+    await expect(exportTicketsToPdf([ID_A], mutationWith(jest.fn().mockResolvedValue(privateTicket)), options))
+      .rejects.toThrow('隐私箱已锁定');
+    expect(fileSystem.deleteAsync).toHaveBeenCalledWith(result.uri, { idempotent: true });
+    expect(storageMock.releasePrivateImageCache).toHaveBeenCalledTimes(1);
+  });
+
+  it('无图片的私密 PDF 同样记录隐私代次，锁定再解锁仍取消分享', async () => {
+    const exported = await exportTicketsToPdf([ID_A], mutationWith(jest.fn().mockResolvedValue(ticket({
+      isPrivate: true,
+      images: [],
+    }))), { ...options, content: { ...options.content, images: false, ocrText: true } });
+    const share = jest.fn(async () => undefined);
+    mockPrivacyGeneration += 2;
+
+    await expect(sharePdfExport(exported, share)).rejects.toThrow('隐私箱已锁定');
+    expect(share).not.toHaveBeenCalled();
+    expect(fileSystem.deleteAsync).toHaveBeenCalledWith(result.uri, { idempotent: true });
+  });
+
+  it('分享前锁定则完全不调用 shareAsync，并在 finally 释放租约', async () => {
+    const privateTicket = ticket({
+      isPrivate: true,
+      images: [{ id: 'private-image', fileName: 'private.jpg', localPath: 'private.jpg.enc', sortOrder: 0 }],
+    });
+    const exported = await exportTicketsToPdf([ID_A], mutationWith(jest.fn().mockResolvedValue(privateTicket)), options);
+    const share = jest.fn(async () => undefined);
+    privacyMock.isPrivacySessionUnlocked.mockReturnValue(false);
+
+    await expect(sharePdfExport(exported, share)).rejects.toThrow('隐私箱已锁定');
+    expect(share).not.toHaveBeenCalled();
+    expect(storageMock.releasePrivateImageCache).toHaveBeenCalledTimes(1);
   });
 
   it('私密 PDF 写入期间锁定会话时删除文件并取消分享', async () => {
@@ -234,7 +331,7 @@ describe('PdfExportService', () => {
     expect(writerMock.writePdf).not.toHaveBeenCalled();
   });
 
-  it('仅删除超过 24 小时的 PDF 缓存，保留新文件和其他文件', async () => {
+  it('删除超过 24 小时的 PDF 和过期 .tmp，保留新文件和其他文件', async () => {
     const now = Date.now();
     const cutoff = now - 24 * 60 * 60 * 1000;
     fileSystem.getInfoAsync.mockImplementation(async (path: string) => {
@@ -249,7 +346,57 @@ describe('PdfExportService', () => {
 
     expect(fileSystem.deleteAsync.mock.calls).toEqual([
       ['file:///cache/pdf-export/old.pdf', { idempotent: true }],
+      ['file:///cache/pdf-export/writing.tmp', { idempotent: true }],
     ]);
+  });
+
+  it('启动按持久化 manifest 清理到期 PDF，并保留未到期 PDF 与 .tmp', async () => {
+    const now = 1_800_000_000_000;
+    const retention = 5 * 60 * 1000;
+    jest.spyOn(Date, 'now').mockReturnValue(now);
+    fileSystem.getInfoAsync.mockImplementation(async (path: string) => {
+      if (path === 'file:///cache/pdf-export/') return { exists: true, isDirectory: true };
+      if (path.endsWith('/fresh.pdf')) return { exists: true, modificationTime: now - retention * 2 };
+      if (path.endsWith('/fresh.tmp')) return { exists: true, modificationTime: now - 1 };
+      return { exists: true, modificationTime: now - retention - 1 };
+    });
+    fileSystem.readDirectoryAsync.mockResolvedValue([
+      'expired.pdf', 'fresh.pdf', 'expired.tmp', 'fresh.tmp', 'note.txt', '.expiry.json',
+    ]);
+    fileSystem.readAsStringAsync.mockResolvedValue(JSON.stringify({
+      version: 1,
+      files: {
+        'expired.pdf': now - 1,
+        'fresh.pdf': now + retention,
+        '../escape.pdf': now - 1,
+      },
+    }));
+
+    await cleanupOldPdfExports(retention);
+
+    expect(fileSystem.deleteAsync.mock.calls).toEqual([
+      ['file:///cache/pdf-export/expired.pdf', { idempotent: true }],
+      ['file:///cache/pdf-export/expired.tmp', { idempotent: true }],
+    ]);
+    const manifestWrite = fileSystem.writeAsStringAsync.mock.calls.find(call => call[0] === 'file:///cache/pdf-export/.expiry.json');
+    expect(JSON.parse(manifestWrite?.[1] as string)).toEqual({
+      version: 1,
+      files: { 'fresh.pdf': now + retention },
+    });
+  });
+
+  it('导出登记 5 分钟持久化到期时间，提前删除会移除记录', async () => {
+    const now = 1_800_000_000_000;
+    jest.spyOn(Date, 'now').mockReturnValue(now);
+    let manifest = JSON.stringify({ version: 1, files: {} });
+    fileSystem.readAsStringAsync.mockImplementation(async () => manifest);
+    fileSystem.writeAsStringAsync.mockImplementation(async (_path: string, content: string) => { manifest = content; });
+
+    await exportTicketsToPdf([ID_A], mutationWith(jest.fn().mockResolvedValue(ticket())), options);
+    expect(JSON.parse(manifest).files['test.pdf']).toBe(now + 5 * 60 * 1000);
+
+    await deletePdfExportFile(result.uri);
+    expect(JSON.parse(manifest).files).toEqual({});
   });
 
   it('缓存清理失败不影响导出服务', async () => {

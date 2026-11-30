@@ -61,6 +61,24 @@ describe('Motion UI primitives', () => {
     expect(removeListener).toHaveBeenCalled();
   });
 
+  it('多个按压组件共享同一个减少动效监听器', async () => {
+    let renderer!: ReturnType<typeof create>;
+    await act(async () => {
+      renderer = create(<PressableScale accessibilityLabel="操作一"><Text>一</Text></PressableScale>);
+    });
+    const initialListenerCount = (AccessibilityInfo.addEventListener as jest.Mock).mock.calls.length;
+    await act(async () => {
+      renderer.update(
+        <>
+          <PressableScale accessibilityLabel="操作一"><Text>一</Text></PressableScale>
+          <PressableScale accessibilityLabel="操作二"><Text>二</Text></PressableScale>
+        </>,
+      );
+    });
+    expect(AccessibilityInfo.addEventListener).toHaveBeenCalledTimes(initialListenerCount);
+    await act(async () => renderer.unmount());
+  });
+
   it('按压组件禁用时停止响应', async () => {
     const onPress = jest.fn();
     let renderer!: ReturnType<typeof create>;

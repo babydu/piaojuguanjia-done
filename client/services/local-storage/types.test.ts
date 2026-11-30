@@ -41,6 +41,28 @@ describe('normalizeLocalSettings', () => {
     expect(settings.allowPrivateCloudStorage).toBe(false);
   });
 
+  it('migrates legacy LLM settings with cloud vision disabled', () => {
+    const legacy: LocalSettings = {
+      ...DEFAULT_LOCAL_SETTINGS,
+      llm: { enabled: true, baseUrl: 'https://api.example.test/v1', model: 'text-model', timeoutMs: 40_000 },
+    };
+
+    expect(normalizeLocalSettings(legacy).llm?.vision).toEqual({ enabled: false });
+  });
+
+  it('preserves an explicit cloud vision opt-in', () => {
+    const settings: LocalSettings = {
+      ...DEFAULT_LOCAL_SETTINGS,
+      llm: { enabled: true, baseUrl: 'https://api.example.test/v1', model: 'vision-model', timeoutMs: 40_000, vision: { enabled: true } },
+    };
+
+    expect(normalizeLocalSettings(settings).llm?.vision).toEqual({ enabled: true });
+  });
+
+  it('does not add an LLM section when none was configured', () => {
+    expect(Object.hasOwn(normalizeLocalSettings(DEFAULT_LOCAL_SETTINGS), 'llm')).toBe(false);
+  });
+
   it('preserves the local avatar preference', () => {
     const settings = normalizeLocalSettings({
       ...DEFAULT_LOCAL_SETTINGS,

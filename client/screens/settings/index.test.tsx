@@ -1,0 +1,126 @@
+import React from 'react';
+import { Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import SettingsScreen from './index';
+import { unifiedStorageService } from '@/services/local-storage';
+import { getEndpointCredential } from '@/services/security/SecureCredentialStore';
+
+let mockLanguage = 'zh-CN';
+const mockSetLanguage = jest.fn(async (language: string) => { mockLanguage = language; });
+const mockTranslate = (key: string, params: Record<string, unknown> = {}) =>
+  key.replace(/\{(\w+)\}/g, (_match, name: string) => String(params[name] ?? `{${name}}`));
+
+jest.setTimeout(20_000);
+
+jest.mock('expo-router', () => ({
+  useFocusEffect: (callback: () => void | (() => void)) => {
+    require('react').useEffect(callback, [callback]);
+  },
+}));
+jest.mock('@/contexts/I18nProvider', () => ({
+  useI18n: () => ({ language: mockLanguage, setLanguage: mockSetLanguage, t: mockTranslate }),
+}));
+jest.mock('@/hooks/useTheme', () => ({
+  useTheme: () => ({
+    theme: require('@/constants/theme').Colors.light,
+    isDark: false,
+    themeMode: 'system',
+    setThemeMode: jest.fn(),
+  }),
+}));
+jest.mock('@/hooks/useSafeRouter', () => ({
+  useSafeRouter: () => ({ push: jest.fn(), back: jest.fn(), replace: jest.fn() }),
+}));
+jest.mock('@/components/Screen', () => ({ Screen: ({ children }: { children: React.ReactNode }) => require('react').createElement(require('react-native').View, null, children) }));
+jest.mock('@/components/AppHeader', () => ({ __esModule: true, default: () => require('react').createElement(require('react-native').View) }));
+jest.mock('@/components/ThemedText', () => ({
+  ThemedText: ({ children }: { children: React.ReactNode }) => require('react').createElement(require('react-native').Text, null, children),
+}));
+jest.mock('@expo/vector-icons', () => ({ FontAwesome6: () => require('react').createElement(require('react-native').View) }));
+jest.mock('react-native-toast-message', () => ({ show: jest.fn() }));
+jest.mock('@/services/local-storage', () => ({
+  unifiedStorageService: { initialize: jest.fn(), getSettings: jest.fn(), updateSettings: jest.fn() },
+}));
+jest.mock('@/services/security/SecureCredentialStore', () => ({
+  getEndpointCredential: jest.fn(),
+  removeCredential: jest.fn(),
+  saveEndpointCredential: jest.fn(),
+}));
+jest.mock('@/services/backup/WebDavBackupService', () => ({ validateWebDavConfig: jest.fn(value => value) }));
+jest.mock('@/services/ai/UserAiService', () => ({
+  validateUserApiKey: jest.fn(value => value),
+  validateUserLlmConfig: jest.fn(value => value),
+}));
+
+const initialize = unifiedStorageService.initialize as jest.Mock;
+const getSettings = unifiedStorageService.getSettings as jest.Mock;
+const getCredential = getEndpointCredential as jest.Mock;
+const updateSettings = unifiedStorageService.updateSettings as jest.Mock;
+
+const savedSettings = {
+  storageMode: 'local-only',
+  webdav: { enabled: false, serverUrl: '', username: '', remotePath: '/ticketkeeper' },
+  llm: { enabled: false, baseUrl: '', model: '', timeoutMs: 40_000 },
+};
+
+describe('SettingsScreen 加载恢复', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockLanguage = 'zh-CN';
+    initialize.mockResolvedValue(undefined);
+    getSettings.mockResolvedValue(savedSettings);
+    getCredential.mockResolvedValue(null);
+  });
+
+  it('初始化失败显示错误与重试，重试成功后恢复设置页', async () => {
+    initialize.mockRejectedValueOnce(new Error('本地设置读取失败'));
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<SettingsScreen />); });
+    expect(tree.root.findAllByType(Text).map(node => node.props.children)).toContain('本地设置读取失败');
+
+    const retry = tree.root.findAllByType(TouchableOpacity).find(node => node.props.accessibilityRole === 'button' || node.props.accessibilityLabel === '重试');
+    expect(retry).toBeDefined();
+    await act(async () => { await retry!.props.onPress(); });
+
+    expect(initialize).toHaveBeenCalledTimes(2);
+    expect(getSettings).toHaveBeenCalledTimes(1);
+    expect(tree.root.findAllByType(Text).map(node => node.props.children)).toContain('外观');
+    await act(async () => tree.unmount());
+  });
+
+  it('旧配置的多模态默认关闭，开启后保存明确授权状态', async () => {
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<SettingsScreen />); });
+    const visionSwitch = () => tree.root.findAllByType(Switch).find(node => node.props.accessibilityLabel === '启用云端多模态识别');
+    expect(visionSwitch()?.props.value).toBe(false);
+    expect(tree.root.findAllByType(Text).map(node => node.props.children)).toContain('开启多模态识别需要配置支持图片输入的云端多模态大模型，不能仅使用文本大模型。');
+    expect(tree.root.findAllByType(Text).map(node => node.props.children)).toContain('启用后，主识别流程不再运行本地 OCR；只有主动选择“使用本地 OCR”或使用私密票据时才会运行本地 OCR。');
+
+    await act(async () => { visionSwitch()!.props.onValueChange(true); });
+    await act(async () => {
+      const save = tree.root.findAllByType(TouchableOpacity).find(node => node.findAllByType(Text).some(text => text.props.children === '保存本地设置'));
+      await save!.props.onPress();
+    });
+
+    expect(updateSettings.mock.calls[0][0].llm.vision).toEqual({ enabled: true });
+    await act(async () => tree.unmount());
+  });
+
+  it('语言切换不重新读取设置，也不清空未保存密码', async () => {
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<SettingsScreen />); });
+    const passwordInputs = tree.root.findAllByType(TextInput).filter(node => node.props.secureTextEntry);
+    expect(passwordInputs).toHaveLength(2);
+    await act(async () => { passwordInputs[0].props.onChangeText('draft-secret'); });
+    expect(tree.root.findAllByType(TextInput).find(node => node.props.secureTextEntry)?.props.value).toBe('draft-secret');
+
+    await act(async () => {
+      await mockSetLanguage('en');
+      tree.update(<SettingsScreen />);
+    });
+
+    expect(initialize).toHaveBeenCalledTimes(1);
+    expect(tree.root.findAllByType(TextInput).filter(node => node.props.secureTextEntry)[0].props.value).toBe('draft-secret');
+    await act(async () => tree.unmount());
+  });
+});

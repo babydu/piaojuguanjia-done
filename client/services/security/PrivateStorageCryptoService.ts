@@ -107,6 +107,8 @@ export async function encryptFile(sourcePath: string, targetPath: string): Promi
 export async function decryptFile(sourcePath: string, targetPath: string): Promise<void> {
   const generation = keyGeneration;
   const raw = await FileSystem.readAsStringAsync(sourcePath, { encoding: EncodingType.UTF8 });
+  // 同目录 rename 才是原子替换；先写唯一临时文件，避免中断后复用半份明文。
+  const temporaryPath = `${targetPath}.${Crypto.randomUUID()}.tmp`;
   try {
     const envelope = JSON.parse(raw) as EncryptedFileEnvelope;
     if (envelope.version !== 1) throw new Error('unsupported version');
@@ -124,7 +126,9 @@ export async function decryptFile(sourcePath: string, targetPath: string): Promi
       new TextEncoder().encode(AAD),
     ).decrypt(ciphertext);
     if (generation !== keyGeneration) throw new Error('隐私会话已锁定');
-    await FileSystem.writeAsStringAsync(targetPath, Base64.fromUint8Array(plaintext), { encoding: EncodingType.Base64 });
+    await FileSystem.writeAsStringAsync(temporaryPath, Base64.fromUint8Array(plaintext), { encoding: EncodingType.Base64 });
+    if (generation !== keyGeneration) throw new Error('隐私会话已锁定');
+    await FileSystem.moveAsync({ from: temporaryPath, to: targetPath });
     if (generation !== keyGeneration) {
       await FileSystem.deleteAsync(targetPath, { idempotent: true }).catch(() => undefined);
       throw new Error('隐私会话已锁定');
@@ -132,5 +136,26 @@ export async function decryptFile(sourcePath: string, targetPath: string): Promi
   } catch (error) {
     if (error instanceof Error && error.message === '隐私会话已锁定') throw error;
     throw new Error('私密票据文件已损坏');
+  } finally {
+    await FileSystem.deleteAsync(temporaryPath, { idempotent: true }).catch(() => undefined);
   }
+}
+
+/** 递归清理进程死亡留下的明文/写入中间文件；由存储启动链在恢复密文后调用。 */
+export async function cleanupLegacyPrivateTemporaryFiles(rootDirectory: string): Promise<void> {
+  const walk = async (directory: string): Promise<void> => {
+    const info = await FileSystem.getInfoAsync(directory);
+    if (!info.exists || !info.isDirectory) return;
+    const entries = await FileSystem.readDirectoryAsync(directory);
+    for (const entry of entries) {
+      const path = `${directory}/${entry}`;
+      if (/\.plain$/.test(entry) || entry.endsWith('.tmp')) {
+        await FileSystem.deleteAsync(path, { idempotent: true });
+        continue;
+      }
+      const childInfo = await FileSystem.getInfoAsync(path);
+      if (childInfo.exists && childInfo.isDirectory) await walk(path);
+    }
+  };
+  await walk(rootDirectory);
 }

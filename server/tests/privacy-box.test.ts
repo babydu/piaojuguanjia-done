@@ -103,6 +103,35 @@ test('ticket list never trusts a client-supplied deviceId for private tickets', 
   assert.ok(state.rawQueries.every((sql) => !sql.includes('device_id =')));
 });
 
+test('list and search hide private tickets without a privacy access token', async () => {
+  state.allowPrivateCloudStorage = true;
+  for (const route of ['/tickets', '/tickets/search?keyword=private']) {
+    state.rawQueries.length = 0;
+    const response = await fetch(`${baseUrl}${route}`, { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(response.status, 200);
+    assert.ok(state.rawQueries.some((sql) => sql.includes('t.is_private = false')), route);
+
+    state.rawQueries.length = 0;
+    const invalidTokenResponse = await fetch(`${baseUrl}${route}`, {
+      headers: { Authorization: `Bearer ${token}`, 'X-Privacy-Token': token },
+    });
+    assert.equal(invalidTokenResponse.status, 200);
+    assert.ok(state.rawQueries.some((sql) => sql.includes('t.is_private = false')), `${route} invalid token`);
+  }
+});
+
+test('list and search include private tickets after a valid privacy unlock', async () => {
+  state.allowPrivateCloudStorage = true;
+  for (const route of ['/tickets', '/tickets/search?keyword=private']) {
+    state.rawQueries.length = 0;
+    const response = await fetch(`${baseUrl}${route}`, {
+      headers: { Authorization: `Bearer ${token}`, 'X-Privacy-Token': privacyToken },
+    });
+    assert.equal(response.status, 200);
+    assert.ok(state.rawQueries.every((sql) => !sql.includes('t.is_private = false')), route);
+  }
+});
+
 test('trash hides private tickets without explicit authorization', async () => {
   state.allowPrivateCloudStorage = false;
   state.rawQueries.length = 0;
@@ -110,6 +139,21 @@ test('trash hides private tickets without explicit authorization', async () => {
   assert.equal(response.status, 200);
   assert.deepEqual((await response.json() as any).tickets, []);
   assert.ok(state.rawQueries.some((sql) => sql.includes('t.is_private = false OR $3::boolean = true')));
+});
+
+test('trash requires privacy unlock even when private cloud storage is authorized', async () => {
+  state.allowPrivateCloudStorage = true;
+  state.rawQueries.length = 0;
+  const lockedResponse = await fetch(`${baseUrl}/tickets/deleted`, { headers: { Authorization: `Bearer ${token}` } });
+  assert.equal(lockedResponse.status, 200);
+  assert.deepEqual((await lockedResponse.json() as any).tickets, []);
+  assert.ok(state.rawQueries.some((sql) => sql.includes('t.is_private = false OR $3::boolean = true')));
+
+  const unlockedResponse = await fetch(`${baseUrl}/tickets/deleted`, {
+    headers: { Authorization: `Bearer ${token}`, 'X-Privacy-Token': privacyToken },
+  });
+  assert.equal(unlockedResponse.status, 200);
+  assert.equal((await unlockedResponse.json() as any).tickets.length, 1);
 });
 
 test('privacy-box rejects a valid login token without privacy unlock', async () => {

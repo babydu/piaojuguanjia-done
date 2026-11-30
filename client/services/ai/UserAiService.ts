@@ -31,6 +31,22 @@ export interface LlmTicketInput extends Pick<LlmTicketOrganization, 'title' | 's
   allowLlmProcessing?: boolean;
 }
 
+export type LlmContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string; detail?: 'low' | 'high' | 'original' | 'auto' } };
+
+export type LlmMessage = {
+  role: 'system' | 'user' | 'assistant';
+  content: string | LlmContentPart[];
+};
+
+export class LlmServiceError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = 'LlmServiceError';
+  }
+}
+
 function validateHttpsUrl(value: string, label: string): URL {
   let url: URL;
   try {
@@ -68,7 +84,7 @@ function buildLlmCompletionsUrl(baseUrl: string): string {
   return url.toString();
 }
 
-function createServiceRequestError(serviceName: string, status: number): Error {
+function createServiceRequestError(serviceName: string, status: number): LlmServiceError {
   const messages: Record<number, string> = {
     400: `${serviceName} 请求参数无效，请检查模型名称和接口兼容性`,
     401: `${serviceName} API Key 无效或已过期`,
@@ -79,9 +95,9 @@ function createServiceRequestError(serviceName: string, status: number): Error {
     422: `${serviceName} 请求参数不被服务支持`,
     429: `${serviceName} 额度不足或请求频率受限`,
   };
-  return new Error(messages[status] ?? (status >= 500
+  return new LlmServiceError(messages[status] ?? (status >= 500
     ? `${serviceName} 服务暂时不可用，请稍后重试`
-    : `${serviceName} 请求失败（HTTP ${status}）`));
+    : `${serviceName} 请求失败（HTTP ${status}）`), status);
 }
 
 export function validateUserApiKey(value: string, label: string): string {
@@ -104,7 +120,12 @@ export function validateUserLlmConfig(config: UserLlmConfig): UserLlmConfig {
     throw new Error('模型名称长度无效');
   }
   validateTimeout(config.timeoutMs);
-  return { ...config, baseUrl, model: config.model.trim() };
+  return {
+    ...config,
+    baseUrl,
+    model: config.model.trim(),
+    vision: { enabled: config.vision?.enabled === true },
+  };
 }
 
 async function postJson(
@@ -157,12 +178,16 @@ async function postJson(
 
 export async function requestLlmCompletion(
   config: UserLlmConfig,
-  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  messages: LlmMessage[],
   signal?: AbortSignal,
+  maxOutputTokens: number = MAX_LLM_OUTPUT_TOKENS,
 ): Promise<string> {
   const validated = validateUserLlmConfig(config);
   if (!validated.enabled) {
     throw new Error('LLM 服务未启用');
+  }
+  if (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 8_192) {
+    throw new Error('LLM 输出长度无效');
   }
   const savedApiKey = await getEndpointCredential('llm-api-key', validated.baseUrl);
   if (!savedApiKey) throw new Error('请先保存 LLM API Key');
@@ -170,7 +195,7 @@ export async function requestLlmCompletion(
   const result = await postJson(
     'LLM',
     buildLlmCompletionsUrl(validated.baseUrl),
-     { model: validated.model, messages, stream: false, max_tokens: MAX_LLM_OUTPUT_TOKENS },
+     { model: validated.model, messages, stream: false, max_tokens: maxOutputTokens },
     apiKey,
     validated.timeoutMs,
     signal,
@@ -213,7 +238,7 @@ function sanitizeLlmText(value: string, maxLength: number): string | undefined {
   return trimmed && trimmed.length <= maxLength ? trimmed : undefined;
 }
 
-function parseLlmTicketOrganization(content: string): LlmTicketOrganization {
+export function parseLlmTicketOrganization(content: string): LlmTicketOrganization {
   const json = content.trim().replace(/^```json\s*|\s*```$/g, '');
   let parsed: unknown;
   try {

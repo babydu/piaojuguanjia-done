@@ -16,9 +16,13 @@ jest.mock('@/services/backup/WebDavBackupService', () => ({ validateWebDavConfig
 jest.mock('@/services/ai/UserAiService', () => ({
   validateUserLlmConfig: jest.fn((value: unknown) => value),
 }), { virtual: true });
+jest.mock('@/services/security/PrivateStorageCryptoService', () => ({
+  cleanupLegacyPrivateTemporaryFiles: jest.fn(async () => undefined),
+}));
 jest.mock('./LocalTicketService', () => ({
   localTicketService: {
     initialize: jest.fn(),
+    getBaseDir: jest.fn(() => 'file:///documents/TicketManager'),
     updateSettings: jest.fn(),
     cleanExpiredTrash: jest.fn(),
     getSettings: jest.fn(),

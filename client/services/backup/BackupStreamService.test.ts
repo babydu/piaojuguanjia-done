@@ -11,6 +11,7 @@ import {
   BACKUP_STREAM_CHUNK_BYTES,
   BackupFileAdapter,
   BackupFileHandle,
+  BackupReaderReleaseRegistry,
   createBackupWriter,
   openBackupFile,
 } from './BackupStreamService';
@@ -676,5 +677,25 @@ describe('BackupStreamService', () => {
     await expect(reader.close()).rejects.toThrow('close unavailable');
     await expect(reader.close()).resolves.toBeUndefined();
     expect(file.closed).toBe(true);
+  });
+
+  it('关闭失败时保留 reader 实例，重试成功后返回同一来源', async () => {
+    const adapter = new MemoryAdapter();
+    const uri = '/retained-reader.tkb3';
+    const writer = await createBackupWriter(adapter, uri, undefined);
+    await writer.addText('manifest.json', '{}');
+    await writer.addText('data.json', '{}');
+    await writer.closeAndVerify();
+    const reader = await openBackupFile(adapter, uri);
+    const file = adapter.files.get(uri)!;
+    const close = file.handle!.close.bind(file.handle);
+    jest.spyOn(file.handle!, 'close').mockRejectedValueOnce(new Error('close unavailable')).mockImplementation(close);
+    const registry = new BackupReaderReleaseRegistry();
+
+    expect(await registry.release(reader, uri)).toBe(false);
+    expect(file.closed).toBe(false);
+    expect(await registry.retry()).toEqual([{ reader, sourceUri: uri }]);
+    expect(file.closed).toBe(true);
+    expect(await registry.retry()).toEqual([]);
   });
 });

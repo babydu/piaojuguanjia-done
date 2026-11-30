@@ -1,19 +1,19 @@
+import { useI18n } from '@/contexts/I18nProvider';
 import { View, Text, StyleSheet } from 'react-native';
 import { Link } from 'expo-router';
 import { useTheme } from '@/hooks/useTheme';
 import { Spacing } from '@/constants/theme';
 
 export default function NotFoundScreen() {
+  const { t } = useI18n();
   const { theme } = useTheme();
 
   return (
     <View style={[styles.container, { backgroundColor: theme.backgroundRoot }]}>
       <Text>
-        页面不存在
-      </Text>
+        {t("页面不存在")}</Text>
       <Link href="/" style={[styles.gohome]}>
-        返回首页
-      </Link>
+        {t("返回首页")}</Link>
     </View>
   );
 }

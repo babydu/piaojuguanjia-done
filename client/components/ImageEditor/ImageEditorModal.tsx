@@ -1,3 +1,4 @@
+import { useI18n } from '@/contexts/I18nProvider';
 import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import {
   View,
@@ -14,6 +15,7 @@ import {
 import Slider from '@react-native-community/slider';
 import { FontAwesome6 } from '@expo/vector-icons';
 import * as ImageManipulator from 'expo-image-manipulator';
+import * as FileSystem from 'expo-file-system/legacy';
 import { Image } from 'expo-image';
 import Animated, {
   useSharedValue,
@@ -57,11 +59,12 @@ export function ImageEditorModal({
   onSave,
   mode = 'ticket',
 }: ImageEditorModalProps) {
+  const { t } = useI18n();
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
 
   const [phase, setPhase] = useState<EditorPhase>('detecting');
-  const [processingText, setProcessingText] = useState('正在准备裁剪...');
+  const [processingText, setProcessingText] = useState(t("正在准备裁剪..."));
   const [currentUri, setCurrentUri] = useState(imageUri);
   const [originalUri, setOriginalUri] = useState(imageUri);
   const [enhancementBaseUri, setEnhancementBaseUri] = useState<string | null>(null);
@@ -70,6 +73,38 @@ export function ImageEditorModal({
   const imageSizeRef = useRef(imageSize);
   const originalImageSizeRef = useRef(imageSize);
   const [canvasSize, setCanvasSize] = useState({ width: SCREEN_WIDTH - 40, height: SCREEN_HEIGHT * 0.45 });
+
+  // 只跟踪本编辑器生成的缓存副本；用户传入的原图永远不加入清理集合。
+  const ownedTempUrisRef = useRef(new Set<string>());
+  const mountedRef = useRef(true);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const deleteOwnedTempUri = useCallback((uri: string) => {
+    if (!ownedTempUrisRef.current.delete(uri)) return;
+    void FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
+  }, []);
+  const rememberGeneratedUri = useCallback((uri: string, sourceUri: string) => {
+    if (uri !== sourceUri) ownedTempUrisRef.current.add(uri);
+    if (!mountedRef.current) deleteOwnedTempUri(uri);
+  }, [deleteOwnedTempUri]);
+  const cleanupOwnedTempUris = useCallback(async (keepUri?: string) => {
+    const uris = [...ownedTempUrisRef.current];
+    ownedTempUrisRef.current.clear();
+    await Promise.all(uris.filter(uri => uri !== keepUri).map(uri =>
+      FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined),
+    ));
+  }, []);
+  const handleClose = useCallback(() => {
+    void cleanupOwnedTempUris();
+    onCloseRef.current();
+  }, [cleanupOwnedTempUris]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      void cleanupOwnedTempUris();
+    };
+  }, [cleanupOwnedTempUris]);
 
   // 每个角点以原图像素保存，预览层只负责显示坐标映射。
   const [cropQuad, setCropQuad] = useState<PixelQuad>({
@@ -123,11 +158,11 @@ export function ImageEditorModal({
   // 本地编辑从默认边框开始，图片内容始终留在设备上。
   const detectEdgesInternal = useCallback(() => {
     setPhase('detecting');
-    setProcessingText('正在准备手动裁剪...');
+    setProcessingText(t("正在准备手动裁剪..."));
     const { width, height } = imageSizeRef.current;
     setCropQuad(createInsetCropQuad(width, height));
     setPhase('edge-confirm');
-  }, []);
+  }, [t]);
 
   // 重置缩放
   const resetZoom = useCallback(() => {
@@ -151,13 +186,14 @@ export function ImageEditorModal({
         let normalized: ImageManipulator.ImageResult | null = null;
         try {
           normalized = await normalizeImage(imageUri);
+          if (normalized) rememberGeneratedUri(normalized.uri, imageUri);
         } catch {
-          setProcessingText('无法读取图片尺寸');
+          if (active) setProcessingText(t("无法读取图片尺寸"));
         }
         if (!active) return;
         if (!normalized) {
-          Alert.alert('无法打开图片', '请重新选择图片后再编辑');
-          onClose();
+          Alert.alert(t("无法打开图片"), t("请重新选择图片后再编辑"));
+          handleClose();
           return;
         }
         setCurrentUri(normalized.uri);
@@ -167,7 +203,7 @@ export function ImageEditorModal({
       })();
     }
     return () => { active = false; };
-  }, [detectEdgesInternal, imageUri, normalizeImage, onClose, resetZoom, visible]);
+  }, [detectEdgesInternal, handleClose, imageUri, normalizeImage, rememberGeneratedUri, resetZoom, t, visible]);
 
   // 缩放动画样式 - 用于图片容器
   const zoomAnimatedStyle = useAnimatedStyle(() => ({
@@ -293,18 +329,20 @@ export function ImageEditorModal({
   // 确认边框
   const handleConfirmEdges = useCallback(async () => {
     setPhase('processing');
-    setProcessingText('正在透视矫正...');
-    let errorTitle = '裁剪失败';
+    setProcessingText(t("正在透视矫正..."));
+    let errorTitle = t("裁剪失败");
 
     try {
       const { width: imageWidth, height: imageHeight } = imageSizeRef.current;
-      if (imageWidth < 2 || imageHeight < 2) throw new Error('图片尺寸无效');
+      if (imageWidth < 2 || imageHeight < 2) throw new Error(t("图片尺寸无效"));
       if (!isValidPerspectiveQuad(cropQuad, imageWidth, imageHeight)) {
-        throw new Error('边框需要保持为不交叉的四边形');
+        throw new Error(t("边框需要保持为不交叉的四边形"));
       }
       if (mode === 'ticket' && canRectifyPerspectiveImage()) {
-        errorTitle = '透视矫正失败';
+        errorTitle = t("透视矫正失败");
         const baseResult = await rectifyPerspectiveImage(originalUri, cropQuad, imageWidth, imageHeight);
+        rememberGeneratedUri(baseResult.uri, originalUri);
+        if (!mountedRef.current) return;
         setEnhancementBaseUri(baseResult.uri);
         setEnhancementStrength(0);
         setCurrentUri(baseResult.uri);
@@ -317,17 +355,19 @@ export function ImageEditorModal({
           [{ crop: calculateCropBounds(cropQuad, imageWidth, imageHeight) }],
           { compress: 0.9, format: ImageManipulator.SaveFormat.JPEG },
       );
+      rememberGeneratedUri(result.uri, originalUri);
+      if (!mountedRef.current) return;
       setEnhancementBaseUri(null);
       setEnhancementStrength(0);
-      if (result.width < 2 || result.height < 2) throw new Error('裁剪输出尺寸异常');
+      if (result.width < 2 || result.height < 2) throw new Error(t("裁剪输出尺寸异常"));
       setCurrentUri(result.uri);
       applyImageDimensions(result.width, result.height);
       setPhase('editing');
     } catch (error) {
-      Alert.alert(errorTitle, getImageProcessingErrorMessage(error, '请调整边框后重试'));
+      Alert.alert(errorTitle, t(getImageProcessingErrorMessage(error, t("请调整边框后重试"))));
       setPhase('edge-confirm');
     }
-  }, [applyImageDimensions, cropQuad, mode, originalUri]);
+  }, [applyImageDimensions, cropQuad, mode, originalUri, rememberGeneratedUri, t]);
 
   const applyEnhancement = useCallback(async (strength: number) => {
     if (!enhancementBaseUri || mode !== 'ticket' || !canRectifyPerspectiveImage()) return;
@@ -339,17 +379,19 @@ export function ImageEditorModal({
       return;
     }
     setPhase('processing');
-    setProcessingText('正在调整票据增强...');
+    setProcessingText(t("正在调整票据增强..."));
     try {
       const result = await enhancePerspectiveImage(enhancementBaseUri, normalizedStrength);
+      rememberGeneratedUri(result.uri, enhancementBaseUri);
+      if (!mountedRef.current) return;
       setCurrentUri(result.uri);
       applyImageDimensions(result.width, result.height);
       setPhase('editing');
     } catch (error) {
-      Alert.alert('图片增强失败', getImageProcessingErrorMessage(error, '请降低增强幅度后重试'));
+      Alert.alert(t("图片增强失败"), t(getImageProcessingErrorMessage(error, t("请降低增强幅度后重试"))));
       setPhase('editing');
     }
-  }, [applyImageDimensions, enhancementBaseUri, mode]);
+  }, [applyImageDimensions, enhancementBaseUri, mode, rememberGeneratedUri, t]);
 
   const handleSkipEdgeConfirm = useCallback(() => {
     setEnhancementBaseUri(mode === 'ticket' && canRectifyPerspectiveImage() ? originalUri : null);
@@ -364,27 +406,31 @@ export function ImageEditorModal({
 
   const handleRotate90 = useCallback(async () => {
     setPhase('processing');
-    setProcessingText('正在旋转...');
+    setProcessingText(t("正在旋转..."));
     try {
       const result = await ImageManipulator.manipulateAsync(
         currentUri, [{ rotate: 90 }],
         { compress: 0.9, format: ImageManipulator.SaveFormat.JPEG }
       );
+      rememberGeneratedUri(result.uri, currentUri);
+      if (!mountedRef.current) return;
       if (enhancementBaseUri) {
         const baseResult = await ImageManipulator.manipulateAsync(
           enhancementBaseUri, [{ rotate: 90 }],
           { compress: 1, format: ImageManipulator.SaveFormat.JPEG },
         );
+        rememberGeneratedUri(baseResult.uri, enhancementBaseUri);
+        if (!mountedRef.current) return;
         setEnhancementBaseUri(baseResult.uri);
       }
       setCurrentUri(result.uri);
       applyImageDimensions(result.width, result.height);
     } catch {
-      Alert.alert('旋转失败', '请重试');
+      Alert.alert(t("旋转失败"), t("请重试"));
     } finally {
       setPhase('editing');
     }
-  }, [applyImageDimensions, currentUri, enhancementBaseUri]);
+  }, [applyImageDimensions, currentUri, enhancementBaseUri, rememberGeneratedUri, t]);
 
   const handleReset = useCallback(async () => {
     setCurrentUri(originalUri);
@@ -404,14 +450,14 @@ export function ImageEditorModal({
         <View style={styles.enhancementHeader}>
           <View style={styles.enhancementTitle}>
             <FontAwesome6 name="wand-magic-sparkles" size={14} color={theme.primary} />
-            <ThemedText variant="smallMedium" color={theme.textPrimary}>票据增强</ThemedText>
+            <ThemedText variant="smallMedium" color={theme.textPrimary}>{t("票据增强")}</ThemedText>
           </View>
           <ThemedText variant="caption" color={theme.textSecondary}>
-            {enhancementStrength === 0 ? '原图' : `${enhancementStrength}%`}
+            {enhancementStrength === 0 ? t("原图") : `${enhancementStrength}%`}
           </ThemedText>
         </View>
         <View style={styles.enhancementSliderRow}>
-          <ThemedText variant="caption" color={theme.textMuted}>原图</ThemedText>
+          <ThemedText variant="caption" color={theme.textMuted}>{t("原图")}</ThemedText>
           <Slider
             style={styles.enhancementSlider}
             minimumValue={0}
@@ -424,17 +470,17 @@ export function ImageEditorModal({
             disabled={!canApply}
             onValueChange={value => setEnhancementStrength(Math.round(value))}
             onSlidingComplete={value => { if (canApply) void applyEnhancement(value); }}
-            accessibilityLabel="票据增强幅度"
+            accessibilityLabel={t("票据增强幅度")}
           />
-          <ThemedText variant="caption" color={theme.textMuted}>加强</ThemedText>
+          <ThemedText variant="caption" color={theme.textMuted}>{t("加强")}</ThemedText>
         </View>
         <View style={styles.enhancementActions}>
           <Pressable onPress={() => { setEnhancementStrength(DEFAULT_ENHANCEMENT_STRENGTH); if (canApply) void applyEnhancement(DEFAULT_ENHANCEMENT_STRENGTH); }}>
-            <ThemedText variant="caption" color={theme.primary}>恢复推荐</ThemedText>
+            <ThemedText variant="caption" color={theme.primary}>{t("恢复推荐")}</ThemedText>
           </Pressable>
           {canApply && (
             <Pressable onPress={() => void applyEnhancement(0)}>
-              <ThemedText variant="caption" color={theme.textSecondary}>查看原图</ThemedText>
+              <ThemedText variant="caption" color={theme.textSecondary}>{t("查看原图")}</ThemedText>
             </Pressable>
           )}
         </View>
@@ -444,7 +490,7 @@ export function ImageEditorModal({
 
   const handleSave = useCallback(async () => {
     setPhase('processing');
-    setProcessingText('正在保存...');
+    setProcessingText(t("正在保存..."));
     try {
       // 优化：限制保存尺寸，避免后续 OCR 时内存溢出
       const result = await ImageManipulator.manipulateAsync(
@@ -452,14 +498,18 @@ export function ImageEditorModal({
         [{ resize: { width: 1280 } }],  // 限制最大宽度
         { compress: 0.75, format: ImageManipulator.SaveFormat.JPEG }  // 降低压缩质量
       );
+      rememberGeneratedUri(result.uri, currentUri);
+      if (!mountedRef.current) return;
+      // 最终图片交给父页面持有，不删除；其余中间缓存可安全清理。
+      ownedTempUrisRef.current.delete(result.uri);
       onSave(result.uri);
-      onClose();
+      handleClose();
     } catch {
-      Alert.alert('保存失败', '请重试');
+      Alert.alert(t("保存失败"), t("请重试"));
     } finally {
       setPhase('editing');
     }
-  }, [currentUri, onSave, onClose]);
+  }, [currentUri, handleClose, onSave, rememberGeneratedUri, t]);
 
   // 渲染四边形裁剪覆盖层
   const renderQuadOverlay = () => {
@@ -551,16 +601,16 @@ export function ImageEditorModal({
   };
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={phase === 'processing' ? undefined : onClose}>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={phase === 'processing' ? undefined : handleClose}>
       <View style={styles.modalOverlay}>
         <View style={styles.container}>
           {/* Header */}
           <View style={styles.header}>
-            <TouchableOpacity style={styles.closeBtn} onPress={onClose} disabled={phase === 'processing'} accessibilityLabel="关闭图片编辑器">
+            <TouchableOpacity style={styles.closeBtn} onPress={handleClose} disabled={phase === 'processing'} accessibilityLabel={t("关闭图片编辑器")}>
               <FontAwesome6 name="xmark" size={20} color={theme.textPrimary} />
             </TouchableOpacity>
             <ThemedText variant="h4" color={theme.textPrimary}>
-              {phase === 'edge-confirm' ? '调整票据边框' : '编辑图片'}
+              {phase === 'edge-confirm' ? t("调整票据边框") : t("编辑图片")}
             </ThemedText>
             <TouchableOpacity
               style={[styles.saveBtn, phase === 'processing' && styles.saveBtnDisabled]}
@@ -571,8 +621,7 @@ export function ImageEditorModal({
                 <ActivityIndicator size="small" color={theme.buttonPrimaryText} />
               ) : (
                 <ThemedText variant="smallMedium" color={phase === 'editing' ? theme.buttonPrimaryText : theme.textMuted}>
-                  完成
-                </ThemedText>
+                  {t("完成")}</ThemedText>
               )}
             </TouchableOpacity>
           </View>
@@ -615,8 +664,7 @@ export function ImageEditorModal({
           {phase === 'edge-confirm' && (
             <View style={styles.tipContainer}>
               <ThemedText variant="caption" color={theme.textMuted}>
-                拖动四个黄色圆点调整边框，保持四角顺序不交叉
-              </ThemedText>
+                {t("拖动四个黄色圆点调整边框，保持四角顺序不交叉")}</ThemedText>
             </View>
           )}
 
@@ -624,18 +672,18 @@ export function ImageEditorModal({
             <View style={styles.edgeConfirmBar}>
               <TouchableOpacity style={styles.edgeBtn} onPress={resetZoom}>
                 <FontAwesome6 name="magnifying-glass" size={16} color={theme.textSecondary} />
-                <ThemedText variant="small" color={theme.textSecondary}>重置视图</ThemedText>
+                <ThemedText variant="small" color={theme.textSecondary}>{t("重置视图")}</ThemedText>
               </TouchableOpacity>
               <TouchableOpacity style={styles.edgeBtn} onPress={handleResetEdges}>
                 <FontAwesome6 name="rotate-left" size={16} color={theme.textSecondary} />
-                <ThemedText variant="small" color={theme.textSecondary}>默认边框</ThemedText>
+                <ThemedText variant="small" color={theme.textSecondary}>{t("默认边框")}</ThemedText>
               </TouchableOpacity>
               <TouchableOpacity style={styles.edgeSkipBtn} onPress={handleSkipEdgeConfirm}>
-                <ThemedText variant="small" color={theme.textSecondary}>跳过</ThemedText>
+                <ThemedText variant="small" color={theme.textSecondary}>{t("跳过")}</ThemedText>
               </TouchableOpacity>
-              <Pressable style={styles.edgeConfirmBtn} onPress={handleConfirmEdges} accessibilityLabel="确认裁剪边框">
+              <Pressable style={styles.edgeConfirmBtn} onPress={handleConfirmEdges} accessibilityLabel={t("确认裁剪边框")}>
                 <FontAwesome6 name="check" size={16} color={theme.buttonPrimaryText} />
-                <ThemedText variant="smallMedium" color={theme.buttonPrimaryText}>确认</ThemedText>
+                <ThemedText variant="smallMedium" color={theme.buttonPrimaryText}>{t("确认")}</ThemedText>
               </Pressable>
             </View>
           )}
@@ -648,13 +696,13 @@ export function ImageEditorModal({
                 <View style={styles.toolIcon}>
                   <FontAwesome6 name="rotate-right" size={20} color={theme.primary} />
                 </View>
-                <ThemedText variant="small" color={theme.textPrimary}>旋转</ThemedText>
+                <ThemedText variant="small" color={theme.textPrimary}>{t("旋转")}</ThemedText>
               </TouchableOpacity>
               <TouchableOpacity style={styles.toolBtn} onPress={handleReset}>
                 <View style={[styles.toolIcon, { backgroundColor: theme.textMuted + '18' }]}>
                   <FontAwesome6 name="arrow-rotate-left" size={20} color={theme.textMuted} />
                 </View>
-                <ThemedText variant="small" color={theme.textPrimary}>重扫</ThemedText>
+                <ThemedText variant="small" color={theme.textPrimary}>{t("重扫")}</ThemedText>
               </TouchableOpacity>
               </View>
             </View>

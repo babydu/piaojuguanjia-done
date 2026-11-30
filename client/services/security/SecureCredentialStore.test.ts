@@ -6,7 +6,7 @@ jest.mock('expo-secure-store', () => {
     deleteItemAsync: jest.fn(async (key: string) => { store.delete(key); }),
     WHEN_UNLOCKED_THIS_DEVICE_ONLY: 1,
   };
-}, { virtual: true });
+});
 
 jest.mock('react-native', () => ({ Platform: { OS: 'android' } }), { virtual: true });
 

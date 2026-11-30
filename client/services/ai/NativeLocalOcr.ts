@@ -4,7 +4,8 @@ export type LocalOcrDetector = 'latin' | 'chinese';
 
 interface LocalMlKitOcrModule {
   getAvailableLanguages(): Promise<LocalOcrDetector[]>;
-  recognizeText(imageUri: string, detector: LocalOcrDetector): Promise<{ text: string }>;
+  recognizeText(imageUri: string, detector: LocalOcrDetector, requestId: string): Promise<{ text: string }>;
+  cancelRecognition(requestId: string): Promise<boolean>;
 }
 
 function getNativeOcrModule(): LocalMlKitOcrModule {
@@ -26,6 +27,12 @@ export function getAvailableLocalOcrLanguages(): Promise<LocalOcrDetector[]> {
 export function recognizeLocalOcrImage(
   imageUri: string,
   detector: LocalOcrDetector,
+  requestId: string,
 ): Promise<{ text: string }> {
-  return getNativeOcrModule().recognizeText(imageUri, detector);
+  return getNativeOcrModule().recognizeText(imageUri, detector, requestId);
+}
+
+/** 等待原生任务确认取消或完成；false 表示调用时已没有可取消的任务。 */
+export function cancelLocalOcrRecognition(requestId: string): Promise<boolean> {
+  return getNativeOcrModule().cancelRecognition(requestId);
 }

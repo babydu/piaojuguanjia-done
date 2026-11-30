@@ -1,3 +1,4 @@
+import { useI18n } from '@/contexts/I18nProvider';
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import {
   ScrollView,
@@ -26,6 +27,7 @@ interface Tag {
 }
 
 export default function TagsScreen() {
+  const { t } = useI18n();
   const { theme, isDark } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const router = useSafeRouter();
@@ -86,23 +88,23 @@ export default function TagsScreen() {
       if (await unifiedStorageService.deleteTag(tag.id)) {
         Toast.show({
           type: 'success',
-          text1: '删除成功',
-          text2: `标签"${tag.name}"已删除`,
+          text1: t("删除成功"),
+          text2: t("标签\"{name}\"已删除", { name: tag.name }),
         });
         fetchTags();
       } else {
         Toast.show({
           type: 'error',
-          text1: '删除失败',
-          text2: '请重试',
+          text1: t("删除失败"),
+          text2: t("请重试"),
         });
       }
     } catch (error) {
       console.error('删除标签失败:', error);
       Toast.show({
         type: 'error',
-        text1: '删除失败',
-        text2: '请重试',
+        text1: t("删除失败"),
+        text2: t("请重试"),
       });
     }
   };
@@ -111,7 +113,7 @@ export default function TagsScreen() {
     if (!tagName.trim()) {
       Toast.show({
         type: 'error',
-        text1: '标签名称不能为空',
+        text1: t("标签名称不能为空"),
       });
       return;
     }
@@ -124,21 +126,21 @@ export default function TagsScreen() {
         setModalVisible(false);
         Toast.show({
           type: 'success',
-          text1: editingTag ? '修改成功' : '创建成功',
+          text1: editingTag ? t("修改成功") : t("创建成功"),
         });
         fetchTags();
       } else {
         Toast.show({
           type: 'error',
-          text1: '保存失败',
+          text1: t("保存失败"),
         });
       }
     } catch (error) {
       console.error('保存标签失败:', error);
       Toast.show({
         type: 'error',
-        text1: '保存失败',
-        text2: '请重试',
+        text1: t("保存失败"),
+        text2: t("请重试"),
       });
     }
   };
@@ -166,7 +168,7 @@ export default function TagsScreen() {
     if (selectedTags.length < 2) {
       Toast.show({
         type: 'error',
-        text1: '请至少选择2个标签',
+        text1: t("请至少选择2个标签"),
       });
       return;
     }
@@ -178,12 +180,12 @@ export default function TagsScreen() {
     setIsMerging(true);
 
     try {
-      if (!await unifiedStorageService.mergeTags(sourceTagIds, targetTagId)) throw new Error('合并失败');
+      if (!await unifiedStorageService.mergeTags(sourceTagIds, targetTagId)) throw new Error(t("合并失败"));
 
       Toast.show({
         type: 'success',
-        text1: '合并成功',
-        text2: `已合并 ${sourceTagIds.length} 个标签`,
+        text1: t("合并成功"),
+        text2: t("已合并 {count} 个标签", { count: sourceTagIds.length }),
       });
       setMergeModalVisible(false);
       setIsSelectingMerge(false);
@@ -193,8 +195,8 @@ export default function TagsScreen() {
       console.error('合并标签失败:', error);
       Toast.show({
         type: 'error',
-        text1: '合并失败',
-        text2: '请重试',
+        text1: t("合并失败"),
+        text2: t("请重试"),
       });
     } finally {
       setIsMerging(false);
@@ -231,8 +233,7 @@ export default function TagsScreen() {
             {item.name}
           </ThemedText>
           <ThemedText variant="caption" color={theme.textMuted} style={styles.tagCount}>
-            {item.ticketCount} 张票据
-          </ThemedText>
+            {t("{count} 张票据", { count: item.ticketCount })}</ThemedText>
         </View>
         {!isSelectingMerge && (
           <View style={styles.tagActions}>
@@ -268,7 +269,7 @@ export default function TagsScreen() {
           />
         </TouchableOpacity>
         <ThemedText variant="h4" color={theme.textPrimary} style={styles.headerTitle}>
-          {isSelectingMerge ? '选择要合并的标签' : '标签管理'}
+          {isSelectingMerge ? t("选择要合并的标签") : t("标签管理")}
         </ThemedText>
         {isSelectingMerge ? (
           <TouchableOpacity 
@@ -280,14 +281,13 @@ export default function TagsScreen() {
               variant="smallMedium" 
               color={selectedTags.length >= 2 ? theme.buttonPrimaryText : theme.textMuted}
             >
-              合并({selectedTags.length})
+              {t("合并({count})", { count: selectedTags.length })}
             </ThemedText>
           </TouchableOpacity>
         ) : (
           <TouchableOpacity style={styles.addButton} onPress={handleAddTag}>
             <ThemedText variant="smallMedium" color={theme.buttonPrimaryText}>
-              新建
-            </ThemedText>
+              {t("新建")}</ThemedText>
           </TouchableOpacity>
         )}
       </View>
@@ -296,8 +296,7 @@ export default function TagsScreen() {
       {isSelectingMerge && (
         <View style={styles.mergeHint}>
           <ThemedText variant="small" color={theme.textSecondary}>
-            点击选择标签，长按可删除单个标签
-          </ThemedText>
+            {t("点击选择标签，长按可删除单个标签")}</ThemedText>
         </View>
       )}
 
@@ -306,8 +305,7 @@ export default function TagsScreen() {
         <TouchableOpacity style={styles.mergeStartButton} onPress={startMergeMode}>
           <FontAwesome6 name="code-merge" size={16} color={theme.primary} />
           <ThemedText variant="small" color={theme.primary} style={{ marginLeft: 8 }}>
-            合并标签
-          </ThemedText>
+            {t("合并标签")}</ThemedText>
         </TouchableOpacity>
       )}
 
@@ -324,8 +322,7 @@ export default function TagsScreen() {
             <View style={styles.emptyState}>
               <FontAwesome6 name="tags" size={64} color={theme.textMuted} />
               <ThemedText variant="body" color={theme.textMuted} style={styles.emptyStateText}>
-                暂无标签
-              </ThemedText>
+                {t("暂无标签")}</ThemedText>
             </View>
           )
         }
@@ -341,11 +338,11 @@ export default function TagsScreen() {
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
             <ThemedText variant="h4" color={theme.textPrimary} style={styles.modalTitle}>
-              {editingTag ? '编辑标签' : '新建标签'}
+              {editingTag ? t("编辑标签") : t("新建标签")}
             </ThemedText>
             <TextInput
               style={styles.modalInput}
-              placeholder="请输入标签名称"
+              placeholder={t("请输入标签名称")}
               placeholderTextColor={theme.textMuted}
               value={tagName}
               onChangeText={setTagName}
@@ -357,16 +354,14 @@ export default function TagsScreen() {
                 onPress={() => setModalVisible(false)}
               >
                 <ThemedText variant="body" color={theme.textPrimary}>
-                  取消
-                </ThemedText>
+                  {t("取消")}</ThemedText>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.modalButton, styles.confirmButton]}
                 onPress={handleSaveTag}
               >
                 <ThemedText variant="body" color={theme.buttonPrimaryText}>
-                  确定
-                </ThemedText>
+                  {t("确定")}</ThemedText>
               </TouchableOpacity>
             </View>
           </View>
@@ -383,11 +378,9 @@ export default function TagsScreen() {
         <View style={styles.modalOverlay}>
           <View style={styles.mergeModalContent}>
             <ThemedText variant="h4" color={theme.textPrimary} style={styles.modalTitle}>
-              选择目标标签
-            </ThemedText>
+              {t("选择目标标签")}</ThemedText>
             <ThemedText variant="small" color={theme.textMuted} style={{ marginBottom: 16 }}>
-              其他选中的标签将合并到此标签
-            </ThemedText>
+              {t("其他选中的标签将合并到此标签")}</ThemedText>
             
             <ScrollView style={styles.mergeList}>
               {selectedTagsData.map(tag => (
@@ -401,8 +394,7 @@ export default function TagsScreen() {
                     {tag.name}
                   </ThemedText>
                   <ThemedText variant="caption" color={theme.textMuted}>
-                    {tag.ticketCount} 张票据
-                  </ThemedText>
+                    {t("{count} 张票据", { count: tag.ticketCount })}</ThemedText>
                 </TouchableOpacity>
               ))}
             </ScrollView>
@@ -412,8 +404,7 @@ export default function TagsScreen() {
               onPress={() => setMergeModalVisible(false)}
             >
               <ThemedText variant="body" color={theme.textPrimary}>
-                取消
-              </ThemedText>
+                {t("取消")}</ThemedText>
             </TouchableOpacity>
           </View>
         </View>

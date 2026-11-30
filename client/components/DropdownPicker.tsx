@@ -1,3 +1,4 @@
+import { useI18n } from '@/contexts/I18nProvider';
 import React, { useState, useEffect } from 'react';
 import {
   AccessibilityInfo,
@@ -46,6 +47,8 @@ export function DropdownPicker({
   onCreate,
   theme,
 }: DropdownPickerProps) {
+  const { t } = useI18n();
+  const displayPlaceholder = t(placeholder);
   const [isOpen, setIsOpen] = useState(false);
   const [searchText, setSearchText] = useState('');
   const [isCreating, setIsCreating] = useState(false);
@@ -120,7 +123,7 @@ export function DropdownPicker({
                   style={styles.searchInput}
                   value={searchText}
                   onChangeText={setSearchText}
-                  placeholder="输入名称可新建..."
+                  placeholder={t("输入名称可新建...")}
                   placeholderTextColor={theme.textMuted}
                   autoFocus
                 />
@@ -130,7 +133,7 @@ export function DropdownPicker({
                     onPress={handleCreate}
                     disabled={isCreating}
                     accessibilityRole="button"
-                    accessibilityLabel="新建"
+                    accessibilityLabel={t("新建")}
                   >
                     <FontAwesome6 name="plus" size={12} color={theme.buttonPrimaryText} />
                   </PressableScale>
@@ -139,7 +142,7 @@ export function DropdownPicker({
             )}
             
             <FlatList
-              data={[{ id: null, name: placeholder }, ...filteredOptions]}
+              data={[{ id: null, name: displayPlaceholder }, ...filteredOptions]}
               keyExtractor={(item, index) => item.id || `placeholder-${index}`}
               renderItem={({ item }) => (
                 <PressableScale
@@ -164,8 +167,7 @@ export function DropdownPicker({
             {filteredOptions.length === 0 && searchText && !allowCreate && (
               <View style={styles.emptyHint}>
                 <ThemedText variant="small" color={theme.textMuted}>
-                  未找到匹配项
-                </ThemedText>
+                  {t("未找到匹配项")}</ThemedText>
               </View>
             )}
       </MotionModal>
@@ -189,6 +191,7 @@ export function FilterDropdown({
   onChange,
   theme,
 }: FilterDropdownProps) {
+  const { t } = useI18n();
   const [isOpen, setIsOpen] = useState(false);
   const selectedOption = options.find(opt => opt.id === value);
   
@@ -227,15 +230,15 @@ export function FilterDropdown({
             {/* 标题 */}
             <View style={styles.filterModalHeader}>
               <ThemedText variant="bodyMedium" color={theme.textPrimary}>
-                选择{placeholder}
+                {t("选择")}{placeholder}
               </ThemedText>
-              <PressableScale style={styles.modalClose} onPress={() => setIsOpen(false)} accessibilityRole="button" accessibilityLabel="关闭">
+              <PressableScale style={styles.modalClose} onPress={() => setIsOpen(false)} accessibilityRole="button" accessibilityLabel={t("关闭")}>
                 <FontAwesome6 name="xmark" size={16} color={theme.textMuted} />
               </PressableScale>
             </View>
             
             <FlatList
-              data={[{ id: null, name: '全部' }, ...options]}
+              data={[{ id: null, name: t("全部") }, ...options]}
               keyExtractor={(item, index) => item.id || `all-${index}`}
               renderItem={({ item }) => (
                 <PressableScale

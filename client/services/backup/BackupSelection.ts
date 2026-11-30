@@ -26,7 +26,10 @@ export function selectTicketsForBackup<T extends { id: string }>(
   });
 }
 
-/** 只为备份中实际包含的私密 ID 读取真实时间，避免无关锁定私密票阻断公开备份恢复。 */
+/**
+ * 恢复范围内的票据逐一读取真实元数据，避免陈旧索引时间覆盖较新的本地数据。
+ * 范围外票据仍只使用索引；串行读取可避免批量解密私密票造成内存峰值。
+ */
 export async function buildExistingTicketTimestampMap(
   index: TicketIndex,
   restoredIds: readonly string[],
@@ -35,11 +38,17 @@ export async function buildExistingTicketTimestampMap(
   const restoredIdSet = new Set(restoredIds);
   const result = new Map<string, { updatedAt: string }>();
   for (const item of index.tickets) {
-    const existingTicket = item.isPrivate && restoredIdSet.has(item.id) ? await getTicket(item.id) : null;
-    if (item.isPrivate && restoredIdSet.has(item.id) && !existingTicket) {
-      throw new Error(`无法读取现有私密票据: ${item.id}`);
+    if (!restoredIdSet.has(item.id)) {
+      result.set(item.id, { updatedAt: item.updatedAt || item.createdAt });
+      continue;
     }
-    result.set(item.id, { updatedAt: existingTicket?.updatedAt || item.updatedAt || item.createdAt });
+    const existingTicket = await getTicket(item.id);
+    if (!existingTicket) {
+      throw new Error(item.isPrivate
+        ? `无法读取现有私密票据: ${item.id}`
+        : `无法读取现有票据: ${item.id}`);
+    }
+    result.set(item.id, { updatedAt: existingTicket.updatedAt || item.updatedAt || item.createdAt });
   }
   return result;
 }

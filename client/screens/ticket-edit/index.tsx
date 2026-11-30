@@ -1,3 +1,4 @@
+import { useI18n } from '@/contexts/I18nProvider';
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   ScrollView,
@@ -27,6 +28,7 @@ import { unifiedStorageService } from '@/services/local-storage/UnifiedStorageSe
 import AppHeader from '@/components/AppHeader';
 import { DropdownPicker } from '@/components/DropdownPicker';
 import { Spacing, BorderRadius } from '@/constants/theme';
+import { COMMON_TAGS, getPresetTagLabel } from '@/constants/tags';
 import Toast from 'react-native-toast-message';
 import { createStyles } from './styles';
 import { getPrivacyPasswordStatus, verifyPrivacyPassword } from '@/services/security/PrivacyPasswordService';
@@ -35,7 +37,6 @@ import { parseLocalDate } from '@/utils/dateParser';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
 
-const COMMON_TAGS = ['证件', '门票', '车票', '发票', '收据', '合同', '证书', '其他'];
 
 interface Collection {
   id: string;
@@ -66,6 +67,7 @@ interface Ticket {
 }
 
 export default function TicketEditScreen() {
+  const { t, language } = useI18n();
   const { theme, isDark } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const router = useSafeRouter();
@@ -170,7 +172,7 @@ export default function TicketEditScreen() {
     const fetchData = async () => {
       if (!params.id) {
         setIsLoading(false);
-        Toast.show({ type: 'error', text1: '无法打开编辑页', text2: '缺少票据标识' });
+        Toast.show({ type: 'error', text1: t("无法打开编辑页"), text2: t("缺少票据标识") });
         goBack();
         return;
       }
@@ -236,7 +238,7 @@ export default function TicketEditScreen() {
             });
           }
         } else {
-          Toast.show({ type: 'error', text1: '票据不存在' });
+          Toast.show({ type: 'error', text1: t("票据不存在") });
           goBack();
           return;
         }
@@ -246,18 +248,18 @@ export default function TicketEditScreen() {
         setCollections(collectionsData.map(c => ({ id: c.id, name: c.name })));
       } catch (error) {
         console.error('加载数据失败:', error);
-        Toast.show({ type: 'error', text1: '加载失败', text2: '无法加载票据数据' });
+        Toast.show({ type: 'error', text1: t("加载失败"), text2: t("无法加载票据数据") });
       } finally {
         setIsLoading(false);
       }
     };
 
     fetchData();
-  }, [params.id, privacyVerified, goBack]);
+  }, [goBack, params.id, privacyVerified, t]);
 
   const handleVerifyPrivacy = async () => {
     if (!privacyPassword) {
-      Toast.show({ type: 'error', text1: '请输入隐私箱密码' });
+      Toast.show({ type: 'error', text1: t("请输入隐私箱密码") });
       return;
     }
 
@@ -265,13 +267,13 @@ export default function TicketEditScreen() {
     try {
       const status = await getPrivacyPasswordStatus();
       if (!status.hasPassword) {
-        Toast.show({ type: 'info', text1: '请先设置隐私箱密码' });
+        Toast.show({ type: 'info', text1: t("请先设置隐私箱密码") });
         router.replace('/privacy-password');
         return;
       }
       if (!(await verifyPrivacyPassword(privacyPassword))) {
         setPrivacyHint(status.hint);
-        Toast.show({ type: 'error', text1: '密码错误' });
+        Toast.show({ type: 'error', text1: t("密码错误") });
         return;
       }
       setPrivacyPassword('');
@@ -279,7 +281,7 @@ export default function TicketEditScreen() {
       unlockPrivacySession();
       setPrivacyVerified(true);
     } catch {
-      Toast.show({ type: 'error', text1: '无法验证隐私箱密码' });
+      Toast.show({ type: 'error', text1: t("无法验证隐私箱密码") });
     } finally {
       setIsPrivacyVerifying(false);
     }
@@ -302,7 +304,7 @@ export default function TicketEditScreen() {
     const tag = customTagInput.trim();
     if (!tag) return;
     if (selectedTags.includes(tag)) {
-      Toast.show({ type: 'info', text1: '标签已存在' });
+      Toast.show({ type: 'info', text1: t("标签已存在") });
       return;
     }
     setSelectedTags(prev => [...prev, tag]);
@@ -322,17 +324,17 @@ export default function TicketEditScreen() {
       const collectionsData = await unifiedStorageService.getCollections();
       setCollections(collectionsData.map(c => ({ id: c.id, name: c.name })));
       
-      Toast.show({ type: 'success', text1: '创建成功' });
+      Toast.show({ type: 'success', text1: t("创建成功") });
     } catch (error) {
       console.error('创建合集失败:', error);
-      Toast.show({ type: 'error', text1: '创建失败' });
+      Toast.show({ type: 'error', text1: t("创建失败") });
     }
   };
 
   // 保存票据
   const handleSave = async () => {
     if (!title.trim()) {
-      Toast.show({ type: 'error', text1: '请填写标题' });
+      Toast.show({ type: 'error', text1: t("请填写标题") });
       return;
     }
 
@@ -356,14 +358,14 @@ export default function TicketEditScreen() {
       );
 
       if (result) {
-        Toast.show({ type: 'success', text1: '保存成功', position: 'top' });
+        Toast.show({ type: 'success', text1: t("保存成功"), position: 'top' });
         setTimeout(() => router.back(), 500);
       } else {
-        Toast.show({ type: 'error', text1: '保存失败', text2: '票据不存在' });
+        Toast.show({ type: 'error', text1: t("保存失败"), text2: t("票据不存在") });
       }
     } catch (error) {
       console.error('保存失败:', error);
-      Toast.show({ type: 'error', text1: '保存失败' });
+      Toast.show({ type: 'error', text1: t("保存失败") });
     } finally {
       setIsSaving(false);
     }
@@ -405,7 +407,7 @@ export default function TicketEditScreen() {
   if (isLoading) {
     return (
       <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
-        <AppHeader showBack title="编辑票据" onBackPress={handleBackPress} />
+        <AppHeader showBack title={t("编辑票据")} onBackPress={handleBackPress} />
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color={theme.primary} />
         </View>
@@ -416,22 +418,21 @@ export default function TicketEditScreen() {
   if (requiresPrivacyVerification) {
     return (
       <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
-        <AppHeader showBack title="验证隐私箱" />
+        <AppHeader showBack title={t("验证隐私箱")} />
         <View style={[styles.loadingContainer, { paddingHorizontal: Spacing.lg }]}>
           <FontAwesome6 name="lock" size={36} color={theme.primary} />
           <ThemedText variant="bodyMedium" color={theme.textPrimary} style={{ marginTop: Spacing.md }}>
-            请输入隐私箱密码后编辑票据
-          </ThemedText>
+            {t("请输入隐私箱密码后编辑票据")}</ThemedText>
           {privacyHint && (
             <ThemedText variant="small" color={theme.textMuted} style={{ marginTop: Spacing.xs }}>
-              提示：{privacyHint}
+              {t("提示：")}{privacyHint}
             </ThemedText>
           )}
           <TextInput
             secureTextEntry
             value={privacyPassword}
             onChangeText={setPrivacyPassword}
-            placeholder="隐私箱密码"
+            placeholder={t("隐私箱密码")}
             placeholderTextColor={theme.textMuted}
             style={[styles.textInput, { alignSelf: 'stretch', marginTop: Spacing.lg }]}
             onSubmitEditing={handleVerifyPrivacy}
@@ -441,7 +442,7 @@ export default function TicketEditScreen() {
             onPress={handleVerifyPrivacy}
             disabled={isPrivacyVerifying}
           >
-            {isPrivacyVerifying ? <ActivityIndicator color={theme.buttonPrimaryText} /> : <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>验证</ThemedText>}
+            {isPrivacyVerifying ? <ActivityIndicator color={theme.buttonPrimaryText} /> : <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>{t("验证")}</ThemedText>}
           </TouchableOpacity>
         </View>
       </Screen>
@@ -450,7 +451,7 @@ export default function TicketEditScreen() {
 
   return (
     <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
-      <AppHeader showBack title="编辑票据" onBackPress={handleBackPress} />
+      <AppHeader showBack title={t("编辑票据")} onBackPress={handleBackPress} />
 
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
@@ -480,24 +481,24 @@ export default function TicketEditScreen() {
             <View style={styles.formSection}>
             {/* 标题 */}
             <View style={styles.inputGroup}>
-              <ThemedText variant="smallMedium" color={theme.textSecondary}>标题 *</ThemedText>
+              <ThemedText variant="smallMedium" color={theme.textSecondary}>{t("标题 *")}</ThemedText>
               <TextInput
                 style={styles.textInput}
                 value={title}
                 onChangeText={setTitle}
-                placeholder="请输入票据标题"
+                placeholder={t("请输入票据标题")}
                 placeholderTextColor={theme.textMuted}
               />
             </View>
 
             {/* 简介 */}
             <View style={styles.inputGroup}>
-              <ThemedText variant="smallMedium" color={theme.textSecondary}>简介</ThemedText>
+              <ThemedText variant="smallMedium" color={theme.textSecondary}>{t("简介")}</ThemedText>
               <TextInput
                 style={[styles.textInput, styles.textArea]}
                 value={summary}
                 onChangeText={setSummary}
-                placeholder="票据内容概述（可AI自动生成）"
+                placeholder={t("票据内容概述（可AI自动生成）")}
                 placeholderTextColor={theme.textMuted}
                 multiline
                 textAlignVertical="top"
@@ -506,7 +507,7 @@ export default function TicketEditScreen() {
 
             {/* 标签 - 预设 + 自定义 */}
             <View style={styles.inputGroup}>
-              <ThemedText variant="smallMedium" color={theme.textSecondary}>标签</ThemedText>
+              <ThemedText variant="smallMedium" color={theme.textSecondary}>{t("标签")}</ThemedText>
               
               {/* 已选标签 */}
               {selectedTags.length > 0 && (
@@ -517,7 +518,7 @@ export default function TicketEditScreen() {
                       style={styles.selectedTag}
                       onPress={() => toggleTag(tag)}
                     >
-                      <ThemedText variant="small" color={theme.primary}>{tag}</ThemedText>
+                      <ThemedText variant="small" color={theme.primary}>{getPresetTagLabel(tag, t)}</ThemedText>
                       <FontAwesome6 name="xmark" size={10} color={theme.primary} style={{ marginLeft: 4 }} />
                     </TouchableOpacity>
                   ))}
@@ -528,12 +529,12 @@ export default function TicketEditScreen() {
               <View style={styles.tagsRow}>
                 {COMMON_TAGS.map(tag => (
                   <TouchableOpacity
-                    key={tag}
-                    style={[styles.tagChip, selectedTags.includes(tag) && styles.tagChipSelected]}
-                    onPress={() => toggleTag(tag)}
+                    key={tag.id}
+                    style={[styles.tagChip, selectedTags.includes(tag.key) && styles.tagChipSelected]}
+                    onPress={() => toggleTag(tag.key)}
                   >
-                    <ThemedText variant="small" color={selectedTags.includes(tag) ? theme.buttonPrimaryText : theme.textSecondary}>
-                      {tag}
+                    <ThemedText variant="small" color={selectedTags.includes(tag.key) ? theme.buttonPrimaryText : theme.textSecondary}>
+                      {getPresetTagLabel(tag.key, t)}
                     </ThemedText>
                   </TouchableOpacity>
                 ))}
@@ -545,7 +546,7 @@ export default function TicketEditScreen() {
                   style={styles.customTagInput}
                   value={customTagInput}
                   onChangeText={setCustomTagInput}
-                  placeholder="输入自定义标签..."
+                  placeholder={t("输入自定义标签...")}
                   placeholderTextColor={theme.textMuted}
                   onSubmitEditing={addCustomTag}
                   returnKeyType="done"
@@ -562,12 +563,12 @@ export default function TicketEditScreen() {
 
             {/* 合集 - 下拉选择 */}
             <View style={styles.inputGroup}>
-              <ThemedText variant="smallMedium" color={theme.textSecondary}>合集</ThemedText>
+              <ThemedText variant="smallMedium" color={theme.textSecondary}>{t("合集")}</ThemedText>
               <DropdownPicker
-                label="合集"
+                label={t("合集")}
                 value={selectedCollection}
                 options={collections.map(c => ({ id: c.id, name: c.name }))}
-                placeholder="选择合集（可选）"
+                placeholder={t("选择合集（可选）")}
                 onChange={setSelectedCollection}
                 allowCreate
                 onCreate={handleCreateCollection}
@@ -577,14 +578,14 @@ export default function TicketEditScreen() {
 
             {/* 位置 */}
             <View style={styles.inputGroup}>
-              <ThemedText variant="smallMedium" color={theme.textSecondary}>位置</ThemedText>
+              <ThemedText variant="smallMedium" color={theme.textSecondary}>{t("位置")}</ThemedText>
               <View style={styles.inputWithIcon}>
                 <FontAwesome6 name="location-dot" size={14} color={theme.textMuted} style={styles.inputIcon} />
                 <TextInput
                   style={styles.textInputWithIcon}
                   value={location}
                   onChangeText={setLocation}
-                  placeholder="添加位置信息"
+                  placeholder={t("添加位置信息")}
                   placeholderTextColor={theme.textMuted}
                 />
               </View>
@@ -592,34 +593,34 @@ export default function TicketEditScreen() {
 
             {/* 票据日期 */}
             <View style={styles.inputGroup}>
-              <ThemedText variant="smallMedium" color={theme.textSecondary}>票据日期</ThemedText>
+              <ThemedText variant="smallMedium" color={theme.textSecondary}>{t("票据日期")}</ThemedText>
               <TouchableOpacity style={styles.pickerButton} onPress={() => setShowTicketDatePicker(true)}>
                 <FontAwesome6 name="calendar" size={14} color={theme.textMuted} style={styles.inputIcon} />
                 <ThemedText variant="body" color={ticketDate ? theme.textPrimary : theme.textMuted}>
-                  {ticketDate ? formatDate(ticketDate) : '选择票据日期（可选）'}
+                  {ticketDate ? formatDate(ticketDate) : t("选择票据日期（可选）")}
                 </ThemedText>
               </TouchableOpacity>
             </View>
 
             {/* 失效日期 */}
             <View style={styles.inputGroup}>
-              <ThemedText variant="smallMedium" color={theme.textSecondary}>失效日期</ThemedText>
+              <ThemedText variant="smallMedium" color={theme.textSecondary}>{t("失效日期")}</ThemedText>
               <TouchableOpacity style={styles.pickerButton} onPress={() => setShowExpiryDatePicker(true)}>
                 <FontAwesome6 name="clock" size={14} color={theme.textMuted} style={styles.inputIcon} />
                 <ThemedText variant="body" color={expiryDate ? theme.textPrimary : theme.textMuted}>
-                  {expiryDate ? formatDate(expiryDate) : '选择失效日期（可选）'}
+                  {expiryDate ? formatDate(expiryDate) : t("选择失效日期（可选）")}
                 </ThemedText>
               </TouchableOpacity>
             </View>
 
             {/* 备注 */}
             <View style={styles.inputGroup}>
-              <ThemedText variant="smallMedium" color={theme.textSecondary}>备注</ThemedText>
+              <ThemedText variant="smallMedium" color={theme.textSecondary}>{t("备注")}</ThemedText>
               <TextInput
                 style={[styles.textInput, styles.textArea]}
                 value={notes}
                 onChangeText={setNotes}
-                placeholder="添加备注信息..."
+                placeholder={t("添加备注信息...")}
                 placeholderTextColor={theme.textMuted}
                 multiline
                 textAlignVertical="top"
@@ -630,7 +631,7 @@ export default function TicketEditScreen() {
             <View style={styles.switchRow}>
               <View style={styles.switchLabel}>
                 <FontAwesome6 name="lock" size={14} color={theme.textSecondary} style={{ marginRight: Spacing.sm }} />
-                <ThemedText variant="body" color={theme.textPrimary}>设为私密</ThemedText>
+                <ThemedText variant="body" color={theme.textPrimary}>{t("设为私密")}</ThemedText>
               </View>
                <Switch
                  value={isPrivate}
@@ -653,8 +654,7 @@ export default function TicketEditScreen() {
               <>
                 <FontAwesome6 name="check" size={14} color={theme.buttonPrimaryText} />
                 <ThemedText variant="smallMedium" color={theme.buttonPrimaryText} style={{ marginLeft: Spacing.sm }}>
-                  保存
-                </ThemedText>
+                  {t("保存")}</ThemedText>
               </>
             )}
           </TouchableOpacity>
@@ -668,7 +668,7 @@ export default function TicketEditScreen() {
         onConfirm={(date) => { setTicketDate(date); setShowTicketDatePicker(false); }}
         onCancel={() => setShowTicketDatePicker(false)}
         display={Platform.OS === 'ios' ? 'inline' : 'default'}
-        locale="zh-CN"
+        locale={language === 'en' ? 'en-US' : language === 'zh-TW' ? 'zh-TW' : 'zh-CN'}
       />
       <DateTimePickerModal
         isVisible={showExpiryDatePicker}
@@ -676,7 +676,7 @@ export default function TicketEditScreen() {
         onConfirm={(date) => { setExpiryDate(date); setShowExpiryDatePicker(false); }}
         onCancel={() => setShowExpiryDatePicker(false)}
         display={Platform.OS === 'ios' ? 'inline' : 'default'}
-        locale="zh-CN"
+        locale={language === 'en' ? 'en-US' : language === 'zh-TW' ? 'zh-TW' : 'zh-CN'}
       />
 
       {/* 退出确认弹窗 */}
@@ -685,17 +685,15 @@ export default function TicketEditScreen() {
           <View style={styles.confirmModal}>
             <FontAwesome6 name="circle-exclamation" size={32} color={theme.warning} />
             <ThemedText variant="bodyMedium" color={theme.textPrimary} style={{ marginTop: Spacing.md }}>
-              有未保存的修改
-            </ThemedText>
+              {t("有未保存的修改")}</ThemedText>
             <ThemedText variant="small" color={theme.textMuted} style={{ marginTop: Spacing.xs, textAlign: 'center' }}>
-              确定要放弃修改吗？
-            </ThemedText>
+              {t("确定要放弃修改吗？")}</ThemedText>
             <View style={styles.confirmButtons}>
               <TouchableOpacity style={styles.confirmBtn} onPress={() => setShowExitConfirm(false)}>
-                <ThemedText variant="smallMedium" color={theme.textSecondary}>取消</ThemedText>
+                <ThemedText variant="smallMedium" color={theme.textSecondary}>{t("取消")}</ThemedText>
               </TouchableOpacity>
               <TouchableOpacity style={[styles.confirmBtn, styles.confirmBtnPrimary]} onPress={confirmExit}>
-                <ThemedText variant="smallMedium" color={theme.buttonPrimaryText}>放弃</ThemedText>
+                <ThemedText variant="smallMedium" color={theme.buttonPrimaryText}>{t("放弃")}</ThemedText>
               </TouchableOpacity>
             </View>
           </View>

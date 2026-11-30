@@ -5,6 +5,7 @@
 
 import pg, { Pool } from 'pg';
 import dotenv from 'dotenv';
+import { readFileSync } from 'fs';
 
 const { Pool: PgPool } = pg;
 
@@ -34,7 +35,7 @@ interface PostgresConfig {
   database: string;
   user: string;
   password: string;
-  ssl?: boolean | { rejectUnauthorized: boolean };
+  ssl?: boolean | { rejectUnauthorized: boolean; ca?: string };
 }
 
 // 加载环境变量
@@ -89,6 +90,16 @@ function getPostgresConfig(): PostgresConfig {
     console.warn('[PostgreSQL] 警告: 开发环境显式关闭了 TLS 证书校验');
   }
 
+  let ca: string | undefined;
+  const caFile = process.env.POSTGRES_SSL_CA_FILE;
+  if (sslEnabled && caFile) {
+    try {
+      ca = readFileSync(caFile, 'utf8');
+    } catch {
+      throw new Error(`[FATAL] 无法读取 PostgreSQL TLS CA 证书: ${caFile}`);
+    }
+  }
+
   console.log('[PostgreSQL] 使用自定义数据库配置');
   return {
     host,
@@ -96,7 +107,7 @@ function getPostgresConfig(): PostgresConfig {
     database,
     user,
     password,
-    ssl: sslEnabled ? { rejectUnauthorized: !developmentInsecureTls } : false,
+    ssl: sslEnabled ? { rejectUnauthorized: !developmentInsecureTls, ...(ca ? { ca } : {}) } : false,
   };
 }
 

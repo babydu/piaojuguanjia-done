@@ -9,6 +9,7 @@
  * - POSTGRES_USER: 用户名
  * - POSTGRES_PASSWORD: 密码
  * - POSTGRES_SSL: 是否启用SSL（true/false）
+ * - POSTGRES_SSL_CA_FILE: 私有 CA 证书路径（可选）
  */
 
 import { getPostgresClient, loadEnv as loadPgEnv } from './postgres-client.js';
