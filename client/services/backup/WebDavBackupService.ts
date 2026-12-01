@@ -211,6 +211,8 @@ async function putWebDavFile(
       },
       body,
       signal: controller.signal,
+      // Basic 凭据不得跟随重定向转发到其他主机。
+      redirect: 'error',
     });
     if (response.ok) return;
     if (response.status === 401 || response.status === 403) {
@@ -232,10 +234,12 @@ async function ensureWebDavDirectory(url: string, authorization: string): Promis
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS);
   try {
+    // 原生上传任务无法关闭重定向，因此先以拒绝跳转的 MKCOL 作为凭据外泄门禁。
     const response = await fetch(url, {
       method: 'MKCOL',
       headers: { Authorization: authorization },
       signal: controller.signal,
+      redirect: 'error',
     });
     if (response.ok || response.status === 405 || response.status === 409) {
       return;

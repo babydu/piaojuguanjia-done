@@ -163,6 +163,9 @@ export const createStyles = (theme: Theme) => {
     confirmButton: {
       backgroundColor: theme.primary,
     },
+    modalButtonDisabled: {
+      opacity: 0.6,
+    },
     mergeList: {
       maxHeight: 300,
     },

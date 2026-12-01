@@ -182,6 +182,8 @@ interface FilterDropdownProps {
   placeholder: string;
   onChange: (value: string | null) => void;
   theme: Theme;
+  /** 排序一类的单选筛选项没有“全部”语义，可隐藏该选项，避免回传 null。 */
+  showAllOption?: boolean;
 }
 
 export function FilterDropdown({
@@ -190,6 +192,7 @@ export function FilterDropdown({
   placeholder,
   onChange,
   theme,
+  showAllOption = true,
 }: FilterDropdownProps) {
   const { t } = useI18n();
   const [isOpen, setIsOpen] = useState(false);
@@ -238,7 +241,7 @@ export function FilterDropdown({
             </View>
             
             <FlatList
-              data={[{ id: null, name: t("全部") }, ...options]}
+              data={showAllOption ? [{ id: null, name: t("全部") }, ...options] : options}
               keyExtractor={(item, index) => item.id || `all-${index}`}
               renderItem={({ item }) => (
                 <PressableScale
@@ -248,6 +251,9 @@ export function FilterDropdown({
                   ]}
                   onPress={() => handleSelect(item.id)}
                   pressedScale={0.985}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: value === item.id }}
+                  accessibilityLabel={item.name}
                 >
                   <ThemedText 
                     variant="body" 

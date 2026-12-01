@@ -1011,7 +1011,7 @@ export default function TicketUploadScreen() {
 
           <View style={styles.imageRow}>
             {images.map((uri, index) => (
-              <View key={index} style={styles.imageWrapper}>
+              <View key={`${index}-${uri}`} style={styles.imageWrapper}>
                 <TouchableOpacity onPress={() => handleEditImage(index)}>
                   <Image source={{ uri }} style={styles.previewImage} contentFit="cover" />
                 </TouchableOpacity>
@@ -1257,7 +1257,7 @@ export default function TicketUploadScreen() {
           {tagNames.length > 0 && (
             <View style={styles.tagList}>
               {tagNames.map((tag, index) => (
-                <View key={index} style={styles.tagItem}>
+                <View key={`${tag}-${index}`} style={styles.tagItem}>
                   <ThemedText variant="small" color={theme.primary}>{getPresetTagLabel(tag, t)}</ThemedText>
                   <TouchableOpacity
                     onPress={() => handleRemoveTag(tag)}
@@ -1281,7 +1281,7 @@ export default function TicketUploadScreen() {
               </View>
               <View style={styles.suggestedTagsList}>
                 {suggestedTags.map((tag, index) => (
-                  <View key={index} style={styles.suggestedTagItem}>
+                  <View key={`${tag}-${index}`} style={styles.suggestedTagItem}>
                     <TouchableOpacity
                       style={styles.suggestedTagAdd}
                       onPress={() => handleAddSuggestedTag(tag)}
@@ -1353,10 +1353,12 @@ export default function TicketUploadScreen() {
             </View>
             <TouchableOpacity
               style={[styles.switch, isPrivate && styles.switchActive, (isOcrLoading || isOrganizing || isConfirmingVision) && { opacity: 0.5 }]}
-               onPress={() => setIsPrivate(current => {
-                isPrivateRef.current = !current;
-                return !current;
-               })}
+               onPress={() => {
+                // 状态更新函数可能被重复调用，ref 同步放在事件回调里保证只写一次。
+                const next = !isPrivate;
+                isPrivateRef.current = next;
+                setIsPrivate(next);
+               }}
               disabled={isOcrLoading || isOrganizing || isConfirmingVision}
               accessibilityRole="switch"
               accessibilityState={{ checked: isPrivate }}

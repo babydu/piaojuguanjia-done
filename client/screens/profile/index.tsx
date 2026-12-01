@@ -342,11 +342,14 @@ export default function ProfileScreen() {
                     style={[styles.presetItem, selected && styles.presetItemSelected]}
                     onPress={() => saveAvatar(value)}
                     disabled={isSavingAvatar}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    accessibilityLabel={t(preset.label)}
                   >
                     <View style={[styles.presetAvatar, { backgroundColor: `${preset.color}25` }]}>
                       <FontAwesome6 name={preset.icon as never} size={28} color={preset.color} />
                     </View>
-                    <ThemedText variant="caption" color={theme.textSecondary}>{preset.label}</ThemedText>
+                    <ThemedText variant="caption" color={theme.textSecondary}>{t(preset.label)}</ThemedText>
                   </TouchableOpacity>
                 );
               })}

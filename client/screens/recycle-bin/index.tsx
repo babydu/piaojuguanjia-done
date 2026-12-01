@@ -120,8 +120,10 @@ export default function RecycleBinScreen() {
   };
 
   // 格式化删除时间
-  const formatDeletedAt = (dateStr: string) => {
-    const date = new Date(dateStr);
+  const formatDeletedAt = (dateStr?: string) => {
+    const date = dateStr ? new Date(dateStr) : null;
+    // 旧数据可能缺少或带有非法时间戳，避免渲染出 Invalid Date。
+    if (!date || Number.isNaN(date.getTime())) return t("删除时间未知");
     const now = new Date();
     const diffDays = Math.floor((now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24));
     

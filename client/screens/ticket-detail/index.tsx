@@ -183,8 +183,22 @@ export default function TicketDetailScreen() {
   const router = useSafeRouter();
   const params = useSafeSearchParams<{ id: string }>();
   const ticketRequestRef = useRef(0);
+  const backTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tRef = useRef(t);
   tRef.current = t;
+
+  // 删除成功后延时返回，让用户看清 Toast；页面卸载时取消，避免重复 pop 掉上一层页面。
+  const scheduleBack = useCallback(() => {
+    if (backTimerRef.current) clearTimeout(backTimerRef.current);
+    backTimerRef.current = setTimeout(() => {
+      backTimerRef.current = null;
+      router.back();
+    }, 500);
+  }, [router]);
+
+  useEffect(() => () => {
+    if (backTimerRef.current) clearTimeout(backTimerRef.current);
+  }, []);
 
   const [ticket, setTicket] = useState<Ticket | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -382,7 +396,7 @@ export default function TicketDetailScreen() {
           text2: t("票据已移至回收站"),
           position: 'top'
         });
-        setTimeout(() => router.back(), 500);
+        scheduleBack();
       } else {
         Toast.show({ type: 'error', text1: t("删除失败"), text2: t("票据不存在") });
       }

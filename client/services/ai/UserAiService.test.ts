@@ -40,16 +40,22 @@ describe('requestLlmTicketOrganization', () => {
     await expect(requestLlmTicketOrganization(config, {})).rejects.toThrow('LLM 整理结果格式无效');
   });
 
-  it('私密票据未授权时阻止请求', async () => {
-    await expect(requestLlmTicketOrganization(config, { isPrivate: true, ocrText: '私密内容' })).rejects.toThrow('未授权');
+  it('任何私密票据都阻止请求，无法通过历史授权字段绕过', async () => {
+    await expect(requestLlmTicketOrganization(config, { isPrivate: true, ocrText: '私密内容' })).rejects.toThrow('私密票据禁止发送给');
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
-  it('仅向 LLM 发送文字字段和已有合集候选，不发送图片或授权字段', async () => {
+  it('携带 API Key 的请求禁止跟随重定向', async () => {
+    global.fetch = jest.fn().mockResolvedValue(jsonResponse({ choices: [{ message: { content: '{"title":"车票"}' } }] }));
+    await requestLlmTicketOrganization(config, { ocrText: '行程信息' });
+
+    const [, options] = (global.fetch as jest.Mock).mock.calls[0];
+    expect(options.redirect).toBe('error');
+  });
+
+  it('仅向 LLM 发送文字字段和已有合集候选，不发送图片或隐私标记', async () => {
     global.fetch = jest.fn().mockResolvedValue(jsonResponse({ choices: [{ message: { content: '{"title":"车票"}' } }] }));
     await requestLlmTicketOrganization(config, {
-      isPrivate: true,
-      allowLlmProcessing: true,
       ocrText: '行程信息',
       title: '票据',
       collectionCandidates: ['周末活动', '交通票据', '周末活动'],

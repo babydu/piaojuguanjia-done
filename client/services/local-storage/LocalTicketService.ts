@@ -2571,7 +2571,12 @@ export class LocalTicketService {
     const publicTagCounts = new Map<string, number>();
     for (const item of index.tickets) {
       if (item.isPrivate !== false) continue;
-      // 非私密索引不含敏感标签；按票读取元数据以获得权威标签统计。
+      if (item.tagRefs) {
+        // 公开票据索引已带稳定标签引用，直接计数，避免每张票据一次磁盘读取。
+        item.tagRefs.forEach(ref => publicTagCounts.set(ref.name, (publicTagCounts.get(ref.name) || 0) + 1));
+        continue;
+      }
+      // 旧索引缺少 tagRefs 时才按票读取元数据，以获得权威标签统计。
       const ticket = await this.getTicketInternal(item.id);
       ticket?.tags.forEach(name => publicTagCounts.set(name, (publicTagCounts.get(name) || 0) + 1));
     }
@@ -2887,14 +2892,18 @@ export class LocalTicketService {
       : index.tickets.filter(item => item.isPrivate === false);
 
     for (const item of candidates) {
-      // 检查标题
-      if (item.title.toLowerCase().includes(keywordLower)) {
-        if (item.isPrivate) {
-          const ticket = await this.getTicketInternal(item.id);
-          if (ticket) results.push(this.createTicketIndexItem(ticket, true));
-        } else {
+      // 标题和索引内的标签名可直接命中，避免为常见关键词逐张读取票据元数据文件。
+      const indexedHit = item.title.toLowerCase().includes(keywordLower)
+        || (item.tagRefs ?? []).some(ref => ref.name.toLowerCase().includes(keywordLower));
+
+      if (indexedHit) {
+        if (!item.isPrivate) {
           results.push(item);
+          continue;
         }
+        // 私密票据的索引项可能是待补全占位，命中后仍以密文元数据为准。
+        const privateTicket = await this.getTicketInternal(item.id);
+        if (privateTicket) results.push(this.createTicketIndexItem(privateTicket, true));
         continue;
       }
 

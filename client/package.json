@@ -1,6 +1,6 @@
 {
   "name": "ticketkeeper-app",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "description": "票夹管家 - 个人票据收藏App",
   "main": "expo-router/entry",
   "private": true,

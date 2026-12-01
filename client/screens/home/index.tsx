@@ -116,6 +116,8 @@ export default function HomeScreen() {
   const latestTicketRequestRef = useRef(0);
   const hasInitializedRef = useRef(false);
   const isFirstFocusRef = useRef(true); // 标记是否是首次获得焦点
+  const hasListDataRef = useRef(false); // 列表是否已有可展示的数据，用于区分首屏加载与静默刷新
+  const isRefreshingListRef = useRef(false); // 合并同一时刻来自焦点、前台、隐私事件的重复刷新
 
   // 加载基础数据（标签、合集）
   const loadBaseData = useCallback(async () => {
@@ -136,7 +138,9 @@ export default function HomeScreen() {
   const fetchTickets = useCallback(async (forceRefresh = false) => {
     const requestId = ++latestTicketRequestRef.current;
     setIsSearching(false);
-    setIsLoading(true);
+    // 列表已有数据时静默刷新，避免返回页面或切回前台时整屏闪成加载态。
+    const showLoading = !hasListDataRef.current;
+    if (showLoading) setIsLoading(true);
 
     try {
       // 使用统一存储服务获取票据索引
@@ -175,11 +179,12 @@ export default function HomeScreen() {
 
       if (requestId === latestTicketRequestRef.current) {
         setTickets(ticketsData);
+        hasListDataRef.current = true;
       }
     } catch (error) {
       console.error('获取票据列表失败:', error);
     } finally {
-      if (requestId === latestTicketRequestRef.current) {
+      if (requestId === latestTicketRequestRef.current && showLoading) {
         setIsLoading(false);
       }
     }
@@ -268,6 +273,33 @@ export default function HomeScreen() {
     fetchTickets();
   };
 
+  // 统一的“重新拉取当前视图”入口：搜索态下保持关键字生效，并合并
+  // 焦点、回前台、隐私解锁等多个来源在同一时刻触发的重复刷新。
+  // 依赖全部通过 ref 读取，保证 refreshList 自身恒定，避免 useFocusEffect 因回调变化重复触发。
+  const searchTextRef = useRef(searchText);
+  const listActionsRef = useRef({ fetchTickets, loadBaseData, handleSearch });
+  useEffect(() => {
+    searchTextRef.current = searchText;
+  }, [searchText]);
+  useEffect(() => {
+    listActionsRef.current = { fetchTickets, loadBaseData, handleSearch };
+  });
+
+  const refreshList = useCallback(async () => {
+    if (isRefreshingListRef.current) return;
+    isRefreshingListRef.current = true;
+    try {
+      const actions = listActionsRef.current;
+      if (searchTextRef.current.trim()) {
+        await actions.handleSearch();
+      } else {
+        await Promise.all([actions.loadBaseData(), actions.fetchTickets(true)]);
+      }
+    } finally {
+      isRefreshingListRef.current = false;
+    }
+  }, []);
+
   // 页面返回焦点时刷新数据（用于从其他页面返回的场景）
   useFocusEffect(
     useCallback(() => {
@@ -278,9 +310,8 @@ export default function HomeScreen() {
       }
 
       // 从其他页面返回，刷新数据
-      loadBaseData();
-      fetchTickets(true);
-    }, [loadBaseData, fetchTickets])
+      void refreshList();
+    }, [refreshList])
   );
 
   // 隐私会话 TTL 到期时清除已解锁数据，并让进行中的请求失效。
@@ -290,32 +321,33 @@ export default function HomeScreen() {
       setIsSearching(false);
       if (!unlocked) {
         setTickets([]);
+        hasListDataRef.current = false;
         setSelectMode(false);
         setSelectedIds(new Set());
         setShowActionMenu(false);
         setIsLoading(false);
       } else {
-        loadBaseData();
-        fetchTickets(true);
+        void refreshList();
       }
     });
     return unsubscribe;
-  }, [loadBaseData, fetchTickets]);
+  }, [refreshList]);
 
   // 隐私会话切后台即锁定：立刻清空列表并在回到前台时重新拉取，
   // 避免已解锁私密票据的标题残留在屏幕上
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'active') {
-        fetchTickets(true);
+        void refreshList();
       } else {
         setTickets([]);
+        hasListDataRef.current = false;
         setSelectMode(false);
         setSelectedIds(new Set());
       }
     });
     return () => subscription.remove();
-  }, [fetchTickets]);
+  }, [refreshList]);
 
   // 筛选条件变化时重新加载
   useEffect(() => {
@@ -340,15 +372,15 @@ export default function HomeScreen() {
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
     try {
-      // 刷新数据
-      await Promise.all([loadBaseData(), fetchTickets()]);
+      // 沿用当前视图（搜索态继续按关键字刷新）
+      await refreshList();
     } catch (error) {
       console.error('刷新失败:', error);
       Toast.show({ type: 'error', text1: t("刷新失败"), position: 'top' });
     } finally {
       setIsRefreshing(false);
     }
-  }, [fetchTickets, loadBaseData, t]);
+  }, [refreshList, t]);
 
   // 跳转到新建票据页面
   const handleNewTicket = () => {
@@ -369,11 +401,15 @@ export default function HomeScreen() {
 
   // 清除所有筛选
   const clearFilters = () => {
+    // 有筛选条件时，状态变化会由下方 useEffect 统一触发重新加载，此处再取一次会造成重复请求。
+    const hasActiveFilter = selectedTag !== null || selectedCollection !== null || sortBy !== 'newest';
     setSelectedTag(null);
     setSelectedCollection(null);
     setSortBy('newest');
     setSearchText('');
-    fetchTickets();
+    if (!hasActiveFilter) {
+      fetchTickets();
+    }
   };
 
   // 处理下拉菜单切换
@@ -385,7 +421,8 @@ export default function HomeScreen() {
   const handleFilterChange = (type: string, value: string | null) => {
     if (type === 'tag') setSelectedTag(value);
     else if (type === 'collection') setSelectedCollection(value);
-    else if (type === 'sort') setSortBy(value as 'newest' | 'oldest');
+    // 排序没有“全部”状态，收到空值时回到默认排序，避免非法 sortBy 传入存储层。
+    else if (type === 'sort') setSortBy(value === 'oldest' ? 'oldest' : 'newest');
     setOpenDropdown(null);
   };
 
@@ -739,6 +776,7 @@ export default function HomeScreen() {
                     { id: 'oldest', name: t("最早") },
                   ]}
                   placeholder={t("排序")}
+                  showAllOption={false}
                   onChange={(v) => handleFilterChange('sort', v)}
                   theme={theme}
                 />

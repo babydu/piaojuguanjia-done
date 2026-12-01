@@ -1525,9 +1525,12 @@ export default function BackupScreen() {
         {/* 操作按钮 */}
         <View style={styles.section}>
           <PressableScale
-            style={[styles.actionButton, exporting && styles.actionButtonDisabled]}
+            style={[styles.actionButton, (exporting || totalTickets === 0) && styles.actionButtonDisabled]}
             onPress={handleExportPress}
             disabled={exporting || totalTickets === 0}
+            accessibilityRole="button"
+            accessibilityLabel={t("立即备份")}
+            accessibilityState={{ disabled: exporting || totalTickets === 0, busy: exporting }}
           >
             {exporting ? (
               <View style={{ flexDirection: 'row', alignItems: 'center' }}>

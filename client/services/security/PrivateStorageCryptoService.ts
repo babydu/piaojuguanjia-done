@@ -104,6 +104,9 @@ export async function encryptFile(sourcePath: string, targetPath: string): Promi
   }
 }
 
+/** 解密失败时需要原样透传的诊断信息，其余异常统一归为文件损坏。 */
+const DECRYPT_PRESERVED_ERRORS = new Set(['隐私会话已锁定', '私密票据密钥不可用', '私密票据密钥无效']);
+
 export async function decryptFile(sourcePath: string, targetPath: string): Promise<void> {
   const generation = keyGeneration;
   const raw = await FileSystem.readAsStringAsync(sourcePath, { encoding: EncodingType.UTF8 });
@@ -134,7 +137,8 @@ export async function decryptFile(sourcePath: string, targetPath: string): Promi
       throw new Error('隐私会话已锁定');
     }
   } catch (error) {
-    if (error instanceof Error && error.message === '隐私会话已锁定') throw error;
+    // 会话锁定与密钥缺失/无效的处置方式与“文件损坏”不同（重解锁或重设隐私箱），保留原始诊断。
+    if (error instanceof Error && DECRYPT_PRESERVED_ERRORS.has(error.message)) throw error;
     throw new Error('私密票据文件已损坏');
   } finally {
     await FileSystem.deleteAsync(temporaryPath, { idempotent: true }).catch(() => undefined);

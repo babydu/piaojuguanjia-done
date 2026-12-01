@@ -7,6 +7,7 @@ import {
   Modal,
   TextInput,
   ActivityIndicator,
+  Alert,
   FlatList,
 } from 'react-native';
 import { FontAwesome6 } from '@expo/vector-icons';
@@ -43,6 +44,7 @@ export default function TagsScreen() {
   const [isSelectingMerge, setIsSelectingMerge] = useState(false);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [isMerging, setIsMerging] = useState(false);
+  const [isSavingTag, setIsSavingTag] = useState(false);
 
   const fetchTags = useCallback(async () => {
     setIsLoading(true);
@@ -83,7 +85,18 @@ export default function TagsScreen() {
     }
   };
 
-  const handleDeleteTag = async (tag: Tag) => {
+  const handleDeleteTag = (tag: Tag) => {
+    Alert.alert(
+      t("删除确认"),
+      t("确定要删除标签\"{name}\"吗？该标签将从 {count} 张票据上移除，票据本身不会删除。", { name: tag.name, count: tag.ticketCount }),
+      [
+        { text: t("取消"), style: 'cancel' },
+        { text: t("删除"), style: 'destructive', onPress: () => void deleteTag(tag) },
+      ]
+    );
+  };
+
+  const deleteTag = async (tag: Tag) => {
     try {
       if (await unifiedStorageService.deleteTag(tag.id)) {
         Toast.show({
@@ -110,6 +123,7 @@ export default function TagsScreen() {
   };
 
   const handleSaveTag = async () => {
+    if (isSavingTag) return;
     if (!tagName.trim()) {
       Toast.show({
         type: 'error',
@@ -118,6 +132,7 @@ export default function TagsScreen() {
       return;
     }
 
+    setIsSavingTag(true);
     try {
       const saved = editingTag
         ? await unifiedStorageService.renameTag(editingTag.id, tagName.trim())
@@ -142,6 +157,8 @@ export default function TagsScreen() {
         text1: t("保存失败"),
         text2: t("请重试"),
       });
+    } finally {
+      setIsSavingTag(false);
     }
   };
 
@@ -220,6 +237,9 @@ export default function TagsScreen() {
           }
         }}
         delayLongPress={500}
+        accessibilityRole={isSelectingMerge ? 'checkbox' : 'button'}
+        accessibilityState={isSelectingMerge ? { selected: isSelected } : undefined}
+        accessibilityLabel={t("{name}，{count} 张票据", { name: item.name, count: item.ticketCount })}
       >
         <View style={styles.tagInfo}>
           {isSelectingMerge && (
@@ -237,10 +257,20 @@ export default function TagsScreen() {
         </View>
         {!isSelectingMerge && (
           <View style={styles.tagActions}>
-            <TouchableOpacity style={styles.actionButton} onPress={() => handleEditTag(item)}>
+            <TouchableOpacity
+              style={styles.actionButton}
+              onPress={() => handleEditTag(item)}
+              accessibilityRole="button"
+              accessibilityLabel={t("编辑标签")}
+            >
               <FontAwesome6 name="pen" size={16} color={theme.primary} />
             </TouchableOpacity>
-            <TouchableOpacity style={styles.actionButton} onPress={() => handleDeleteTag(item)}>
+            <TouchableOpacity
+              style={styles.actionButton}
+              onPress={() => handleDeleteTag(item)}
+              accessibilityRole="button"
+              accessibilityLabel={t("删除标签")}
+            >
               <FontAwesome6 name="trash" size={16} color={theme.error} />
             </TouchableOpacity>
           </View>
@@ -258,8 +288,10 @@ export default function TagsScreen() {
     >
       {/* Header */}
       <View style={styles.header}>
-        <TouchableOpacity 
-          style={styles.backButton} 
+        <TouchableOpacity
+          style={styles.backButton}
+          accessibilityRole="button"
+          accessibilityLabel={isSelectingMerge ? t("取消") : t("返回")}
           onPress={isSelectingMerge ? cancelMergeMode : () => router.back()}
         >
           <FontAwesome6 
@@ -296,7 +328,7 @@ export default function TagsScreen() {
       {isSelectingMerge && (
         <View style={styles.mergeHint}>
           <ThemedText variant="small" color={theme.textSecondary}>
-            {t("点击选择标签，长按可删除单个标签")}</ThemedText>
+            {t("点击选择要合并的标签，至少选择 2 个")}</ThemedText>
         </View>
       )}
 
@@ -357,11 +389,16 @@ export default function TagsScreen() {
                   {t("取消")}</ThemedText>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.modalButton, styles.confirmButton]}
+                style={[styles.modalButton, styles.confirmButton, isSavingTag && styles.modalButtonDisabled]}
                 onPress={handleSaveTag}
+                disabled={isSavingTag}
               >
-                <ThemedText variant="body" color={theme.buttonPrimaryText}>
-                  {t("确定")}</ThemedText>
+                {isSavingTag ? (
+                  <ActivityIndicator size="small" color={theme.buttonPrimaryText} />
+                ) : (
+                  <ThemedText variant="body" color={theme.buttonPrimaryText}>
+                    {t("确定")}</ThemedText>
+                )}
               </TouchableOpacity>
             </View>
           </View>

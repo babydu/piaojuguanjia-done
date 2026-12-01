@@ -226,7 +226,7 @@ publish/                 应用商店上架用隐私政策/用户协议静态页
 
 **`NativeLocalOcr`**（31 行）：Android `LocalMlKitOcrModule` 的类型化封装；非 Android 平台抛中文错误。原生模块由 `patch-rn-mlkit-ocr.cjs` 在原生构建前显式改写（纯文本结果、recognizer 防泄漏、1600px 降采样防 OOM）；依赖安装不再执行该脚本或自动安装依赖。
 
-**`UserAiService`**（302 行）：OpenAI 兼容 `/chat/completions`。输入裁剪（ocrText 6000 / 标题 500 / 摘要 2000 / notes 4000 / 标签 20 / 合集候选 50）；私密票据必须 `allowLlmProcessing === true`；输出清洗拒绝控制字符，合集名白名单二次校验；双层超时 + 64KB 响应上限；`max_tokens: 2048`。
+**`UserAiService`**：OpenAI 兼容 `/chat/completions`。输入裁剪（ocrText 6000 / 标题 500 / 摘要 2000 / notes 4000 / 标签 20 / 合集候选 50）；私密票据一律拒绝发送，历史遗留的 `allowLlmProcessing` 字段不再具备放行能力；带 API Key 的请求 `redirect: 'error'`，凭据不会随重定向外泄；输出清洗拒绝控制字符，合集名白名单二次校验；双层超时 + 64KB 响应上限；`max_tokens: 2048`。
 
 **`LocalTagSuggester`**（34 行）：纯本地标签推荐，按词边界/包含匹配打分，上限 5 个。
 
@@ -392,6 +392,8 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 2026-11-27 v1.0.2 实测：客户端 TypeScript 0 错误，ESLint 0 错误 / 0 警告，Jest 18 套件 / 110 用例全部通过；Web 生产导出通过（1468 个模块、37 个资源）；frozen lockfile 安装通过。服务端 typecheck/build 通过，常规测试 23 通过、1 个 PostgreSQL 集成用例跳过（未配置测试库时），发布布局 9/9。Android Release 使用正式 keystore 构建成功，`aapt` 确认为 `versionCode=3`、`versionName=1.0.2`，`apksigner` 验证 v2/v3 签名有效；APK 52,658,964 字节（约 50.2 MiB），SHA-256 `8df804ea335d3c9a30a8c2fce34db73b7b85ed01b119a39c05f55ef2c93a2eb9`，包含 `libexpo-sqlite.so`，未包含已移除依赖的原生库。无连接 Android 设备，未执行真机安装与运行 smoke。
 
 2026-11-28 L17 + P4 最终复盘实测：客户端 TypeScript 0 错误，ESLint 0 错误 / 0 警告，Jest 21 套件 / 181 用例全部通过；Web 生产导出通过（1479 个模块、37 个资源）。Android Release 使用正式 keystore 重建成功，`aapt` 确认为 `versionCode=3`、`versionName=1.0.2`、`arm64-v8a`，`apksigner` 验证 v2/v3 签名有效；APK 52,703,380 字节（约 50.26 MiB），SHA-256 `2cefeb2e105f635cb3c994145b397d4a45d54bf54757a17ad33ccb6d96455bbf`，ZIP 完整性检查通过，包含 `libexpo-sqlite.so` 与 `libhermes.so`。证书 SHA-256 与上一正式版一致。未连接 Android 设备，未执行真机安装与运行 smoke。
+
+2026-12-01 v1.0.13 全量复审实测：客户端 TypeScript 0 错误，ESLint 0 错误 / 0 警告，Jest 42 套件 / 339 用例全部通过（新增隐私会话过期读取用例），`git diff --check` 干净。Android Release 使用正式 keystore 构建成功，`aapt` 确认为 `versionCode=14`、`versionName=1.0.13`、`sdkVersion=24`、`targetSdkVersion=36`、仅含 26 个 `arm64-v8a` 原生库，Hermes 包内已确认包含本轮新增文案与代码；`apksigner` 验证 v2/v3 签名有效，证书 SHA-256 与上一正式版一致。APK 52,908,514 字节（约 50.46 MiB），SHA-256 `656ccc06fb6d5b72df6c31ca37962c938d04437e03de11fe18993c54a8a38bf7`。未连接 Android 设备，真机安装与运行 smoke 仍待人工验收。
 
 ### 10.2 测试覆盖
 
@@ -624,6 +626,23 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 - 归档 `closeAndVerify` 首次关闭失败可重试，成功后保留已验证标志；后续 `getInfo`、大小校验或分享失败不再删除完整备份，并明确提示重试。浏览器 ObjectURL 延迟 60 秒撤销。
 - 历史兼容：恢复票据、图片、合集和标签时有界保留旧云字段；本地图片与合集编辑不再篡改历史云标记。清洗拒绝超长/畸形值并规范时间，不触发任何云端行为。
 - 新增流式归档、加密认证、边界校验、内存适配器、原生句柄、关闭失败重试、WebDAV、浏览器下载与历史云字段回归测试；TypeScript、ESLint、21 套件 / 181 用例及 Web 导出通过。Android Release 构建与静态签名验证通过；真机大文件 smoke 仍待连接设备验收。
+
+### 11.15 全量复审与交互加固（2026-12-01，v1.0.13）
+
+本轮以“安全边界 → 性能路径 → 交互一致性”的顺序重新审查客户端与发布链，只改动审查确认成立的问题，逐项回归。
+
+- 隐私边界收口：`UserAiService` 删除 `LlmTicketInput.allowLlmProcessing` 放行分支，私密票据一律抛错，历史遗留字段不再具备绕过能力；模型层仍保留该持久化字段以兼容旧数据，但读取路径不再解释它。云端多模态的 `recognizeTicketWithCloudVision` 本已无条件拦截，两条链路共用 `postJson`。
+- 凭据随重定向外泄的防护：LLM 请求与 WebDAV（含 Basic 凭据、MKCOL 前置探测）统一 `redirect: 'error'`；连接失败提示收敛为“检查网络与 API 根地址”，不回显 URL 与凭据。
+- 隐私会话读取路径不再同步改写状态：`isPrivacySessionUnlocked()` 过期时只报告“已锁定”，补锁通过 `scheduleDeferredLock()` 延后到下一个宏任务，避免在票据遍历中途触发监听器与私密缓存清理；有效期内滚动续期行为保持原设计并补测。
+- 私密图片解密错误分级：会话锁定、密钥不可用/无效原样透传，其余异常归为“私密票据文件已损坏”，避免把需要重解锁或重设隐私箱的情形误导为文件损坏。
+- 备份加解密主线程让出：每 16 帧插入一次宏任务 yield，并引入单帧明文缓存（锁定/清理时归零），大体积备份与恢复不再长时间阻塞 JS 线程。
+- 索引快路径：`getTagsInternal` 在隐私会话锁定时直接统计公开票据索引的 `tagRefs`，不再逐张读取票据文件；仅在旧索引缺少 `tagRefs` 时回退按票读取。`searchTicketsInternal` 对标题与标签名命中的公开票据走索引快路径，私密命中仍解密元数据并以存在性判断替代强转。
+- 交互一致性：标签、合集删除增加 `Alert` 二次确认；保存标签/合集增加 `isSaving` 单飞与禁用态；Android 上被原生 Modal 遮挡的弹窗校验改用 Toast；合并标签提示文案改为与实际交互一致。
+- 首页刷新链路：`refreshList` 统一焦点返回、回前台、隐私解锁三个入口，合并同刻重复请求并在搜索态沿用关键字；列表已有数据时静默刷新，消除整屏加载闪烁；`clearFilters` 不再与筛选副作用重复取数；排序下拉隐藏无意义的“全部”项，避免回传 `null` 造成非法 `sortBy`。
+- 页面生命周期：票据编辑与详情的延时 `router.back()` 改为可取消的 `scheduleBack()` 并在卸载时清理，避免已在上一层时再弹掉一个页面；票据上传页隐私开关不再在状态更新函数内写 ref；回收站非法时间戳显示“删除时间未知”；用户协议中的 `&quot;` 实体改为正常引号；隐私箱在会话仍有效时直接复用而不重复索要密码；备份入口按钮按实际禁用状态呈现。
+- 无障碍与多语言：标签行、下拉选项、头像选择、备份按钮补齐 `accessibilityRole` / `accessibilityState` / `accessibilityLabel`；预设头像名与新增提示进入 `en.ts` / `zh-TW.ts`，翻译完整性测试同步通过。
+- 刻意保留并说明理由：备份导出仍在全局独占锁内完成系统分享（用户明确要求的约束）；切后台清空未保存的私密编辑属于隐私要求；旧 v1/v2 备份的 zip 膨胀面保留为 P2（真正的修复需要流式解压，在 Hermes 上不可靠），后续考虑直接停用旧格式；`jszip@3.10.1` 原型污染通告不在本补丁版本迁移到 fflate；读取路径的旧私密迁移写入仍留在 `withMutation` 之外以避免重入死锁；服务端项（共享 IP 限流桶、反馈 `contact` 开放转发、隐私密码改密未限流、`maskEnvValue` 部分回显、`collections.ts` N+2 参数、`/ocr/status` 与 `/auth/fusion/status` 未鉴权）只在 `SYNC_MODE=cloud` 的可选部署下生效，发布客户端强制 `storageMode: 'local-only'`，另行处置。
+- 验证：客户端 TypeScript 0 错误、ESLint 0 错误 / 0 警告、Jest 42 套件 / 339 用例全部通过（新增隐私会话过期读取用例）；`git diff --check` 干净。
 
 ---
 

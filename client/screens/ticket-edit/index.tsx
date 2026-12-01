@@ -139,12 +139,23 @@ export default function TicketEditScreen() {
   }, [isPrivate]);
 
   const isPrivateRef = useRef(false);
+  const backTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     isPrivateRef.current = isPrivate;
   }, [isPrivate]);
 
+  // 保存成功后延时返回，让用户看清 Toast；若页面已卸载或用户已手动返回则取消。
+  const scheduleBack = useCallback(() => {
+    if (backTimerRef.current) clearTimeout(backTimerRef.current);
+    backTimerRef.current = setTimeout(() => {
+      backTimerRef.current = null;
+      router.back();
+    }, 500);
+  }, [router]);
+
   useEffect(() => {
     return () => {
+      if (backTimerRef.current) clearTimeout(backTimerRef.current);
       if (isPrivateRef.current) {
         unifiedStorageService.clearPrivateImageCache().catch(() => {});
       }
@@ -359,7 +370,7 @@ export default function TicketEditScreen() {
 
       if (result) {
         Toast.show({ type: 'success', text1: t("保存成功"), position: 'top' });
-        setTimeout(() => router.back(), 500);
+        scheduleBack();
       } else {
         Toast.show({ type: 'error', text1: t("保存失败"), text2: t("票据不存在") });
       }

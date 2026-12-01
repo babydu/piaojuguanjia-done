@@ -20,10 +20,10 @@ export default function UserAgreementScreen() {
           {t("生效日期：2026-08-24")}{'\n'}{t("更新日期：2026-11-30")}</ThemedText>
 
         <ThemedText variant="body" color={theme.textPrimary} style={styles.intro}>
-          {t("欢迎使用票据管理App（以下简称&quot;本服务&quot;）。在使用本服务前，请您认真阅读并充分理解本协议全部内容。您实际使用本服务，即表示您已阅读、理解并同意受本协议约束。")}</ThemedText>
+          {t("欢迎使用票据管理App（以下简称\"本服务\"）。在使用本服务前，请您认真阅读并充分理解本协议全部内容。您实际使用本服务，即表示您已阅读、理解并同意受本协议约束。")}</ThemedText>
 
         <Section title={t("1. 协议范围与签约主体")} theme={theme} styles={styles}>
-          <ThemedText variant="body" color={theme.textSecondary}>{t("1.1 本协议由您与本服务运营方（以下简称&quot;我们&quot;）之间订立。")}</ThemedText>
+          <ThemedText variant="body" color={theme.textSecondary}>{t("1.1 本协议由您与本服务运营方（以下简称\"我们\"）之间订立。")}</ThemedText>
           <ThemedText variant="body" color={theme.textSecondary}>{t("1.2 本协议适用于本服务的使用、票据管理、备份恢复等功能。")}</ThemedText>
         </Section>
 
@@ -63,7 +63,7 @@ export default function UserAgreementScreen() {
         </Section>
 
         <Section title={t("8. 联系方式")} theme={theme} styles={styles}>
-          <ThemedText variant="body" color={theme.textSecondary}>{t("如您对本协议有疑问，可通过&quot;设置-意见反馈&quot;联系我们。")}</ThemedText>
+          <ThemedText variant="body" color={theme.textSecondary}>{t("如您对本协议有疑问，可通过\"设置-意见反馈\"联系我们。")}</ThemedText>
         </Section>
 
         <View style={styles.footer} />

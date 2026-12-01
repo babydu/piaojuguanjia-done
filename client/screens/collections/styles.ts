@@ -112,6 +112,9 @@ export const createStyles = (theme: Theme) => {
     confirmButton: {
       backgroundColor: theme.primary,
     },
+    confirmButtonDisabled: {
+      opacity: 0.6,
+    },
     cancelButtonText: {
       color: theme.textPrimary,
     },

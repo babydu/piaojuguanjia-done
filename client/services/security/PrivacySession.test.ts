@@ -12,6 +12,8 @@ import {
   unlockPrivacySession,
 } from './PrivacySession';
 
+const PRIVACY_SESSION_TTL_MS = 5 * 60 * 1000;
+
 describe('PrivacySession', () => {
   beforeEach(() => {
     lockPrivacySession();
@@ -62,6 +64,30 @@ describe('PrivacySession', () => {
     jest.advanceTimersByTime(5 * 60 * 1000 + 1);
     expect(isPrivacySessionUnlocked()).toBe(false);
     jest.useRealTimers();
+  });
+
+  it('过期读取不会同步改写会话状态，补锁延后到下一个宏任务', async () => {
+    const listener = jest.fn();
+    const unsubscribe = subscribePrivacySession(listener);
+    const realNow = Date.now;
+    const start = 1_700_000_000_000;
+    try {
+      Date.now = () => start;
+      unlockPrivacySession();
+      expect(listener).toHaveBeenLastCalledWith(true);
+
+      // 自动锁定定时器依赖真实时钟，尚未触发；此处模拟系统时间已过 TTL。
+      Date.now = () => start + PRIVACY_SESSION_TTL_MS + 1;
+      expect(isPrivacySessionUnlocked()).toBe(false);
+      // 读取路径不得同步触发监听器，否则会在票据遍历中途清理私密缓存。
+      expect(listener).toHaveBeenLastCalledWith(true);
+
+      await new Promise<void>(resolve => { setTimeout(resolve, 0); });
+      expect(listener).toHaveBeenLastCalledWith(false);
+    } finally {
+      Date.now = realNow;
+      unsubscribe();
+    }
   });
 
   it('锁定时通知订阅者并清理私密缓存', async () => {

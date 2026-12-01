@@ -219,6 +219,18 @@ async function report(options: BackupStreamOptions | undefined, progress: Backup
   await options?.onProgress?.(progress);
 }
 
+/**
+ * 原生文件适配器是同步 IO，连续 await 只会形成微任务链；每处理若干帧主动让出宏任务，
+ * 让独占操作期间的进度界面能够重绘，避免大备份看起来像应用卡死。
+ */
+const UI_YIELD_FRAMES = 16;
+
+function yieldEvery(framesProcessed: number): Promise<void> {
+  return framesProcessed % UI_YIELD_FRAMES === 0
+    ? new Promise(resolve => { setTimeout(resolve, 0); })
+    : Promise.resolve();
+}
+
 function parseSalt(value: unknown): Uint8Array {
   if (typeof value !== 'string' || value.length !== 44 || !/^[a-z0-9+/]{43}=$/i.test(value)) corrupted();
   let salt: Uint8Array;
@@ -410,6 +422,9 @@ class EncryptedByteSource implements ByteSource {
     private readonly frameOffsets: number[],
   ) {}
 
+  private cachedChunkIndex = -1;
+  private cachedChunkPlaintext?: Uint8Array;
+
   static async create(
     handle: BackupFileHandle,
     fileSize: number,
@@ -449,6 +464,7 @@ class EncryptedByteSource implements ByteSource {
       assertStream(plaintext.length === (index === header.chunkCount ? 0 : Math.min(header.chunkBytes, header.plaintextBytes - index * header.chunkBytes)));
       position += 20 + ciphertextLength;
       await report(options, { phase: 'decrypting', completedBytes: index * header.chunkBytes, totalBytes: header.plaintextBytes });
+      await yieldEvery(index + 1);
     }
     assertStream(position === fileSize);
     return source;
@@ -463,23 +479,39 @@ class EncryptedByteSource implements ByteSource {
     let outputOffset = 0;
     for (let index = firstChunk; index <= lastChunk; index += 1) {
       const chunkOffset = index * this.header.chunkBytes;
-      const chunkSize = Math.min(this.header.chunkBytes, this.size - chunkOffset);
-      const frameOffset = this.frameOffsets[index];
-      assertStream(validInteger(frameOffset, this.baseOffset, this.handle.size ?? UINT32_MAX));
-      const prefix = await readExact(this.handle, frameOffset, 20);
-      assertStream(readUint32BE(prefix, 0) === index);
-      const ciphertext = await readExact(this.handle, frameOffset + 20, chunkSize + TAG_BYTES);
-      const plaintext = chacha20poly1305(this.key, prefix.subarray(8, 20), frameAad(this.headerBytes, index)).decrypt(ciphertext);
+      const plaintext = await this.decryptFrame(index);
       const start = Math.max(position, chunkOffset);
-      const end = Math.min(position + length, chunkOffset + chunkSize);
+      const end = Math.min(position + length, chunkOffset + plaintext.length);
       result.set(plaintext.subarray(start - chunkOffset, end - chunkOffset), outputOffset);
       outputOffset += end - start;
     }
     return result;
   }
 
+  /**
+   * ZIP 目录解析会按条目反复小段读取同一帧；纯 JS ChaCha20-Poly1305 每帧解密都不便宜，
+   * 因此缓存最近一帧明文（最多 256 KiB），避免数千条目时把同一段密文反复解密。
+   */
+  private async decryptFrame(index: number): Promise<Uint8Array> {
+    if (index === this.cachedChunkIndex && this.cachedChunkPlaintext) return this.cachedChunkPlaintext;
+    const frameOffset = this.frameOffsets[index];
+    assertStream(validInteger(frameOffset, this.baseOffset, this.handle.size ?? UINT32_MAX));
+    const prefix = await readExact(this.handle, frameOffset, 20);
+    assertStream(readUint32BE(prefix, 0) === index);
+    const chunkSize = Math.min(this.header.chunkBytes, this.size - index * this.header.chunkBytes);
+    const ciphertext = await readExact(this.handle, frameOffset + 20, chunkSize + TAG_BYTES);
+    const plaintext = chacha20poly1305(this.key, prefix.subarray(8, 20), frameAad(this.headerBytes, index)).decrypt(ciphertext);
+    assertStream(plaintext.length === chunkSize);
+    this.cachedChunkIndex = index;
+    this.cachedChunkPlaintext = plaintext;
+    return plaintext;
+  }
+
   clearKey(): void {
     this.key.fill(0);
+    this.cachedChunkPlaintext?.fill(0);
+    this.cachedChunkPlaintext = undefined;
+    this.cachedChunkIndex = -1;
   }
 }
 
@@ -613,11 +645,13 @@ export class BackupStreamWriter {
         // Make room for frame prefixes/tags before encrypting in place. Moving
         // backwards preserves unread ZIP bytes; each frame write then ends at or
         // before the plaintext block it is about to read.
-        for (let end = plaintextBytes; end > 0;) {
+        for (let end = plaintextBytes, moved = 0; end > 0;) {
           const start = Math.max(0, end - BACKUP_STREAM_CHUNK_BYTES);
           const chunk = await readExact(handle, this.archiveOffset + start, end - start);
           await writeAll(handle, this.archiveOffset + frameOverhead + start, chunk);
           end = start;
+          moved += 1;
+          await yieldEvery(moved);
         }
         this.archiveOffset += frameOverhead;
         const header = makeHeader(plaintextBytes, BACKUP_STREAM_CHUNK_BYTES, chunkCount, this.salt!);
@@ -639,6 +673,7 @@ export class BackupStreamWriter {
           await writeAll(handle, framePosition, concat(uint32BE(index), uint32BE(ciphertext.length), nonce, ciphertext));
           framePosition += 20 + ciphertext.length;
           await report(this.options, { phase: 'writing', completedBytes: offset + plaintext.length, totalBytes: plaintextBytes });
+          await yieldEvery(index + 1);
         }
         const finalNonce = await Crypto.getRandomBytesAsync(NONCE_BYTES);
         assertStream(finalNonce.length === NONCE_BYTES);
@@ -749,12 +784,15 @@ export class BackupStreamWriter {
     for (const entry of entries) {
       let state = 0xffff_ffff;
       let completed = 0;
+      let frames = 0;
       while (completed < entry.size) {
         const length = Math.min(BACKUP_STREAM_CHUNK_BYTES, entry.size - completed);
         const chunk = await source.readAt(entry.dataOffset + completed, length);
         state = crc32Update(state, chunk);
         completed += length;
+        frames += 1;
         await report(this.options, { phase: 'verifying', completedBytes: completed, totalBytes: entry.size, entryName: entry.name });
+        await yieldEvery(frames);
       }
       assertStream(((state ^ 0xffff_ffff) >>> 0) === entry.crc);
     }
@@ -795,6 +833,7 @@ export class BackupStreamWriter {
       }
       framePosition += 20 + ciphertextLength;
       await report(this.options, { phase: 'verifying', completedBytes: chunkOffset + plaintext.length, totalBytes: header.plaintextBytes });
+      await yieldEvery(index + 1);
     }
     assertStream(entryIndex === this.entries.length && framePosition === this.archiveOffset + header.ciphertextBytes - (header.chunkCount + 1) * TAG_BYTES);
   }

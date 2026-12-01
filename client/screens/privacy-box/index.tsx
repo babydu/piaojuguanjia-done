@@ -96,6 +96,15 @@ export default function PrivacyBoxScreen() {
     }
   };
 
+  // 会话可能已在票据详情等页面解锁，进入隐私箱时直接复用，避免重复索要密码。
+  useEffect(() => {
+    if (isPrivacySessionUnlocked()) {
+      setIsUnlocked(true);
+      void loadPrivateTickets();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleVerify = async () => {
     if (!password) {
       Toast.show({ type: 'error', text1: t("请输入密码") });

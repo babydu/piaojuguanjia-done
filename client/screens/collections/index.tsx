@@ -1,5 +1,5 @@
 import { useI18n } from '@/contexts/I18nProvider';
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import {
   ScrollView,
   TouchableOpacity,
@@ -15,7 +15,9 @@ import { Screen } from '@/components/Screen';
 import { ThemedText } from '@/components/ThemedText';
 import { useSafeRouter } from '@/hooks/useSafeRouter';
 import { useFocusEffect } from 'expo-router';
+import Toast from 'react-native-toast-message';
 import { unifiedStorageService } from '@/services/local-storage/UnifiedStorageService';
+import { subscribePrivacySession } from '@/services/security/PrivacySession';
 import { createStyles } from './styles';
 
 interface Collection {
@@ -36,9 +38,13 @@ export default function CollectionsScreen() {
   const [modalVisible, setModalVisible] = useState(false);
   const [editingCollection, setEditingCollection] = useState<Collection | null>(null);
   const [collectionName, setCollectionName] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+  const hasLoadedRef = useRef(false);
 
   const fetchCollections = useCallback(async () => {
-    setIsLoading(true);
+    // 只在首次加载时展示整屏加载态；后续刷新保留列表，避免隐私解锁或返回页面时闪屏。
+    const showFullLoading = !hasLoadedRef.current;
+    if (showFullLoading) setIsLoading(true);
     try {
       // 使用统一存储服务获取合集列表
       const collectionsData = await unifiedStorageService.getCollections();
@@ -48,12 +54,17 @@ export default function CollectionsScreen() {
         ticketCount: c.ticketCount ?? 0,
         createdAt: c.createdAt,
       })));
+      hasLoadedRef.current = true;
     } catch (error) {
       console.error('获取合集列表失败:', error);
     } finally {
-      setIsLoading(false);
+      if (showFullLoading) setIsLoading(false);
     }
   }, []);
+
+  useEffect(() => subscribePrivacySession(() => {
+    void fetchCollections();
+  }), [fetchCollections]);
 
   useFocusEffect(
     useCallback(() => {
@@ -98,11 +109,14 @@ export default function CollectionsScreen() {
   };
 
   const handleSaveCollection = async () => {
+    if (isSaving) return;
+    // Android 上原生 Alert 会被自绘 Modal 遮挡，弹窗内的校验反馈统一用 Toast。
     if (!collectionName.trim()) {
-      Alert.alert(t("错误"), t("合集名称不能为空"));
+      Toast.show({ type: 'error', text1: t("合集名称不能为空") });
       return;
     }
 
+    setIsSaving(true);
     try {
       if (editingCollection) {
         // 编辑模式下更新合集
@@ -112,10 +126,13 @@ export default function CollectionsScreen() {
         await unifiedStorageService.createCollection(collectionName.trim());
       }
       setModalVisible(false);
+      Toast.show({ type: 'success', text1: editingCollection ? t("修改成功") : t("创建成功") });
       fetchCollections();
     } catch (error) {
       console.error('保存合集失败:', error);
-      Alert.alert(t("错误"), t("保存失败，请重试"));
+      Toast.show({ type: 'error', text1: t("错误"), text2: t("保存失败，请重试") });
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -152,10 +169,20 @@ export default function CollectionsScreen() {
                   {t("{count} 张票据", { count: collection.ticketCount })}</ThemedText>
               </View>
               <View style={styles.collectionActions}>
-                <TouchableOpacity style={styles.actionButton} onPress={() => handleEditCollection(collection)}>
+                <TouchableOpacity
+                  style={styles.actionButton}
+                  onPress={() => handleEditCollection(collection)}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("编辑合集")}
+                >
                   <FontAwesome6 name="pen" size={16} color={theme.primary} />
                 </TouchableOpacity>
-                <TouchableOpacity style={styles.actionButton} onPress={() => handleDeleteCollection(collection)}>
+                <TouchableOpacity
+                  style={styles.actionButton}
+                  onPress={() => handleDeleteCollection(collection)}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("删除合集")}
+                >
                   <FontAwesome6 name="trash" size={16} color={theme.error} />
                 </TouchableOpacity>
               </View>
@@ -199,11 +226,16 @@ export default function CollectionsScreen() {
                   {t("取消")}</ThemedText>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.modalButton, styles.confirmButton]}
+                style={[styles.modalButton, styles.confirmButton, isSaving && styles.confirmButtonDisabled]}
                 onPress={handleSaveCollection}
+                disabled={isSaving}
               >
-                <ThemedText variant="body" color={theme.buttonPrimaryText} style={styles.confirmButtonText}>
-                  {t("确定")}</ThemedText>
+                {isSaving ? (
+                  <ActivityIndicator size="small" color={theme.buttonPrimaryText} />
+                ) : (
+                  <ThemedText variant="body" color={theme.buttonPrimaryText} style={styles.confirmButtonText}>
+                    {t("确定")}</ThemedText>
+                )}
               </TouchableOpacity>
             </View>
           </View>

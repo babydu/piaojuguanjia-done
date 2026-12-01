@@ -28,7 +28,6 @@ export interface LlmTicketInput extends Pick<LlmTicketOrganization, 'title' | 's
   tags?: string[];
   collectionCandidates?: string[];
   isPrivate?: boolean;
-  allowLlmProcessing?: boolean;
 }
 
 export type LlmContentPart =
@@ -128,6 +127,16 @@ export function validateUserLlmConfig(config: UserLlmConfig): UserLlmConfig {
   };
 }
 
+/** 发起带凭据的请求，并把网络失败与超时归一为可展示文案。 */
+async function requestWithAbort(serviceName: string, url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (error) {
+    if (init.signal?.aborted) throw error;
+    throw new Error(`${serviceName} 连接失败，请检查网络与 API 根地址`);
+  }
+}
+
 async function postJson(
   serviceName: string,
   url: string,
@@ -141,7 +150,7 @@ async function postJson(
   signal?.addEventListener('abort', abortRequest, { once: true });
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, {
+    const response = await requestWithAbort(serviceName, url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -149,6 +158,8 @@ async function postJson(
       },
       body: JSON.stringify(body),
       signal: controller.signal,
+      // 携带 API Key 的请求禁止自动跳转，防止密钥被转发到其他主机。
+      redirect: 'error',
     });
     if (!response.ok) {
       throw createServiceRequestError(serviceName, response.status);
@@ -284,8 +295,9 @@ export async function requestLlmTicketOrganization(
   ticket: LlmTicketInput,
   signal?: AbortSignal,
 ): Promise<LlmTicketOrganization> {
-  if (ticket.isPrivate && ticket.allowLlmProcessing !== true) {
-    throw new Error('该私密票据未授权发送给 LLM');
+  // 隐私政策承诺私密票据不发送给文字 LLM，任何历史遗留的授权字段都不能绕过该边界。
+  if (ticket.isPrivate) {
+    throw new Error('私密票据禁止发送给 LLM');
   }
   const existingCollections = [...new Set((ticket.collectionCandidates ?? [])
     .filter((name): name is string => typeof name === 'string')

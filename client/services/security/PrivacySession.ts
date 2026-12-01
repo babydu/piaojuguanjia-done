@@ -63,6 +63,18 @@ export function touchPrivacySession(): void {
   scheduleAutomaticLock();
 }
 
+let deferredLockPending = false;
+
+/** 已过期但定时器未触发时，把补锁推迟到下一个宏任务，避免读取路径同步改写会话状态。 */
+function scheduleDeferredLock(): void {
+  if (deferredLockPending) return;
+  deferredLockPending = true;
+  setTimeout(() => {
+    deferredLockPending = false;
+    if (unlockedUntil !== 0 && Date.now() >= unlockedUntil) lockPrivacySession();
+  }, 0);
+}
+
 /** 每次解锁/锁定都会变化，用于识别导出期间发生的隐私会话替换。 */
 export function getPrivacySessionGeneration(): number {
   return sessionGeneration;
@@ -71,7 +83,9 @@ export function getPrivacySessionGeneration(): number {
 export function isPrivacySessionUnlocked(): boolean {
   if (unlockedUntil === 0) return false;
   if (Date.now() >= unlockedUntil) {
-    lockPrivacySession();
+    // 读取路径不做同步状态变更：定时器被系统延后时只报告“已锁定”，补锁放到下一个宏任务，
+    // 避免在票据遍历中途触发监听器与私密缓存清理。
+    scheduleDeferredLock();
     return false;
   }
   touchPrivacySession();
