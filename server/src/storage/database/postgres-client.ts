@@ -3,10 +3,13 @@
  * 提供 Supabase 风格的 API，支持直接连接到 PostgreSQL 数据库
  */
 
-import pg, { Pool } from 'pg';
+import pg from 'pg';
 import dotenv from 'dotenv';
 import { readFileSync } from 'fs';
+import type { Pool } from 'pg';
 
+// pg 是 CommonJS 包：Node 20 的 ESM 加载器不会为它合成 `Pool` 具名导出，
+// 因此只在类型位置使用 `Pool` 时必须走 type-only import，运行时统一取默认导出上的成员。
 const { Pool: PgPool } = pg;
 
 let envLoaded = false;

@@ -644,6 +644,15 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 - 刻意保留并说明理由：备份导出仍在全局独占锁内完成系统分享（用户明确要求的约束）；切后台清空未保存的私密编辑属于隐私要求；旧 v1/v2 备份的 zip 膨胀面保留为 P2（真正的修复需要流式解压，在 Hermes 上不可靠），后续考虑直接停用旧格式；`jszip@3.10.1` 原型污染通告不在本补丁版本迁移到 fflate；读取路径的旧私密迁移写入仍留在 `withMutation` 之外以避免重入死锁；服务端项（共享 IP 限流桶、反馈 `contact` 开放转发、隐私密码改密未限流、`maskEnvValue` 部分回显、`collections.ts` N+2 参数、`/ocr/status` 与 `/auth/fusion/status` 未鉴权）只在 `SYNC_MODE=cloud` 的可选部署下生效，发布客户端强制 `storageMode: 'local-only'`，另行处置。
 - 验证：客户端 TypeScript 0 错误、ESLint 0 错误 / 0 警告、Jest 42 套件 / 339 用例全部通过（新增隐私会话过期读取用例）；`git diff --check` 干净。
 
+### 11.16 CI 三条失败链路复盘（2026-12-01）
+
+`v1.0.13` 推送后 Actions 运行 46678827386 三个作业仍为红，且失败点在上一次纯文档提交 `d54b8f3` 就已存在，与本轮客户端改动无关，属于发布链自身的既有缺陷。逐条定位如下。
+
+- "Frozen install and checks" → Server tests：`postgres-client.ts` 原本写作 `import pg, { Pool } from 'pg'` 的混合导入。Node 20 在 `--import tsx --experimental-test-module-mocks` 的自定义加载链下，不会为被拦截的 CommonJS 模块分析 `pg` 的具名导出，于是 `tests/fusion-auth.test.ts` 动态导入 `src/routes/auth.js` 时抛出 `The requested module 'pg' does not provide an export named 'Pool'`；本机 Node 23 已修复该分析路径，所以本地一直是绿。修复为 `import type { Pool } from 'pg'` + 运行时 `const { Pool: PgPool } = pg`，全仓其余 `pg` 引用本就是 type-only。用 `node:20-alpine` 挂载同一 `node_modules` 复现验证：还原旧代码即报上述 `SyntaxError`，改后同命令 43 项、42 通过、1 跳过、0 失败。
+- "Android Release assemble" → Set up Android SDK：`android-actions/setup-android@v3` 仍要安装 Google 仓库已下线的 `tools` 包（`Failed to find package 'tools'` → sdkmanager 退出码 1）。改为直接使用 runner 预装 SDK：先解析 `sdkmanager`（`command -v` 优先，否则在 `$ANDROID_HOME/cmdline-tools/*/bin/` 深度 3 内查找）并导出 `SDKMANAGER` / `ANDROID_SDK_ROOT`，再显式安装 `platform-tools`、`platforms;android-36`、`build-tools;36.0.0`、`ndk;27.1.12297006`、`cmake;3.22.1`。发现逻辑在本地 `/home/mutu/android-sdk` 验证可解析出 `cmdline-tools/latest/bin/sdkmanager` 并返回版本号。
+- "Server Docker build" → Smoke test：原步骤在 `docker run -d` 后立即用 `docker port` 解析随机宿主端口，容器若已退出则取到空串，URL 退化为 `http://127.0.0.1:80/...`，只留下 `curl: (56) Recv failure: Connection reset by peer`，真实原因（进程退出日志）被完全掩盖。改为固定宿主端口 `127.0.0.1:15000`，轮询容器状态与 `/api/v1/health`，失败时先输出容器状态与 `docker logs` 再以退出码 1 结束。用 11-27 的旧镜像验证新脚本能在数秒内直接给出退出原因，而不是误导性的网络错误。
+- 说明：CI 的镜像由当前 HEAD 全新构建，`run-migrations.cjs` 早已带 `SYNC_MODE !== 'cloud'` 跳过分支，因此旧镜像复现出的"数据库迁移缺少配置"不是 CI 那次失败的直接原因。用当前 HEAD 重新 `docker build` 后执行同一加固脚本：`/api/v1/health` 返回 `{"status":"ok"}`、日志含 `[migrations] 本地模式跳过数据库迁移`，冒烟通过；故 CI 侧的失败来自该步骤对随机宿主端口与 `docker port` 的脆弱依赖，固定端口与日志兜底后即可暴露（或规避）真实原因。
+
 ---
 
 ## 12. 性能审查
