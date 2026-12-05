@@ -17,23 +17,44 @@ Simplified Chinese, Traditional Chinese, and English are included in one APK and
 - **iOS**: Expo configuration is retained, but native iOS is not part of the current 1.0.13 acceptance scope.
 - **On-device large language models**: the product does not bundle an on-device text LLM or on-device multimodal LLM. Local image recognition uses OCR only; cloud multimodal recognition is user-configured and confirmed request by request.
 
+## Screenshots
+
+These are real Android screenshots. The captures show the Simplified Chinese UI; Traditional Chinese and English ship in the same APK and follow the system language.
+
+<p align="center">
+  <img src="./release-assets/v1.0.13/screenshots/banner.png" alt="TicketKeeper overview" width="100%" />
+</p>
+
+| Home · ticket list | Ticket detail · AI summary | New ticket |
+| --- | --- | --- |
+| <img src="./release-assets/v1.0.13/screenshots/01-home-list.png" alt="Home ticket list" width="240" /> | <img src="./release-assets/v1.0.13/screenshots/02-ticket-detail.png" alt="Ticket detail with AI summary" width="240" /> | <img src="./release-assets/v1.0.13/screenshots/03-new-ticket.png" alt="New ticket form" width="240" /> |
+
+| Edge correction | Tags | Collections |
+| --- | --- | --- |
+| <img src="./release-assets/v1.0.13/screenshots/04-edge-correction.png" alt="Ticket edge correction" width="240" /> | <img src="./release-assets/v1.0.13/screenshots/05-tags.png" alt="Tag management" width="240" /> | <img src="./release-assets/v1.0.13/screenshots/06-collections.png" alt="Collection management" width="240" /> |
+
+| Search · full-text | Settings · theme and language |
+| --- | --- |
+| <img src="./release-assets/v1.0.13/screenshots/07-search.png" alt="Full-text search" width="240" /> | <img src="./release-assets/v1.0.13/screenshots/09-settings.png" alt="Settings with theme and language" width="240" /> |
+
 ## Table of contents
 
-1. [Core features](#core-features)
-2. [Recognition capabilities and data boundaries](#recognition-capabilities-and-data-boundaries)
-3. [Cloud multimodal recognition flow](#cloud-multimodal-recognition-flow)
-4. [Technology stack and architecture](#technology-stack-and-architecture)
-5. [Requirements](#requirements)
-6. [Local development](#local-development)
-7. [Verification and CI](#verification-and-ci)
-8. [Android release build](#android-release-build)
-9. [1.0.13 release artifacts](#1013-release-artifacts)
-10. [Project layout](#project-layout)
-11. [Privacy and security design](#privacy-and-security-design)
-12. [FAQ](#faq)
-13. [Documentation index](#documentation-index)
-14. [Legacy cloud compatibility layer](#legacy-cloud-compatibility-layer)
-15. [License](#license)
+1. [Screenshots](#screenshots)
+2. [Core features](#core-features)
+3. [Recognition capabilities and data boundaries](#recognition-capabilities-and-data-boundaries)
+4. [Cloud multimodal recognition flow](#cloud-multimodal-recognition-flow)
+5. [Technology stack and architecture](#technology-stack-and-architecture)
+6. [Requirements](#requirements)
+7. [Local development](#local-development)
+8. [Verification and CI](#verification-and-ci)
+9. [Android release build](#android-release-build)
+10. [1.0.13 release artifacts](#1013-release-artifacts)
+11. [Project layout](#project-layout)
+12. [Privacy and security design](#privacy-and-security-design)
+13. [FAQ](#faq)
+14. [Documentation index](#documentation-index)
+15. [Legacy cloud compatibility layer](#legacy-cloud-compatibility-layer)
+16. [License](#license)
 
 ## Core features
 
