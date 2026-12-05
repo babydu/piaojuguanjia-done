@@ -163,15 +163,20 @@ jobs:
       - name: Verify APK signature and version
         run: |
           APK="client/android/app/build/outputs/apk/release/app-release.apk"
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          AAPT="$BUILD_TOOLS/aapt"
+          [ -x "$AAPT" ] || AAPT="$BUILD_TOOLS/aapt2"
           test -s "$APK"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK"
-          apk_certificate=$( "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK" \
-            | sed -n 's/.*certificate SHA-256 digest: //p' | tr -d ':')
-          test "$apk_certificate" = "$CI_CERTIFICATE_SHA256"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK"
+          # apksigner 输出小写十六进制，而 keytool 派生的 CI 指纹是大写，比较前必须统一大小写。
+          apk_certificate=$( "$BUILD_TOOLS/apksigner" verify --print-certs "$APK" \
+            | sed -n 's/.*certificate SHA-256 digest: //p' | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          expected_certificate=$(printf '%s' "$CI_CERTIFICATE_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          test "$apk_certificate" = "$expected_certificate"
           version_code=$(node -p "require('fs').readFileSync('client/android/app/build.gradle','utf8').match(/versionCode\\s+(\\d+)/)[1]")
           version_name=$(node -p "require('fs').readFileSync('client/android/app/build.gradle','utf8').match(/versionName\\s+['\"]([^'\"]+)['\"]/)[1]")
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep -F "versionCode='$version_code'"
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep -F "versionName='$version_name'"
+          "$AAPT" dump badging "$APK" | grep -F "versionCode='$version_code'"
+          "$AAPT" dump badging "$APK" | grep -F "versionName='$version_name'"
 
       - name: Remove temporary signing key
         if: always()
