@@ -2,9 +2,11 @@
 
 [简体中文](./README.md) | [English](./README.en.md)
 
-![票夹管家应用图标](./release-assets/v1.0.13/app-icon.png)
+<p align="center">
+  <img src="./release-assets/v1.0.14/app-icon.png" alt="票夹管家应用图标" width="96" height="96" />
+</p>
 
-> 版本：1.0.13（`versionCode 14`）
+> 版本：1.0.14（`versionCode 15`）
 > 应用标识：`com.ticketkeeper.app`
 > 当前验收目标：Android 7.0（API 24）及以上、`arm64-v8a` Release APK
 
@@ -12,14 +14,14 @@
 
 同一安装包内置简体中文、繁体中文和英文，可根据系统语言自动切换，不需要分别安装不同语言包。
 
-- **Android**：当前主要交付与回归验收平台，正式签名 APK 已在 1.0.13 Release 中提供。
+- **Android**：当前主要交付与回归验收平台，正式签名 APK 已在 1.0.14 Release 中提供。
 - **Web**：`expo export --platform web` 用于页面预览与构建检查；本地图片仓库等能力不完整，不作为个人数据主存储。
-- **iOS**：代码保留 Expo 配置，但未纳入 1.0.13 的正式验收范围。
+- **iOS**：代码保留 Expo 配置，但未纳入 1.0.14 的正式验收范围。
 - **端侧大模型**：产品不内置端侧文本大模型或端侧多模态大模型；本地图片文字识别使用设备端 OCR 能力，云端多模态由用户自行配置并逐次确认。
 
 ## 应用截图
 
-以下均为 Android 真机界面截图（当前为简体中文界面；同一安装包内置繁体中文与英文，可跟随系统语言切换）。
+以下均为 Android 真机界面截图（当前为简体中文界面；同一安装包内置繁体中文与英文，可跟随系统语言切换）。这些截图拍摄于 1.0.13，1.0.14 的界面视觉升级（统一强调色、卡片与空态）尚未补拍真机图。
 
 <p align="center">
   <img src="./release-assets/v1.0.13/screenshots/banner.png" alt="票夹管家 TicketKeeper 概览" width="100%" />
@@ -48,7 +50,7 @@
 7. [本地开发](#本地开发)
 8. [验证与持续集成](#验证与持续集成)
 9. [Android 发布构建](#android-发布构建)
-10. [1.0.13 发布产物](#1013-发布产物)
+10. [1.0.14 发布产物](#1014-发布产物)
 11. [目录结构](#目录结构)
 12. [隐私与安全设计](#隐私与安全设计)
 13. [常见问题](#常见问题)
@@ -173,7 +175,7 @@ JSON 持久化成功后才同步 SQLite；SQLite 写入失败不会破坏 JSON �
 | Node.js | 20.19 以上，推荐 20 LTS | Expo、Metro、Jest 和脚本 |
 | pnpm | 9，项目锁定 `pnpm@9.0.0` | monorepo 依赖管理 |
 | Expo CLI | 随 Expo SDK 54 安装 | 开发、构建和 Web 导出 |
-| JDK | 17 或兼容的更新 LTS；1.0.13 本地发布构建使用 JDK 21 | Android Gradle 构建 |
+| JDK | 17 或兼容的更新 LTS；1.0.14 本地发布构建使用 JDK 21 | Android Gradle 构建 |
 | Android SDK | 已安装 platform-tools 与构建组件，并设置 `ANDROID_HOME` | Android Debug/Release 构建与真机验收 |
 
 个人版日常开发不需要 PostgreSQL、Docker、对象存储或项目自有后端。
@@ -230,7 +232,7 @@ GitHub Actions（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）在 
 - Android Release 打包流程；CI 使用一次性证书验证签名链路，不产出可公开发布的 APK
 - 服务端 Dockerfile 构建检查
 
-1.0.13 功能回归基线为 42 个测试套件、339 个测试用例，覆盖多语言翻译完整性、云端多模态确认与取消、图片预算、结果校验、本地 OCR、备份恢复锁、隐私箱、SQLite 影子索引和 PDF 路由等能力。真机网络与低存储场景仍需发布前人工验收。
+1.0.14 功能回归基线为 42 个测试套件、340 个测试用例，覆盖多语言翻译完整性、云端多模态确认与取消、图片预算、结果校验、本地 OCR、备份恢复锁、隐私箱、SQLite 影子索引和 PDF 路由等能力。真机网络与低存储场景仍需发布前人工验收。
 
 ## Android 发布构建
 
@@ -295,21 +297,21 @@ sha256sum app-release.apk
 
 `minSdkVersion`、`targetSdkVersion`、ABI、版本名/版本码和证书指纹应与目标 Release 一致。
 
-## 1.0.13 发布产物
+## 1.0.14 发布产物
 
-公开下载：[GitHub Release v1.0.13](https://github.com/babydu/piaojuguanjia-done/releases/tag/v1.0.13)
+公开下载：[GitHub Release v1.0.14](https://github.com/babydu/piaojuguanjia-done/releases/tag/v1.0.14)
 
 | 项目 | 值 |
 |---|---|
-| 版本 | `1.0.13` |
-| `versionCode` | `14` |
+| 版本 | `1.0.14` |
+| `versionCode` | `15` |
 | 应用标识 | `com.ticketkeeper.app` |
 | 系统要求 | Android 7.0（API 24）及以上 |
 | ABI | `arm64-v8a` |
-| APK SHA-256 | `656ccc06fb6d5b72df6c31ca37962c938d04437e03de11fe18993c54a8a38bf7` |
+| APK SHA-256 | `3cdcaab03f720e3405efbb84486edc6cce213b3ea28575bb0df6a9f2e7635acc` |
 | 正式证书 SHA-256 | `886ba550abca4d06ca7750e65d5a020ec7e7762bcbe97fbd7f889256997281e9` |
 
-安装包资产、中英文更新说明和应用图标位于 [`release-assets/v1.0.13/`](./release-assets/v1.0.13/)。Release 文档不会用模拟图冒充真机截图。
+安装包资产、中英文更新说明和应用图标位于 [`release-assets/v1.0.14/`](./release-assets/v1.0.14/)。Release 文档不会用模拟图冒充真机截图。
 
 ## 目录结构
 
@@ -404,7 +406,8 @@ Web 导出主要用于页面、路由和构建检查，浏览器环境无法完�
 | [DEVELOPMENT.md](./DEVELOPMENT.md) | 环境、常用命令、目录导航、开发规范与发布流程 |
 | [DEVELOPMENT_REPORT.md](./DEVELOPMENT_REPORT.md) | 架构、功能清单、审查发现与迭代路线 |
 | [USER_GUIDE.md](./USER_GUIDE.md) | 面向最终用户的功能使用指南 |
-| [1.0.13 Release Notes](./release-assets/v1.0.13/RELEASE_NOTES.md) | 当前版本中英文更新说明、APK 摘要与安装提示 |
+| [1.0.14 Release Notes](./release-assets/v1.0.14/RELEASE_NOTES.md) | 当前版本中英文更新说明、APK 摘要与安装提示 |
+| [1.0.13 Release Notes](./release-assets/v1.0.13/RELEASE_NOTES.md) | 上一版本说明（视觉升级前的界面截图） |
 | [1.0.10 Release Notes](./release-assets/v1.0.10/RELEASE_NOTES.md) | PDF 分享与备份加固版本说明 |
 | [DEPLOY.md](./DEPLOY.md) | 历史云端兼容层 Docker 部署指南，个人版不依赖 |
 

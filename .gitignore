@@ -24,3 +24,6 @@ server/.env.*
 client/android/keystore/
 client/package-lock.json
 .monkeycode/
+
+# 安装包只作为 GitHub Release 资产上传，不进仓库
+release-assets/**/*.apk

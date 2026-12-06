@@ -2,9 +2,11 @@
 
 [简体中文](./README.md) | [English](./README.en.md)
 
-![TicketKeeper app icon](./release-assets/v1.0.13/app-icon.png)
+<p align="center">
+  <img src="./release-assets/v1.0.14/app-icon.png" alt="TicketKeeper app icon" width="96" height="96" />
+</p>
 
-> Version: 1.0.13 (`versionCode 14`)
+> Version: 1.0.14 (`versionCode 15`)
 > Application ID: `com.ticketkeeper.app`
 > Current release target: Android 7.0 (API 24) or newer, `arm64-v8a`, signed Release APK
 
@@ -12,14 +14,14 @@ TicketKeeper is a local-first personal ticket and receipt manager for Android. C
 
 Simplified Chinese, Traditional Chinese, and English are included in one APK and can follow the system language. Separate language packages are not required.
 
-- **Android**: the primary delivery and regression-testing platform. The signed 1.0.13 APK is published in GitHub Releases.
+- **Android**: the primary delivery and regression-testing platform. The signed 1.0.14 APK is published in GitHub Releases.
 - **Web**: `expo export --platform web` is used for preview and build verification. The browser cannot replace the Android local ticket and image repository.
-- **iOS**: Expo configuration is retained, but native iOS is not part of the current 1.0.13 acceptance scope.
+- **iOS**: Expo configuration is retained, but native iOS is not part of the current 1.0.14 acceptance scope.
 - **On-device large language models**: the product does not bundle an on-device text LLM or on-device multimodal LLM. Local image recognition uses OCR only; cloud multimodal recognition is user-configured and confirmed request by request.
 
 ## Screenshots
 
-These are real Android screenshots. The captures show the Simplified Chinese UI; Traditional Chinese and English ship in the same APK and follow the system language.
+These are real Android screenshots. The captures show the Simplified Chinese UI; Traditional Chinese and English ship in the same APK and follow the system language. They were captured on 1.0.13; real-device captures of the 1.0.14 visual refresh (unified accent color, cards, and empty states) are still pending.
 
 <p align="center">
   <img src="./release-assets/v1.0.13/screenshots/banner.png" alt="TicketKeeper overview" width="100%" />
@@ -48,7 +50,7 @@ These are real Android screenshots. The captures show the Simplified Chinese UI;
 7. [Local development](#local-development)
 8. [Verification and CI](#verification-and-ci)
 9. [Android release build](#android-release-build)
-10. [1.0.13 release artifacts](#1013-release-artifacts)
+10. [1.0.14 release artifacts](#1014-release-artifacts)
 11. [Project layout](#project-layout)
 12. [Privacy and security design](#privacy-and-security-design)
 13. [FAQ](#faq)
@@ -173,7 +175,7 @@ SQLite synchronization runs only after JSON persistence succeeds. A SQLite failu
 | Node.js | 20.19 or newer; 20 LTS recommended | Expo, Metro, Jest, and scripts |
 | pnpm | 9; project pins `pnpm@9.0.0` | monorepo dependency management |
 | Expo CLI | Installed with Expo SDK 54 | Development, build, and web export |
-| JDK | 17 or another compatible newer LTS; the local 1.0.13 build used JDK 21 | Android Gradle build |
+| JDK | 17 or another compatible newer LTS; the local 1.0.14 build used JDK 21 | Android Gradle build |
 | Android SDK | platform-tools and required build components installed, with `ANDROID_HOME` set | Android debug/release builds and device acceptance |
 
 Everyday local-first app development does not require PostgreSQL, Docker, object storage, or the project backend.
@@ -230,7 +232,7 @@ pnpm --dir server test
 - Android Release packaging with a disposable CI certificate to validate the signing path without producing a distributable APK
 - Server Dockerfile build verification
 
-The 1.0.13 regression baseline is 42 test suites and 339 tests. Coverage includes translation completeness, cloud-vision confirmation and cancellation, image budgets, strict result validation, local OCR, backup/restore locking, privacy storage, SQLite shadow indexing, and PDF routes. Real-device network and low-storage scenarios still require manual acceptance before publication.
+The 1.0.14 regression baseline is 42 test suites and 340 tests. Coverage includes translation completeness, cloud-vision confirmation and cancellation, image budgets, strict result validation, local OCR, backup/restore locking, privacy storage, SQLite shadow indexing, and PDF routes. Real-device network and low-storage scenarios still require manual acceptance before publication.
 
 ## Android release build
 
@@ -295,21 +297,21 @@ sha256sum app-release.apk
 
 Check that `minSdkVersion`, `targetSdkVersion`, ABI, `versionName`, `versionCode`, and the certificate match the intended release.
 
-## 1.0.13 release artifacts
+## 1.0.14 release artifacts
 
-Public download: [GitHub Release v1.0.13](https://github.com/babydu/piaojuguanjia-done/releases/tag/v1.0.13)
+Public download: [GitHub Release v1.0.14](https://github.com/babydu/piaojuguanjia-done/releases/tag/v1.0.14)
 
 | Item | Value |
 |---|---|
-| Version | `1.0.13` |
-| `versionCode` | `14` |
+| Version | `1.0.14` |
+| `versionCode` | `15` |
 | Application ID | `com.ticketkeeper.app` |
 | System requirement | Android 7.0 (API 24) or newer |
 | ABI | `arm64-v8a` |
-| APK SHA-256 | `656ccc06fb6d5b72df6c31ca37962c938d04437e03de11fe18993c54a8a38bf7` |
+| APK SHA-256 | `3cdcaab03f720e3405efbb84486edc6cce213b3ea28575bb0df6a9f2e7635acc` |
 | Release certificate SHA-256 | `886ba550abca4d06ca7750e65d5a020ec7e7762bcbe97fbd7f889256997281e9` |
 
-The installer asset, bilingual release notes, and app icon are stored in [`release-assets/v1.0.13/`](./release-assets/v1.0.13/). The documentation does not present mockups as real device screenshots.
+The installer asset, bilingual release notes, and app icon are stored in [`release-assets/v1.0.14/`](./release-assets/v1.0.14/). The documentation does not present mockups as real device screenshots.
 
 ## Project layout
 
@@ -404,7 +406,8 @@ The personal edition does not require it. `server/` is a legacy compatibility la
 | [DEVELOPMENT.md](./DEVELOPMENT.md) | Environment, commands, navigation, conventions, and build flow |
 | [DEVELOPMENT_REPORT.md](./DEVELOPMENT_REPORT.md) | Full architecture, feature inventory, review findings, and roadmap |
 | [USER_GUIDE.md](./USER_GUIDE.md) | End-user guide |
-| [1.0.13 Release Notes](./release-assets/v1.0.13/RELEASE_NOTES.md) | Current bilingual release notes, APK digest, and installation details |
+| [1.0.14 Release Notes](./release-assets/v1.0.14/RELEASE_NOTES.md) | Current bilingual release notes, APK digest, and installation details |
+| [1.0.13 Release Notes](./release-assets/v1.0.13/RELEASE_NOTES.md) | Previous release notes (screenshots predate the visual refresh) |
 | [1.0.10 Release Notes](./release-assets/v1.0.10/RELEASE_NOTES.md) | PDF sharing and backup-hardening release notes |
 | [DEPLOY.md](./DEPLOY.md) | Legacy cloud Docker deployment guide; not required by the personal app |
 

@@ -654,6 +654,16 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 - 说明：CI 的镜像由当前 HEAD 全新构建，`run-migrations.cjs` 早已带 `SYNC_MODE !== 'cloud'` 跳过分支，因此旧镜像复现出的"数据库迁移缺少配置"不是 CI 那次失败的直接原因。用当前 HEAD 重新 `docker build` 后执行同一加固脚本：`/api/v1/health` 返回 `{"status":"ok"}`、日志含 `[migrations] 本地模式跳过数据库迁移`，冒烟通过；故 CI 侧的失败来自该步骤对随机宿主端口与 `docker port` 的脆弱依赖，固定端口与日志兜底后即可暴露（或规避）真实原因。
 - 上述三项修复推送后（运行 47509967307），“Frozen install and checks” 与 “Server Docker build” 均已转绿，“Android Release assemble” 也首次跑到最后的校验步骤，暴露出第四个既有缺陷：`apksigner` 打印的证书指纹是小写十六进制，而 CI 临时密钥步骤用 `tr '[:upper:]' '[:lower:]'` 之外的大写转换得到 `CI_CERTIFICATE_SHA256`，`test` 严格比较大小写不一致直接失败（该步骤此前从未执行到，因此一直潜伏）。修复为比较前双方统一去冒号并转小写，同时把 `aapt` 改为缺失时回退 `aapt2`。本地用正式签名 APK 以大写指纹复现：旧写法退出码 1，新步骤完整通过（含 `versionCode='14'` / `versionName='1.0.13'` 校验）。
 
+### 11.17 视觉体系升级与反馈渠道调整（2026-12-06，v1.0.14）
+
+- 统一组件与令牌：新增 `components/ui/`（`Button`、`Card`、`Chip`、`ListRow`、`EmptyState`、`Skeleton`、`ConfirmDialog`、`TextField`）和 `components/Motion`（`PressableScale`、`FadeSlideIn`、`MotionModal`、`useReducedMotion`）。页面样式统一走 `createStyles(theme)` 工厂，颜色只用 `accent` / `accentSoft` / `onAccent` 等令牌；全仓已无 `theme.primary` 与 `theme.buttonPrimaryText` 的引用，用户选择的强调色对所有页面生效。
+- 页面迁移：标签管理、合集管理、回收站、个人中心、设置、帮助、隐私箱密码页按新组件重做；首页、搜索、主题换肤、票据详情与编辑、PDF 导出、备份、隐私箱完成令牌迁移。确认类弹窗统一为 `ConfirmDialog`，覆盖云端多模态上传授权、放弃未保存草稿、删除标签与合集、彻底删除票据和隐私箱解锁引导。`ImageEditorModal` 内 5 处错误提示仍使用 `Alert`，本轮未改。
+- 备份进度显示：`AppOperationContext` 新增 `updateOperationProgress`，只把阶段与进度同步到遮罩。`runExclusive` 的加锁语义、`localTicketService.runExclusiveOperation` 和硬件返回拦截均未改动，备份与恢复期间其他功能仍然不可操作。
+- 反馈渠道：`SUPPORT_EMAIL` 设为 `piaoju@foxzzz.site`，帮助页提交反馈改为打开预填好的邮件草稿，并移除 GitHub issue 回退入口。`FEEDBACK_WEB_URL` 预留给官网反馈页，当前为空；填写后提交入口自动切换为网页表单，并携带 `type` / `content` / `contact` 查询参数。没有采用在 App 内直连 SMTP 的做法：SMTP 凭据会随 APK 分发并可被提取。旧服务端 `/api/v1/feedback` 依赖 JWT 与 Supabase，属于历史云端兼容层，个人版不调用。
+- 测试适配：票据上传、设置、`AppOperationContext` 三个测试套件改为按无障碍标签驱动共享组件，原有行为断言保留。
+- 验证：客户端 TypeScript 0 错误、ESLint 0 错误、Jest 42 套件 / 340 用例全部通过。Expo Web 导出后在浏览器逐屏检查首页、设置、标签、合集、回收站、个人中心和新建票据页；Web 预览不能代表 Android 的阴影与层级表现，构建时未连接设备，真机安装验收仍待人工完成。Release 构建 `versionCode=15`、`versionName=1.0.14`、仅 `arm64-v8a`，v2/v3 签名有效，证书指纹与正式证书一致；APK 52,920,199 字节，SHA-256 `3cdcaab03f720e3405efbb84486edc6cce213b3ea28575bb0df6a9f2e7635acc`。README 中的真机截图仍为 1.0.13 拍摄。
+- 已知：`BackupCryptoService` 与 `BackupStreamService` 两个测试套件在与其他重负载任务并发运行时会超时失败，单独运行和空闲时的全量运行均通过。
+
 ---
 
 ## 12. 性能审查
