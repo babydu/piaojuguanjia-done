@@ -74,7 +74,7 @@ export const createStyles = (theme: Theme) => {
       width: 20,
       height: 20,
       borderRadius: 10,
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
       justifyContent: 'center',
       alignItems: 'center',
       zIndex: 2,
@@ -103,7 +103,7 @@ export const createStyles = (theme: Theme) => {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
       paddingVertical: Spacing.sm + 2,
       paddingHorizontal: Spacing.lg,
       borderRadius: BorderRadius.md,
@@ -118,7 +118,7 @@ export const createStyles = (theme: Theme) => {
       paddingHorizontal: Spacing.md,
       borderRadius: BorderRadius.md,
       borderWidth: 1,
-      borderColor: theme.primary,
+      borderColor: theme.accent,
     },
     
     // Form Fields
@@ -164,7 +164,7 @@ export const createStyles = (theme: Theme) => {
       width: 44,
       height: 44,
       borderRadius: BorderRadius.md,
-      backgroundColor: theme.primary + '10',
+      backgroundColor: theme.accentSoft,
       justifyContent: 'center',
       alignItems: 'center',
     },
@@ -208,7 +208,7 @@ export const createStyles = (theme: Theme) => {
       width: 40,
       height: 40,
       borderRadius: BorderRadius.md,
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
       justifyContent: 'center',
       alignItems: 'center',
     },
@@ -226,7 +226,7 @@ export const createStyles = (theme: Theme) => {
       alignItems: 'center',
       paddingHorizontal: Spacing.sm + 2,
       paddingVertical: Spacing.xs,
-      backgroundColor: theme.primary + '15',
+      backgroundColor: theme.accentSoft,
       borderRadius: BorderRadius.full,
     },
     commonTagsSection: {
@@ -262,7 +262,7 @@ export const createStyles = (theme: Theme) => {
       alignItems: 'center',
       paddingHorizontal: Spacing.sm + 2,
       paddingVertical: Spacing.xs,
-      backgroundColor: theme.primary + '15',
+      backgroundColor: theme.accentSoft,
       borderRadius: BorderRadius.full,
     },
     tagRemoveBtn: {
@@ -293,7 +293,7 @@ export const createStyles = (theme: Theme) => {
       width: 40,
       height: 40,
       borderRadius: BorderRadius.md,
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
       justifyContent: 'center',
       alignItems: 'center',
     },
@@ -384,7 +384,7 @@ export const createStyles = (theme: Theme) => {
       padding: 2,
     },
     toggleTrackActive: {
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
     },
     toggleThumb: {
       width: 20,
@@ -415,7 +415,7 @@ export const createStyles = (theme: Theme) => {
       justifyContent: 'center',
     },
     switchActive: {
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
     },
     switchThumb: {
       width: 20,
@@ -448,7 +448,7 @@ export const createStyles = (theme: Theme) => {
       paddingVertical: Spacing.md,
       marginBottom: Spacing.xl,
       borderRadius: BorderRadius.md,
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
     },
     submitBtnDisabled: {
       opacity: 0.6,
@@ -486,7 +486,7 @@ export const createStyles = (theme: Theme) => {
       width: 32,
       height: 32,
       borderRadius: BorderRadius.md,
-      backgroundColor: theme.primary + '15',
+      backgroundColor: theme.accentSoft,
       justifyContent: 'center',
       alignItems: 'center',
       marginRight: Spacing.md,
@@ -503,17 +503,17 @@ export const createStyles = (theme: Theme) => {
       borderRadius: BorderRadius.md,
     },
     collectionItemActive: {
-      backgroundColor: theme.primary + '10',
+      backgroundColor: theme.accentSoft,
     },
     collectionItemSelected: {
-      backgroundColor: theme.primary + '10',
+      backgroundColor: theme.accentSoft,
     },
     createNewBtn: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
       paddingVertical: Spacing.md,
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
       borderRadius: BorderRadius.md,
       marginTop: Spacing.md,
     },
@@ -555,7 +555,7 @@ export const createStyles = (theme: Theme) => {
       justifyContent: 'center',
       paddingVertical: Spacing.md,
       borderRadius: BorderRadius.md,
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
     },
     newCollectionModal: {
       backgroundColor: theme.backgroundDefault,
@@ -588,7 +588,7 @@ export const createStyles = (theme: Theme) => {
       paddingVertical: Spacing.md,
       alignItems: 'center',
       borderRadius: BorderRadius.md,
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
     },
     
     // OCR Retry Modal
@@ -616,7 +616,7 @@ export const createStyles = (theme: Theme) => {
       width: 44,
       height: 44,
       borderRadius: BorderRadius.md,
-      backgroundColor: theme.primary + '15',
+      backgroundColor: theme.accentSoft,
       justifyContent: 'center',
       alignItems: 'center',
       marginRight: Spacing.md,

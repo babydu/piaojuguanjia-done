@@ -1,5 +1,5 @@
 import { StyleSheet } from 'react-native';
-import { Spacing, BorderRadius, Theme } from '@/constants/theme';
+import { Spacing, BorderRadius, Shadows, Theme } from '@/constants/theme';
 
 export const createStyles = (theme: Theme) => {
   return StyleSheet.create({
@@ -24,20 +24,20 @@ export const createStyles = (theme: Theme) => {
       borderWidth: 1,
       borderColor: theme.border,
       paddingHorizontal: Spacing.md,
-      paddingVertical: Spacing.sm + 2,
+      minHeight: 48,
     },
     searchInput: {
       flex: 1,
       marginLeft: Spacing.sm,
-      fontSize: 14,
+      fontSize: 15,
       color: theme.textPrimary,
     },
     searchBtn: {
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
       paddingHorizontal: Spacing.lg,
-      paddingVertical: Spacing.sm + 2,
-      borderRadius: BorderRadius.full,
       justifyContent: 'center',
+      borderRadius: BorderRadius.full,
+      minHeight: 48,
     },
     // Filter Section
     filterSection: {
@@ -51,6 +51,8 @@ export const createStyles = (theme: Theme) => {
     filterBtn: {
       flexDirection: 'row',
       alignItems: 'center',
+      gap: Spacing.xs,
+      minHeight: 36,
       paddingHorizontal: Spacing.md,
       paddingVertical: Spacing.sm,
       backgroundColor: theme.backgroundDefault,
@@ -59,8 +61,8 @@ export const createStyles = (theme: Theme) => {
       borderColor: theme.border,
     },
     filterBtnActive: {
-      backgroundColor: theme.primary,
-      borderColor: theme.primary,
+      backgroundColor: theme.accentSoft,
+      borderColor: theme.accent,
     },
     clearBtn: {
       paddingHorizontal: Spacing.sm,
@@ -84,11 +86,8 @@ export const createStyles = (theme: Theme) => {
     resultCard: {
       flexDirection: 'row',
       alignItems: 'center',
-      backgroundColor: theme.backgroundDefault,
-      borderRadius: BorderRadius.lg,
-      padding: Spacing.sm,
       marginBottom: Spacing.sm,
-      gap: Spacing.sm,
+      gap: Spacing.md,
     },
     resultThumbnail: {
       width: 56,
@@ -98,64 +97,34 @@ export const createStyles = (theme: Theme) => {
     },
     resultContent: {
       flex: 1,
+      gap: Spacing.xs,
     },
     resultMeta: {
       flexDirection: 'row',
       alignItems: 'center',
-      marginTop: Spacing.xs,
       gap: Spacing.sm,
     },
-    resultTag: {
-      paddingHorizontal: Spacing.sm,
-      paddingVertical: 2,
-      backgroundColor: theme.primary + '15',
-      borderRadius: BorderRadius.full,
-    },
-    // Loading & Empty
-    loadingContainer: {
-      paddingVertical: Spacing["3xl"],
-      alignItems: 'center',
-    },
-    emptyContainer: {
-      paddingVertical: Spacing["3xl"],
-      alignItems: 'center',
-    },
-    emptyClearBtn: {
-      marginTop: Spacing.lg,
-      paddingVertical: Spacing.sm,
-      paddingHorizontal: Spacing.lg,
-      borderRadius: BorderRadius.md,
-      backgroundColor: theme.backgroundTertiary,
-    },
     // Modal
-    modalOverlay: {
-      flex: 1,
-      backgroundColor: 'rgba(0,0,0,0.4)',
-      justifyContent: 'center',
-      alignItems: 'center',
-    },
     pickerModal: {
-      backgroundColor: theme.backgroundDefault,
-      borderRadius: BorderRadius.lg,
+      borderRadius: BorderRadius.xl,
       padding: Spacing.lg,
-      width: '80%',
-      maxHeight: '60%',
+      width: '86%',
+      maxWidth: 400,
+      ...Shadows.lg,
     },
     pickerTitle: {
       marginBottom: Spacing.md,
       paddingBottom: Spacing.sm,
-      borderBottomWidth: 1,
-      borderBottomColor: theme.borderLight,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: theme.divider,
     },
     pickerItem: {
       paddingVertical: Spacing.md,
-      borderBottomWidth: 1,
-      borderBottomColor: theme.borderLight,
+      paddingHorizontal: Spacing.sm,
+      borderRadius: BorderRadius.md,
     },
     pickerItemActive: {
-      backgroundColor: theme.primary + '10',
-      marginHorizontal: -Spacing.md,
-      paddingHorizontal: Spacing.md,
+      backgroundColor: theme.accentSoft,
     },
   });
 };

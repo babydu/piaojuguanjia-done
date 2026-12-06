@@ -2,24 +2,22 @@ import { useI18n } from '@/contexts/I18nProvider';
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { useFocusEffect, useRouter } from 'expo-router';
 import {
-  ScrollView,
-  TouchableOpacity,
   View,
   FlatList,
   ActivityIndicator,
-  Alert,
 } from 'react-native';
 import { FontAwesome6 } from '@expo/vector-icons';
 import Toast from 'react-native-toast-message';
 import { useTheme } from '@/hooks/useTheme';
 import { Screen } from '@/components/Screen';
 import { ThemedText } from '@/components/ThemedText';
-import { ThemedView } from '@/components/ThemedView';
 import AppHeader from '@/components/AppHeader';
 import { Image } from 'expo-image';
-import { Spacing } from '@/constants/theme';
+import { IconSize, Spacing } from '@/constants/theme';
 import { localTicketService, type LocalTicket } from '@/services/local-storage';
 import { isPrivacySessionUnlocked, subscribePrivacySession } from '@/services/security/PrivacySession';
+import { PressableScale } from '@/components/Motion';
+import { ConfirmDialog, EmptyState, TicketListSkeleton } from '@/components/ui';
 import { createStyles } from './styles';
 
 export default function RecycleBinScreen() {
@@ -30,6 +28,8 @@ export default function RecycleBinScreen() {
   const [deletedTickets, setDeletedTickets] = useState<LocalTicket[]>([]);
   const [loading, setLoading] = useState(true);
   const [actioningId, setActioningId] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<LocalTicket | null>(null);
+  const [unlockPromptVisible, setUnlockPromptVisible] = useState(false);
   const [, setPrivacyRevision] = useState(0);
 
   useEffect(() => subscribePrivacySession(() => {
@@ -40,15 +40,8 @@ export default function RecycleBinScreen() {
   const requirePrivacyUnlock = (item: LocalTicket): boolean =>
     item.isPrivate && !isPrivacySessionUnlocked();
 
-  const promptUnlock = (item: LocalTicket) => {
-    Alert.alert(
-      t("请先解锁隐私箱"),
-      t("恢复或彻底删除私密票据前，请先前往隐私箱完成解锁。"),
-      [
-        { text: t("取消"), style: 'cancel' },
-        { text: t("去解锁"), onPress: () => router.push('/privacy-box') },
-      ]
-    );
+  const promptUnlock = () => {
+    setUnlockPromptVisible(true);
   };
 
   // 获取回收站数据
@@ -71,7 +64,7 @@ export default function RecycleBinScreen() {
   // 恢复票据
   const handleRestore = async (item: LocalTicket) => {
     if (requirePrivacyUnlock(item)) {
-      promptUnlock(item);
+      promptUnlock();
       return;
     }
     try {
@@ -90,33 +83,31 @@ export default function RecycleBinScreen() {
   };
 
   // 彻底删除
-  const handlePermanentDelete = async (item: LocalTicket) => {
+  const handlePermanentDelete = (item: LocalTicket) => {
     if (requirePrivacyUnlock(item)) {
-      promptUnlock(item);
+      promptUnlock();
       return;
     }
-    Alert.alert(t("彻底删除票据"), t("票据和附件将从此设备永久移除。"), [
-      { text: t("取消"), style: 'cancel' },
-      {
-        text: t("彻底删除"),
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            setActioningId(item.id);
-            if (await localTicketService.permanentlyDeleteTicket(item.id)) {
-              Toast.show({ type: 'success', text1: t("已彻底删除") });
-              fetchDeletedTickets();
-            } else {
-              Toast.show({ type: 'error', text1: t("删除失败") });
-            }
-          } catch (error) {
-            Toast.show({ type: 'error', text1: t("删除失败") });
-          } finally {
-            setActioningId(null);
-          }
-        },
-      },
-    ]);
+    setPendingDelete(item);
+  };
+
+  const confirmPermanentDelete = async () => {
+    const item = pendingDelete;
+    setPendingDelete(null);
+    if (!item) return;
+    try {
+      setActioningId(item.id);
+      if (await localTicketService.permanentlyDeleteTicket(item.id)) {
+        Toast.show({ type: 'success', text1: t("已彻底删除") });
+        fetchDeletedTickets();
+      } else {
+        Toast.show({ type: 'error', text1: t("删除失败") });
+      }
+    } catch (error) {
+      Toast.show({ type: 'error', text1: t("删除失败") });
+    } finally {
+      setActioningId(null);
+    }
   };
 
   // 格式化删除时间
@@ -126,7 +117,7 @@ export default function RecycleBinScreen() {
     if (!date || Number.isNaN(date.getTime())) return t("删除时间未知");
     const now = new Date();
     const diffDays = Math.floor((now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24));
-    
+
     if (diffDays === 0) return t("今天删除");
     if (diffDays === 1) return t("昨天删除");
     if (diffDays < 7) return t("{count}天前删除", { count: diffDays });
@@ -135,87 +126,88 @@ export default function RecycleBinScreen() {
 
   const renderTicketItem = ({ item }: { item: LocalTicket }) => {
     const locked = requirePrivacyUnlock(item);
+    const busy = actioningId === item.id;
     return (
-    <View style={styles.ticketCard}>
-      <View style={styles.ticketContent}>
-        {locked || (item.images[0] && item.images[0].localPath.endsWith('.enc')) ? (
-          <View style={styles.thumbnail}>
-            <FontAwesome6 name="lock" size={24} color={theme.textMuted} />
-          </View>
-        ) : item.images[0] ? (
-          <Image
-            source={{ uri: localTicketService.getTicketImageUri(item.id, item.images[0].thumbnailPath || item.images[0].localPath, 'trash') }}
-            style={styles.thumbnail}
-            contentFit="cover"
-          />
-        ) : (
-          <View style={styles.thumbnail}>
-            <FontAwesome6 name="ticket" size={24} color={theme.textMuted} />
-          </View>
-        )}
-        <View style={styles.ticketInfo}>
-          <ThemedText variant="bodyMedium" color={theme.textPrimary} style={styles.ticketTitle}>
-            {locked ? t("私密票据") : (item.title || t("无标题票据"))}
-          </ThemedText>
-          <View style={styles.ticketMeta}>
-            <FontAwesome6 name="clock" size={12} color={theme.textMuted} />
-            <ThemedText variant="small" color={theme.textMuted} style={styles.deletedAt}>
-              {locked ? t("删除时间未知，解锁后查看") : formatDeletedAt(item.trashedAt || item.updatedAt)}
+      <View style={styles.ticketCard}>
+        <View style={styles.ticketContent}>
+          {locked || (item.images[0] && item.images[0].localPath.endsWith('.enc')) ? (
+            <View style={styles.thumbnail}>
+              <FontAwesome6 name="lock" size={IconSize.lg} color={theme.textMuted} />
+            </View>
+          ) : item.images[0] ? (
+            <Image
+              source={{ uri: localTicketService.getTicketImageUri(item.id, item.images[0].thumbnailPath || item.images[0].localPath, 'trash') }}
+              style={styles.thumbnail}
+              contentFit="cover"
+            />
+          ) : (
+            <View style={styles.thumbnail}>
+              <FontAwesome6 name="ticket" size={IconSize.lg} color={theme.textMuted} />
+            </View>
+          )}
+          <View style={styles.ticketInfo}>
+            <ThemedText variant="bodyMedium" color={theme.textPrimary} numberOfLines={1}>
+              {locked ? t("私密票据") : (item.title || t("无标题票据"))}
             </ThemedText>
+            <View style={styles.ticketMeta}>
+              <FontAwesome6 name="clock" size={IconSize.xs} color={theme.textMuted} />
+              <ThemedText variant="small" color={theme.textMuted} style={styles.deletedAt}>
+                {locked ? t("删除时间未知，解锁后查看") : formatDeletedAt(item.trashedAt || item.updatedAt)}
+              </ThemedText>
+            </View>
           </View>
         </View>
+
+        <View style={styles.actions}>
+          <PressableScale
+            style={[styles.actionButton, styles.actionButtonLeft]}
+            onPress={() => { void handleRestore(item); }}
+            disabled={busy}
+            pressedScale={0.98}
+            accessibilityLabel={locked ? t("解锁") : t("恢复")}
+          >
+            {busy ? (
+              <ActivityIndicator size="small" color={theme.accent} />
+            ) : (
+              <>
+                <FontAwesome6 name={locked ? 'lock' : 'rotate-left'} size={IconSize.sm} color={theme.accent} />
+                <ThemedText variant="smallMedium" color={theme.accent} style={styles.actionText}>
+                  {locked ? t("解锁") : t("恢复")}
+                </ThemedText>
+              </>
+            )}
+          </PressableScale>
+          <PressableScale
+            style={styles.actionButton}
+            onPress={() => handlePermanentDelete(item)}
+            disabled={busy}
+            pressedScale={0.98}
+            accessibilityLabel={t("彻底删除")}
+          >
+            <FontAwesome6 name="trash" size={IconSize.sm} color={theme.error} />
+            <ThemedText variant="smallMedium" color={theme.error} style={styles.actionText}>
+              {t("彻底删除")}
+            </ThemedText>
+          </PressableScale>
+        </View>
       </View>
-      
-      <View style={styles.actions}>
-        <TouchableOpacity 
-          style={[styles.actionButton, styles.actionButtonLeft]}
-          onPress={() => handleRestore(item)}
-          disabled={actioningId === item.id}
-        >
-          <FontAwesome6 name={locked ? 'lock' : 'rotate-left'} size={14} color={theme.primary} />
-          <ThemedText variant="smallMedium" style={[styles.actionText, styles.restoreText]}>
-            {locked ? t("解锁") : t("恢复")}
-          </ThemedText>
-        </TouchableOpacity>
-        <TouchableOpacity 
-          style={styles.actionButton}
-          onPress={() => handlePermanentDelete(item)}
-          disabled={actioningId === item.id}
-        >
-          <FontAwesome6 name="trash" size={14} color={theme.error} />
-          <ThemedText variant="smallMedium" style={[styles.actionText, styles.deleteText]}>
-            {t("彻底删除")}</ThemedText>
-        </TouchableOpacity>
-      </View>
-    </View>
     );
   };
-
-  if (loading) {
-    return (
-      <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
-        <AppHeader title={t("回收站")} />
-        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
-          <ActivityIndicator size="large" color={theme.primary} />
-        </View>
-      </Screen>
-    );
-  }
 
   return (
     <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
       <AppHeader title={t("回收站")} />
 
-      {deletedTickets.length === 0 ? (
-        <View style={styles.emptyContainer}>
-          <View style={styles.emptyIcon}>
-            <FontAwesome6 name="trash-can" size={32} color={theme.textMuted} />
-          </View>
-          <ThemedText variant="body" color={theme.textSecondary}>
-            {t("回收站是空的")}</ThemedText>
-          <ThemedText variant="small" color={theme.textMuted}>
-            {t("删除的票据将在这里保留30天")}</ThemedText>
+      {loading ? (
+        <View style={styles.skeletonContainer}>
+          <TicketListSkeleton count={4} />
         </View>
+      ) : deletedTickets.length === 0 ? (
+        <EmptyState
+          icon="trash-can"
+          title={t("回收站是空的")}
+          description={t("删除的票据将在这里保留30天")}
+        />
       ) : (
         <>
           <FlatList
@@ -225,9 +217,36 @@ export default function RecycleBinScreen() {
             contentContainerStyle={styles.scrollContent}
           />
           <ThemedText variant="small" color={theme.textMuted} style={styles.tipText}>
-            {t("回收站中的票据将在30天后自动清除")}</ThemedText>
+            {t("回收站中的票据将在30天后自动清除")}
+          </ThemedText>
         </>
       )}
+
+      {/* 彻底删除确认 */}
+      <ConfirmDialog
+        visible={pendingDelete !== null}
+        title={t("彻底删除票据")}
+        message={t("票据和附件将从此设备永久移除。")}
+        confirmLabel={t("彻底删除")}
+        cancelLabel={t("取消")}
+        destructive
+        onConfirm={() => { void confirmPermanentDelete(); }}
+        onCancel={() => setPendingDelete(null)}
+      />
+
+      {/* 私密票据需先解锁 */}
+      <ConfirmDialog
+        visible={unlockPromptVisible}
+        title={t("请先解锁隐私箱")}
+        message={t("恢复或彻底删除私密票据前，请先前往隐私箱完成解锁。")}
+        confirmLabel={t("去解锁")}
+        cancelLabel={t("取消")}
+        onConfirm={() => {
+          setUnlockPromptVisible(false);
+          router.push('/privacy-box');
+        }}
+        onCancel={() => setUnlockPromptVisible(false)}
+      />
     </Screen>
   );
 }

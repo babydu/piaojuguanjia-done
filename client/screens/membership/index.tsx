@@ -29,7 +29,7 @@ export default function MembershipScreen() {
       <ScrollView contentContainerStyle={styles.scrollContent}>
         <View style={styles.header}>
           <View style={styles.crownIcon}>
-            <FontAwesome6 name="mobile-screen-button" size={28} color={theme.primary} />
+            <FontAwesome6 name="mobile-screen-button" size={28} color={theme.accent} />
           </View>
           <ThemedText variant="h4" color={theme.textPrimary}>{t("个人版本地功能")}</ThemedText>
           <ThemedText variant="small" color={theme.textSecondary} style={{ marginTop: Spacing.xs, textAlign: 'center' }}>
@@ -47,7 +47,7 @@ export default function MembershipScreen() {
               style={[styles.benefitItem, index === LOCAL_FEATURES.length - 1 && { borderBottomWidth: 0 }]}
             >
               <View style={styles.benefitIcon}>
-                <FontAwesome6 name={feature.icon} size={16} color={theme.primary} />
+                <FontAwesome6 name={feature.icon} size={16} color={theme.accent} />
               </View>
               <ThemedText style={styles.benefitText}>{feature.text}</ThemedText>
               <FontAwesome6 name="check" size={16} color={theme.success} style={styles.benefitCheck} />

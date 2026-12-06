@@ -2,11 +2,8 @@ import { useI18n } from '@/contexts/I18nProvider';
 import React, { useMemo, useState, useCallback } from 'react';
 import {
   ScrollView,
-  TouchableOpacity,
   View,
-  ActivityIndicator,
   Image,
-  Modal,
 } from 'react-native';
 import { FontAwesome6 } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
@@ -20,9 +17,11 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useSafeRouter } from '@/hooks/useSafeRouter';
 import { useFocusEffect } from 'expo-router';
 import AppHeader from '@/components/AppHeader';
-import { Spacing, BorderRadius } from '@/constants/theme';
+import { BorderRadius, IconSize, Spacing } from '@/constants/theme';
 import { PRESET_AVATARS, isPresetAvatar, resolvePresetAvatar } from '@/constants/avatars';
 import { unifiedStorageService } from '@/services/local-storage';
+import { MotionModal, PressableScale } from '@/components/Motion';
+import { Button, Card, ListRow, Skeleton } from '@/components/ui';
 import { createStyles } from './styles';
 
 interface Stats {
@@ -64,11 +63,17 @@ export default function ProfileScreen() {
         unifiedStorageService.getStorageStats(),
         unifiedStorageService.getTickets(),
       ]);
-      const details = await Promise.all(tickets.map(ticket => unifiedStorageService.getTicket(ticket.id)));
+      // 索引已带 hasOcr 时直接计数，不再为每张票据读盘；只有旧索引项才回退到逐张读取。
+      const legacyItems = tickets.filter(ticket => ticket.hasOcr === undefined);
+      const legacyDetails = legacyItems.length
+        ? await Promise.all(legacyItems.map(ticket => unifiedStorageService.getTicket(ticket.id)))
+        : [];
+      const ocrCount = tickets.filter(ticket => ticket.hasOcr === true).length
+        + legacyDetails.filter(ticket => ticket?.ocrText?.trim()).length;
       setStats({
         ticketCount: storage.ticketCount,
         imageCount: storage.totalImages,
-        ocrCount: details.filter(ticket => ticket?.ocrText?.trim()).length,
+        ocrCount,
         storageUsed: storage.estimatedSize,
         memberLevel: 'free',
       });
@@ -199,166 +204,184 @@ export default function ProfileScreen() {
       statusBarStyle={isDark ? 'light' : 'dark'}
       safeAreaEdges={['top']}
     >
-      <AppHeader title={t("个人中心")} />
+      <AppHeader showBack={false} title={t("个人中心")} />
 
       <ScrollView contentContainerStyle={styles.scrollContent}>
         {/* Header */}
         <View style={styles.header}>
           <View style={styles.headerContent}>
-            <TouchableOpacity 
-              style={styles.avatarContainer} 
+            <PressableScale
+              style={styles.avatarContainer}
               onPress={() => setAvatarModalVisible(true)}
-              disabled={false}
+              accessibilityRole="button"
+              accessibilityLabel={t("选择头像")}
             >
               {renderAvatar()}
               <View style={styles.avatarEditBadge}>
-                <FontAwesome6 name="camera" size={12} color={theme.buttonPrimaryText} />
+                <FontAwesome6 name="camera" size={IconSize.xs} color={theme.onAccent} />
               </View>
-            </TouchableOpacity>
-            <ThemedText variant="h4" color={theme.textPrimary} style={styles.phoneText}>
-               {t("本机资料")}</ThemedText>
+            </PressableScale>
+            <ThemedText variant="h4" color={theme.onAccent} style={styles.phoneText}>
+              {t("本机资料")}
+            </ThemedText>
             <View style={styles.memberBadge}>
-              <ThemedText variant="captionMedium" color="#FFFFFF">
-                 {t("个人版")}</ThemedText>
+              <ThemedText variant="captionMedium" color={theme.onAccent}>
+                {t("个人版")}
+              </ThemedText>
             </View>
           </View>
         </View>
 
         {/* Stats Cards */}
         <View style={styles.statsSection}>
-          <ThemedText variant="smallMedium" color={theme.textMuted} style={styles.sectionTitle}>
-            {t("数据统计")}</ThemedText>
+          <ThemedText variant="sectionTitle" color={theme.textSecondary} style={styles.sectionTitle}>
+            {t("数据统计")}
+          </ThemedText>
 
-          {isLoadingStats ? (
-            <View style={styles.statsLoading}>
-              <ActivityIndicator size="small" color={theme.primary} />
-            </View>
-          ) : (
-            <View style={styles.statsGrid}>
-              {/* 票据数量 */}
-              <View style={styles.statCard}>
-                <View style={[styles.statIcon, { backgroundColor: theme.primary + '15' }]}>
-                  <FontAwesome6 name="ticket" size={20} color={theme.primary} />
-                </View>
-                <ThemedText variant="h3" color={theme.textPrimary}>
-                  {stats?.ticketCount || 0}
-                </ThemedText>
-                <ThemedText variant="small" color={theme.textMuted}>{t("票据数量")}</ThemedText>
-              </View>
+          <View style={styles.statsGrid}>
+            {isLoadingStats ? (
+              [0, 1, 2].map(index => (
+                <Card key={index} padding={Spacing.md} style={styles.statCard}>
+                  <Skeleton width={44} height={44} radius={BorderRadius.md} />
+                  <Skeleton width="56%" height={22} style={styles.statSkeletonValue} />
+                  <Skeleton width="44%" height={12} />
+                </Card>
+              ))
+            ) : (
+              <>
+                <Card padding={Spacing.md} style={styles.statCard}>
+                  <View style={[styles.statIcon, { backgroundColor: theme.accentSoft }]}>
+                    <FontAwesome6 name="ticket" size={IconSize.lg} color={theme.accent} />
+                  </View>
+                  <ThemedText variant="h3" color={theme.textPrimary}>
+                    {stats?.ticketCount || 0}
+                  </ThemedText>
+                  <ThemedText variant="small" color={theme.textMuted}>{t("票据数量")}</ThemedText>
+                </Card>
 
-              {/* 图片数量 */}
-              <View style={styles.statCard}>
-                <View style={[styles.statIcon, { backgroundColor: '#10B98115' }]}>
-                  <FontAwesome6 name="images" size={20} color="#10B981" />
-                </View>
-                <ThemedText variant="h3" color={theme.textPrimary}>
-                  {stats?.imageCount || 0}
-                </ThemedText>
-                <ThemedText variant="small" color={theme.textMuted}>{t("图片数量")}</ThemedText>
-              </View>
+                <Card padding={Spacing.md} style={styles.statCard}>
+                  <View style={[styles.statIcon, { backgroundColor: theme.successSoft }]}>
+                    <FontAwesome6 name="images" size={IconSize.lg} color={theme.success} />
+                  </View>
+                  <ThemedText variant="h3" color={theme.textPrimary}>
+                    {stats?.imageCount || 0}
+                  </ThemedText>
+                  <ThemedText variant="small" color={theme.textMuted}>{t("图片数量")}</ThemedText>
+                </Card>
 
-              {/* OCR次数 */}
-              <View style={styles.statCard}>
-                <View style={[styles.statIcon, { backgroundColor: '#F59E0B15' }]}>
-                  <FontAwesome6 name="wand-magic-sparkles" size={20} color="#F59E0B" />
-                </View>
-                <ThemedText variant="h3" color={theme.textPrimary}>
-                  {stats?.ocrCount || 0}
-                </ThemedText>
-                <ThemedText variant="small" color={theme.textMuted}>{t("OCR识别")}</ThemedText>
-              </View>
-            </View>
-          )}
+                <Card padding={Spacing.md} style={styles.statCard}>
+                  <View style={[styles.statIcon, { backgroundColor: theme.warningSoft }]}>
+                    <FontAwesome6 name="wand-magic-sparkles" size={IconSize.lg} color={theme.warning} />
+                  </View>
+                  <ThemedText variant="h3" color={theme.textPrimary}>
+                    {stats?.ocrCount || 0}
+                  </ThemedText>
+                  <ThemedText variant="small" color={theme.textMuted}>{t("OCR识别")}</ThemedText>
+                </Card>
+              </>
+            )}
+          </View>
         </View>
 
         {/* Storage Card */}
-        <View style={styles.storageCard}>
+        <Card style={styles.storageCard}>
           <View style={styles.storageHeader}>
             <View style={styles.storageTitleRow}>
-              <FontAwesome6 name="hard-drive" size={16} color={theme.primary} />
+              <View style={[styles.storageIcon, { backgroundColor: theme.accentSoft }]}>
+                <FontAwesome6 name="hard-drive" size={IconSize.sm} color={theme.accent} />
+              </View>
               <ThemedText variant="bodyMedium" color={theme.textPrimary} style={styles.storageTitle}>
-                {t("存储空间")}</ThemedText>
+                {t("存储空间")}
+              </ThemedText>
             </View>
             <ThemedText variant="small" color={theme.textMuted} style={styles.storageUsage}>
               {t("已占用 {size}", { size: formatBytes(stats?.storageUsed || 0) })}
             </ThemedText>
           </View>
-        </View>
+        </Card>
 
         {/* Menu Section */}
         <View style={styles.menuSection}>
-          <ThemedText variant="smallMedium" color={theme.textMuted} style={styles.menuTitle}>
-             {t("应用设置")}</ThemedText>
+          <ThemedText variant="sectionTitle" color={theme.textSecondary} style={styles.menuTitle}>
+            {t("应用设置")}
+          </ThemedText>
 
-          <TouchableOpacity style={styles.menuItem} onPress={() => router.push('/settings')}>
-            <View style={styles.menuLeft}>
-              <FontAwesome6 name="gear" size={20} color={theme.textPrimary} />
-              <ThemedText variant="body" color={theme.textPrimary} style={styles.menuText}>
-                {t("设置")}</ThemedText>
-            </View>
-            <FontAwesome6 name="chevron-right" size={16} color={theme.textMuted} />
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.menuItem} onPress={() => router.push('/privacy-box')}>
-            <View style={styles.menuLeft}>
-              <FontAwesome6 name="lock" size={20} color={theme.primary} />
-              <ThemedText variant="body" color={theme.textPrimary} style={styles.menuText}>
-                {t("隐私箱")}</ThemedText>
-            </View>
-            <FontAwesome6 name="chevron-right" size={16} color={theme.textMuted} />
-          </TouchableOpacity>
+          <Card padding={0} style={styles.menuCard}>
+            <ListRow
+              icon="gear"
+              iconColor={theme.accent}
+              title={t("设置")}
+              onPress={() => router.push('/settings')}
+              style={styles.menuRow}
+            />
+            <ListRow
+              icon="lock"
+              iconColor={theme.accent}
+              title={t("隐私箱")}
+              onPress={() => router.push('/privacy-box')}
+              style={styles.menuRow}
+              last
+            />
+          </Card>
         </View>
 
       </ScrollView>
 
-      <Modal
+      <MotionModal
         visible={avatarModalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setAvatarModalVisible(false)}
+        onRequestClose={() => {
+          if (!isSavingAvatar) setAvatarModalVisible(false);
+        }}
+        panelStyle={[styles.avatarModal, { backgroundColor: theme.surfaceRaised }]}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.avatarModal}>
-            <View style={styles.avatarModalHeader}>
-              <ThemedText variant="h4" color={theme.textPrimary}>{t("选择头像")}</ThemedText>
-              <TouchableOpacity onPress={() => setAvatarModalVisible(false)} disabled={isSavingAvatar}>
-                <FontAwesome6 name="xmark" size={20} color={theme.textMuted} />
-              </TouchableOpacity>
-            </View>
-            <TouchableOpacity style={styles.uploadAvatarButton} onPress={handlePickAvatar} disabled={isSavingAvatar}>
-              <FontAwesome6 name="image" size={18} color={theme.buttonPrimaryText} />
-              <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText} style={styles.uploadAvatarText}>
-                {t("从相册上传")}</ThemedText>
-            </TouchableOpacity>
-            <ThemedText variant="smallMedium" color={theme.textSecondary} style={styles.presetTitle}>
-              {t("选择预设卡通头像")}</ThemedText>
-            <View style={styles.presetGrid}>
-              {PRESET_AVATARS.map(preset => {
-                const value = `preset:${preset.id}`;
-                const selected = avatarValue === value;
-                return (
-                  <TouchableOpacity
-                    key={preset.id}
-                    style={[styles.presetItem, selected && styles.presetItemSelected]}
-                    onPress={() => saveAvatar(value)}
-                    disabled={isSavingAvatar}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected }}
-                    accessibilityLabel={t(preset.label)}
-                  >
-                    <View style={[styles.presetAvatar, { backgroundColor: `${preset.color}25` }]}>
-                      <FontAwesome6 name={preset.icon as never} size={28} color={preset.color} />
-                    </View>
-                    <ThemedText variant="caption" color={theme.textSecondary}>{t(preset.label)}</ThemedText>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-            <ThemedText variant="caption" color={theme.textMuted} style={styles.avatarPrivacyHint}>
-              {t("自定义图片仅保存到当前设备，最大 5 MiB")}</ThemedText>
-          </View>
+        <View style={styles.avatarModalHeader}>
+          <ThemedText variant="h4" color={theme.textPrimary}>{t("选择头像")}</ThemedText>
+          <PressableScale
+            onPress={() => setAvatarModalVisible(false)}
+            disabled={isSavingAvatar}
+            accessibilityLabel={t("关闭弹窗")}
+            style={styles.avatarModalClose}
+          >
+            <FontAwesome6 name="xmark" size={IconSize.md} color={theme.textMuted} />
+          </PressableScale>
         </View>
-      </Modal>
+        <Button
+          label={t("从相册上传")}
+          icon="image"
+          onPress={handlePickAvatar}
+          loading={isSavingAvatar}
+          fullWidth
+        />
+        <ThemedText variant="smallMedium" color={theme.textSecondary} style={styles.presetTitle}>
+          {t("选择预设卡通头像")}
+        </ThemedText>
+        <View style={styles.presetGrid}>
+          {PRESET_AVATARS.map(preset => {
+            const value = `preset:${preset.id}`;
+            const selected = avatarValue === value;
+            return (
+              <PressableScale
+                key={preset.id}
+                style={[styles.presetItem, selected && styles.presetItemSelected]}
+                onPress={() => saveAvatar(value)}
+                disabled={isSavingAvatar}
+                pressedScale={0.97}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+                accessibilityLabel={t(preset.label)}
+              >
+                <View style={[styles.presetAvatar, { backgroundColor: `${preset.color}25` }]}>
+                  <FontAwesome6 name={preset.icon as never} size={28} color={preset.color} />
+                </View>
+                <ThemedText variant="caption" color={theme.textSecondary}>{t(preset.label)}</ThemedText>
+              </PressableScale>
+            );
+          })}
+        </View>
+        <ThemedText variant="caption" color={theme.textMuted} style={styles.avatarPrivacyHint}>
+          {t("自定义图片仅保存到当前设备，最大 5 MiB")}
+        </ThemedText>
+      </MotionModal>
     </Screen>
   );
 }

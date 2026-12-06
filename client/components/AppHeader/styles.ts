@@ -1,5 +1,5 @@
 import { StyleSheet, Dimensions } from 'react-native';
-import { Spacing, BorderRadius, Theme } from '@/constants/theme';
+import { Spacing, BorderRadius, Shadows, Theme } from '@/constants/theme';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
 
@@ -13,10 +13,10 @@ export const createStyles = (theme: Theme) => {
       backgroundColor: theme.backgroundRoot,
       height: 52,
       borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: theme.borderLight,
+      borderBottomColor: theme.divider,
     },
     leftSection: {
-      width: 48,
+      width: 56,
       alignItems: 'flex-start',
     },
     centerSection: {
@@ -25,7 +25,7 @@ export const createStyles = (theme: Theme) => {
       alignItems: 'center',
     },
     rightSection: {
-      width: 80,
+      minWidth: 56,
       flexShrink: 0,
       alignItems: 'flex-end',
       flexDirection: 'row',
@@ -72,13 +72,12 @@ export const createStyles = (theme: Theme) => {
       width: 24,
       height: 24,
       borderRadius: BorderRadius.sm,
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
       justifyContent: 'center',
       alignItems: 'center',
     },
     logoText: {
       flexShrink: 1,
-      fontWeight: '600',
     },
     // Menu Button
     
@@ -95,12 +94,8 @@ export const createStyles = (theme: Theme) => {
       maxWidth: 280,
       backgroundColor: theme.backgroundDefault,
       borderLeftWidth: 1,
-      borderLeftColor: theme.borderLight,
-      shadowColor: '#000',
-      shadowOffset: { width: -4, height: 0 },
-      shadowOpacity: 0.16,
-      shadowRadius: 18,
-      elevation: 12,
+      borderLeftColor: theme.divider,
+      ...Shadows.lg,
     },
     closeButton: {
       position: 'absolute',
@@ -121,13 +116,13 @@ export const createStyles = (theme: Theme) => {
       paddingHorizontal: Spacing.lg,
       paddingVertical: Spacing.xl,
       paddingTop: Spacing["2xl"],
-      backgroundColor: theme.primary + '08',
+      backgroundColor: theme.accentSoft,
     },
     menuHeaderIcon: {
       width: 44,
       height: 44,
       borderRadius: BorderRadius.lg,
-      backgroundColor: theme.primary + '15',
+      backgroundColor: theme.backgroundDefault,
       justifyContent: 'center',
       alignItems: 'center',
     },
@@ -150,7 +145,7 @@ export const createStyles = (theme: Theme) => {
       width: 36,
       height: 36,
       borderRadius: BorderRadius.md,
-      backgroundColor: theme.primary + '10',
+      backgroundColor: theme.accentSoft,
       justifyContent: 'center',
       alignItems: 'center',
     },

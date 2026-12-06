@@ -9,27 +9,46 @@ import React, {
   useState,
   type ReactNode,
 } from 'react';
-import { ActivityIndicator, BackHandler, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, BackHandler, StyleSheet, View } from 'react-native';
 import { localTicketService, type LocalTicketMutationContext } from '@/services/local-storage/LocalTicketService';
+import { useTheme } from '@/hooks/useTheme';
+import { ThemedText } from '@/components/ThemedText';
+import { BorderRadius, Spacing, Shadows, type Theme } from '@/constants/theme';
 
 type OperationState = {
   id: number;
   label: string;
 };
 
+/** 独占操作的可选进度：只用于在遮罩上补充说明，不参与加锁逻辑。 */
+export type OperationProgress = {
+  stage: string;
+  current: number;
+  total: number;
+};
+
 type AppOperationContextValue = {
   isOperationActive: boolean;
   operationLabel: string | null;
   runExclusive: <T>(label: string, operation: (mutation: LocalTicketMutationContext) => Promise<T>) => Promise<T>;
+  /** 把当前阶段的说明与进度同步到遮罩；传 null 清除。 */
+  updateOperationProgress: (progress: OperationProgress | null) => void;
 };
 
 const AppOperationContext = createContext<AppOperationContextValue | null>(null);
 
 export function AppOperationProvider({ children }: { children: ReactNode }) {
   const { t } = useI18n();
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const [operation, setOperation] = useState<OperationState | null>(null);
+  const [progress, setProgress] = useState<OperationProgress | null>(null);
   const operationIdRef = useRef(0);
   const activeRef = useRef(false);
+
+  const updateOperationProgress = useCallback((next: OperationProgress | null) => {
+    setProgress(next);
+  }, []);
 
   const runExclusive = useCallback(async <T,>(
     label: string,
@@ -42,10 +61,12 @@ export function AppOperationProvider({ children }: { children: ReactNode }) {
     activeRef.current = true;
     const id = ++operationIdRef.current;
     setOperation({ id, label });
+    setProgress(null);
     try {
       return await localTicketService.runExclusiveOperation(label, task);
     } finally {
       activeRef.current = false;
+      setProgress(null);
       setOperation(current => (current?.id === id ? null : current));
     }
   }, [t]);
@@ -60,7 +81,8 @@ export function AppOperationProvider({ children }: { children: ReactNode }) {
     isOperationActive: operation !== null,
     operationLabel: operation?.label ?? null,
     runExclusive,
-  }), [operation, runExclusive]);
+    updateOperationProgress,
+  }), [operation, runExclusive, updateOperationProgress]);
 
   return (
     <AppOperationContext.Provider value={value}>
@@ -82,9 +104,36 @@ export function AppOperationProvider({ children }: { children: ReactNode }) {
           style={styles.overlay}
         >
           <View accessible={false} style={styles.card}>
-            <ActivityIndicator size="large" color="#2563eb" />
-            <Text style={styles.title}>{operation.label}</Text>
-            <Text style={styles.description}>{t("为防止数据冲突，其他功能暂不可操作")}</Text>
+            <ActivityIndicator size="large" color={theme.accent} />
+            <ThemedText variant="bodyMedium" color={theme.textPrimary} style={styles.title}>
+              {operation.label}
+            </ThemedText>
+            {progress?.stage ? (
+              <ThemedText variant="small" color={theme.textSecondary} style={styles.stage}>
+                {progress.stage}
+              </ThemedText>
+            ) : null}
+            {progress && progress.total > 0 ? (
+              <View style={styles.progressBlock}>
+                <View style={[styles.progressTrack, { backgroundColor: theme.backgroundTertiary }]}>
+                  <View
+                    style={[
+                      styles.progressFill,
+                      {
+                        backgroundColor: theme.accent,
+                        width: `${Math.min(100, Math.max(0, Math.round((progress.current / progress.total) * 100)))}%`,
+                      },
+                    ]}
+                  />
+                </View>
+                <ThemedText variant="caption" color={theme.textMuted}>
+                  {Math.min(progress.current, progress.total)}/{progress.total}
+                </ThemedText>
+              </View>
+            ) : null}
+            <ThemedText variant="small" color={theme.textSecondary} style={styles.description}>
+              {t("为防止数据冲突，其他功能暂不可操作")}
+            </ThemedText>
           </View>
         </View>
       )}
@@ -100,7 +149,7 @@ export function useAppOperation(): AppOperationContextValue {
   return context;
 }
 
-const styles = StyleSheet.create({
+const createStyles = (theme: Theme) => StyleSheet.create({
   content: {
     flex: 1,
   },
@@ -110,27 +159,41 @@ const styles = StyleSheet.create({
     elevation: 9999,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(15, 23, 42, 0.58)',
+    backgroundColor: theme.overlay,
   },
   card: {
     minWidth: 240,
     maxWidth: '82%',
-    paddingHorizontal: 24,
-    paddingVertical: 28,
-    borderRadius: 16,
+    paddingHorizontal: Spacing["2xl"],
+    paddingVertical: Spacing["3xl"],
+    borderRadius: BorderRadius.xl,
     alignItems: 'center',
-    backgroundColor: '#ffffff',
-    gap: 12,
+    backgroundColor: theme.surfaceRaised,
+    gap: Spacing.md,
+    ...Shadows.lg,
   },
   title: {
-    fontSize: 17,
-    fontWeight: '600',
-    color: '#0f172a',
+    textAlign: 'center',
+  },
+  stage: {
+    textAlign: 'center',
+  },
+  progressBlock: {
+    alignSelf: 'stretch',
+    alignItems: 'center',
+    gap: Spacing.xs,
+  },
+  progressTrack: {
+    alignSelf: 'stretch',
+    height: 6,
+    borderRadius: BorderRadius.full,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: BorderRadius.full,
   },
   description: {
-    fontSize: 13,
-    lineHeight: 19,
     textAlign: 'center',
-    color: '#475569',
   },
 });

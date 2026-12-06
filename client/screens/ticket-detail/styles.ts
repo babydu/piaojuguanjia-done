@@ -46,7 +46,7 @@ export const createStyles = (theme: Theme) => {
       borderRadius: BorderRadius.xl,
       borderWidth: 1,
       borderColor: theme.borderLight,
-      shadowColor: theme.primary,
+      shadowColor: theme.accent,
       shadowOffset: { width: 0, height: 4 },
       shadowOpacity: 0.08,
       shadowRadius: 12,
@@ -97,7 +97,7 @@ export const createStyles = (theme: Theme) => {
     },
     dotActive: {
       width: 20,
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
     },
     // Info Section
     infoSection: {
@@ -115,7 +115,7 @@ export const createStyles = (theme: Theme) => {
     privateBadge: {
       flexDirection: 'row',
       alignItems: 'center',
-      backgroundColor: theme.primary + '15',
+      backgroundColor: theme.accentSoft,
       paddingHorizontal: Spacing.md,
       paddingVertical: Spacing.xs,
       borderRadius: BorderRadius.full,
@@ -130,7 +130,7 @@ export const createStyles = (theme: Theme) => {
     tag: {
       flexDirection: 'row',
       alignItems: 'center',
-      backgroundColor: theme.primary + '12',
+      backgroundColor: theme.accentSoft,
       paddingHorizontal: Spacing.md,
       paddingVertical: Spacing.xs + 2,
       borderRadius: BorderRadius.full,
@@ -272,7 +272,7 @@ export const createStyles = (theme: Theme) => {
       width: 80,
       height: 80,
       borderRadius: 40,
-      backgroundColor: theme.primary + '15',
+      backgroundColor: theme.accentSoft,
       justifyContent: 'center',
       alignItems: 'center',
       marginBottom: Spacing.lg,
@@ -301,7 +301,7 @@ export const createStyles = (theme: Theme) => {
     },
     privacyButton: {
       width: '100%',
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
       paddingVertical: Spacing.md + 2,
       borderRadius: BorderRadius.md,
       alignItems: 'center',

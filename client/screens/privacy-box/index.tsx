@@ -1,6 +1,6 @@
 import { useI18n } from '@/contexts/I18nProvider';
-import React, { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, AppState, FlatList, Image, TextInput, TouchableOpacity, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, AppState, FlatList, Image, View } from 'react-native';
 import { FontAwesome6 } from '@expo/vector-icons';
 import Toast from 'react-native-toast-message';
 import { useTheme } from '@/hooks/useTheme';
@@ -9,6 +9,8 @@ import { ThemedText } from '@/components/ThemedText';
 import { ThemedView } from '@/components/ThemedView';
 import { useSafeRouter } from '@/hooks/useSafeRouter';
 import AppHeader from '@/components/AppHeader';
+import { Button, Card, EmptyState, TextField, TicketListSkeleton } from '@/components/ui';
+import { IconSize, Spacing } from '@/constants/theme';
 import { LocalTicket, unifiedStorageService } from '@/services/local-storage';
 import { getPrivacyPasswordStatus, verifyPrivacyPassword } from '@/services/security/PrivacyPasswordService';
 import { isPrivacySessionUnlocked, lockPrivacySession, subscribePrivacySession, unlockPrivacySession } from '@/services/security/PrivacySession';
@@ -30,6 +32,7 @@ export default function PrivacyBoxScreen() {
   const router = useSafeRouter();
   const [isUnlocked, setIsUnlocked] = useState(false);
   const [hasPassword, setHasPassword] = useState<boolean | null>(null);
+  const [configError, setConfigError] = useState(false);
   const [password, setPassword] = useState('');
   const [passwordHint, setPasswordHint] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
@@ -58,17 +61,22 @@ export default function PrivacyBoxScreen() {
     };
   }, []);
 
+  const loadPasswordStatus = useCallback(async () => {
+    setConfigError(false);
+    setHasPassword(null);
+    try {
+      const status = await getPrivacyPasswordStatus();
+      setHasPassword(status.hasPassword);
+      setPasswordHint(status.hint);
+    } catch {
+      // 读取失败绝不能当成"尚未设置密码"：那会引导用户去覆盖已有的隐私箱密码。
+      setConfigError(true);
+    }
+  }, []);
+
   useEffect(() => {
-    getPrivacyPasswordStatus()
-      .then((status) => {
-        setHasPassword(status.hasPassword);
-        setPasswordHint(status.hint);
-      })
-      .catch(() => {
-        setHasPassword(false);
-        Toast.show({ type: 'error', text1: t("无法读取隐私箱配置") });
-      });
-  }, [t]);
+    void loadPasswordStatus();
+  }, [loadPasswordStatus]);
 
   const loadPrivateTickets = async () => {
     setLoadingTickets(true);
@@ -117,8 +125,8 @@ export default function PrivacyBoxScreen() {
         return;
       }
       setPassword('');
-       unlockPrivacySession();
-       setIsUnlocked(true);
+      unlockPrivacySession();
+      setIsUnlocked(true);
       await loadPrivateTickets();
     } catch {
       Toast.show({ type: 'error', text1: t("无法验证隐私箱密码") });
@@ -127,19 +135,55 @@ export default function PrivacyBoxScreen() {
     }
   };
 
+  const screenProps = {
+    backgroundColor: theme.backgroundRoot,
+    statusBarStyle: (isDark ? 'light' : 'dark') as 'light' | 'dark',
+  };
+
+  if (configError) {
+    return (
+      <Screen {...screenProps}>
+        <AppHeader title={t("隐私箱")} />
+        <View style={styles.container}>
+          <EmptyState
+            icon="triangle-exclamation"
+            title={t("无法读取隐私箱配置")}
+            description={t("请稍后重试")}
+            actionLabel={t("重试")}
+            onAction={() => { void loadPasswordStatus(); }}
+          />
+        </View>
+      </Screen>
+    );
+  }
+
   if (hasPassword === null) {
-    return <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}><AppHeader title={t("隐私箱")} /><View style={styles.emptyContainer}><ActivityIndicator color={theme.primary} /></View></Screen>;
+    return (
+      <Screen {...screenProps}>
+        <AppHeader title={t("隐私箱")} />
+        <View style={styles.container}>
+          <ActivityIndicator color={theme.accent} />
+        </View>
+      </Screen>
+    );
   }
 
   if (!hasPassword) {
     return (
-      <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
+      <Screen {...screenProps}>
         <AppHeader title={t("隐私箱")} />
         <View style={styles.container}>
-          <View style={styles.lockIcon}><FontAwesome6 name="lock" size={32} color={theme.primary} /></View>
+          <View style={styles.lockIcon}>
+            <FontAwesome6 name="lock" size={IconSize["2xl"]} color={theme.accent} />
+          </View>
           <ThemedText variant="h4" color={theme.textPrimary} style={styles.title}>{t("请先设置隐私箱密码")}</ThemedText>
           <ThemedText variant="body" color={theme.textSecondary} style={styles.desc}>{t("密码仅保存在当前设备。")}</ThemedText>
-          <TouchableOpacity style={styles.button} onPress={() => router.push('/privacy-password')}><ThemedText style={styles.buttonText}>{t("设置密码")}</ThemedText></TouchableOpacity>
+          <Button
+            label={t("设置密码")}
+            onPress={() => router.push('/privacy-password')}
+            size="lg"
+            fullWidth
+          />
         </View>
       </Screen>
     );
@@ -147,31 +191,70 @@ export default function PrivacyBoxScreen() {
 
   if (!isUnlocked) {
     return (
-      <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
+      <Screen {...screenProps}>
         <AppHeader title={t("隐私箱")} />
         <View style={styles.container}>
-          <View style={styles.lockIcon}><FontAwesome6 name="lock" size={32} color={theme.primary} /></View>
+          <View style={styles.lockIcon}>
+            <FontAwesome6 name="lock" size={IconSize["2xl"]} color={theme.accent} />
+          </View>
           <ThemedText variant="h4" color={theme.textPrimary} style={styles.title}>{t("隐私箱已锁定")}</ThemedText>
           <ThemedText variant="body" color={theme.textSecondary} style={styles.desc}>{t("请输入密码解锁隐私箱")}</ThemedText>
-          <View style={styles.inputContainer}><TextInput style={styles.input} placeholder={t("请输入密码")} placeholderTextColor={theme.textMuted} secureTextEntry value={password} onChangeText={setPassword} onSubmitEditing={handleVerify} /></View>
-          {passwordHint && <View style={styles.hintBox}><FontAwesome6 name="lightbulb" size={14} color={theme.textMuted} /><ThemedText variant="small" color={theme.textMuted} style={styles.hintText}>{t("提示：")}{passwordHint}</ThemedText></View>}
-          <TouchableOpacity style={styles.button} onPress={handleVerify} disabled={verifying}>{verifying ? <ActivityIndicator color={theme.buttonPrimaryText} /> : <ThemedText style={styles.buttonText}>{t("解锁")}</ThemedText>}</TouchableOpacity>
+          <TextField
+            value={password}
+            onChangeText={setPassword}
+            placeholder={t("请输入密码")}
+            secureTextEntry
+            onSubmitEditing={() => { void handleVerify(); }}
+            style={styles.field}
+          />
+          {passwordHint ? (
+            <View style={styles.hintBox}>
+              <FontAwesome6 name="lightbulb" size={IconSize.sm} color={theme.textMuted} />
+              <ThemedText variant="small" color={theme.textMuted} style={styles.hintText}>{t("提示：")}{passwordHint}</ThemedText>
+            </View>
+          ) : null}
+          <Button
+            label={t("解锁")}
+            onPress={() => { void handleVerify(); }}
+            loading={verifying}
+            size="lg"
+            fullWidth
+          />
         </View>
       </Screen>
     );
   }
 
   return (
-    <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
+    <Screen {...screenProps}>
       <AppHeader title={t("隐私箱")} />
       <ThemedView level="root" style={styles.scrollContent}>
-        {loadingTickets ? <View style={styles.emptyContainer}><ActivityIndicator size="large" color={theme.primary} /></View> : (
+        {loadingTickets ? (
+          <TicketListSkeleton count={4} />
+        ) : (
           <FlatList
             data={privateTickets}
             keyExtractor={(item) => item.id}
-            contentContainerStyle={privateTickets.length ? styles.listContent : styles.emptyContainer}
-            ListEmptyComponent={<><FontAwesome6 name="box-archive" size={48} color={theme.textMuted} /><ThemedText variant="body" color={theme.textMuted} style={styles.emptyText}>{t("暂无私密票据")}</ThemedText></>}
-            renderItem={({ item }) => <TouchableOpacity style={styles.ticketCard} onPress={() => router.push('/ticket-detail', { id: item.id })}><View style={styles.ticketContent}>{item.thumbnailUri && <Image source={{ uri: item.thumbnailUri }} style={styles.ticketImage} />}<View style={styles.ticketInfo}><ThemedText variant="body" color={theme.textPrimary} numberOfLines={1}>{item.title}</ThemedText>{item.ticketDate && <ThemedText variant="small" color={theme.textSecondary}>{item.ticketDate}</ThemedText>}</View><FontAwesome6 name="chevron-right" size={16} color={theme.textMuted} /></View></TouchableOpacity>}
+            contentContainerStyle={styles.listContent}
+            showsVerticalScrollIndicator={false}
+            ListEmptyComponent={<EmptyState icon="box-archive" title={t("暂无私密票据")} />}
+            renderItem={({ item }) => (
+              <Card
+                padding={Spacing.md}
+                style={styles.ticketCard}
+                onPress={() => router.push('/ticket-detail', { id: item.id })}
+                accessibilityLabel={item.title}
+              >
+                <View style={styles.ticketContent}>
+                  {item.thumbnailUri ? <Image source={{ uri: item.thumbnailUri }} style={styles.ticketImage} /> : null}
+                  <View style={styles.ticketInfo}>
+                    <ThemedText variant="body" color={theme.textPrimary} numberOfLines={1}>{item.title}</ThemedText>
+                    {item.ticketDate ? <ThemedText variant="small" color={theme.textSecondary}>{item.ticketDate}</ThemedText> : null}
+                  </View>
+                  <FontAwesome6 name="chevron-right" size={IconSize.sm} color={theme.textMuted} />
+                </View>
+              </Card>
+            )}
           />
         )}
       </ThemedView>

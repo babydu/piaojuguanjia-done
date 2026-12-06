@@ -1,5 +1,5 @@
 import { StyleSheet } from 'react-native';
-import { Spacing, BorderRadius, Theme } from '@/constants/theme';
+import { Spacing, BorderRadius, Shadows, Theme } from '@/constants/theme';
 
 export const createStyles = (theme: Theme) => {
   return StyleSheet.create({
@@ -7,31 +7,23 @@ export const createStyles = (theme: Theme) => {
       flexGrow: 1,
       paddingHorizontal: Spacing.lg,
       paddingTop: Spacing.md,
-      paddingBottom: Spacing["3xl"],
+      paddingBottom: Spacing.lg,
     },
-    emptyContainer: {
-      flex: 1,
-      justifyContent: 'center',
-      alignItems: 'center',
-      paddingVertical: Spacing["3xl"],
-    },
-    emptyIcon: {
-      width: 80,
-      height: 80,
-      borderRadius: 40,
-      backgroundColor: theme.backgroundTertiary,
-      justifyContent: 'center',
-      alignItems: 'center',
-      marginBottom: Spacing.lg,
+    skeletonContainer: {
+      paddingHorizontal: Spacing.lg,
+      paddingTop: Spacing.md,
     },
     ticketCard: {
       backgroundColor: theme.backgroundDefault,
       borderRadius: BorderRadius.lg,
-      marginBottom: Spacing.md,
+      marginBottom: Spacing.sm,
       overflow: 'hidden',
+      ...Shadows.sm,
     },
     ticketContent: {
       flexDirection: 'row',
+      alignItems: 'center',
+      gap: Spacing.md,
       padding: Spacing.md,
     },
     thumbnail: {
@@ -39,51 +31,44 @@ export const createStyles = (theme: Theme) => {
       height: 60,
       borderRadius: BorderRadius.md,
       backgroundColor: theme.backgroundTertiary,
+      justifyContent: 'center',
+      alignItems: 'center',
     },
     ticketInfo: {
       flex: 1,
-      marginLeft: Spacing.md,
-      justifyContent: 'center',
-    },
-    ticketTitle: {
-      marginBottom: Spacing.xs,
+      gap: Spacing.xs,
     },
     ticketMeta: {
       flexDirection: 'row',
       alignItems: 'center',
+      gap: Spacing.xs,
     },
     deletedAt: {
-      marginLeft: Spacing.sm,
+      flexShrink: 1,
     },
     actions: {
       flexDirection: 'row',
-      borderTopWidth: 1,
-      borderTopColor: theme.borderLight,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: theme.divider,
     },
     actionButton: {
       flex: 1,
       flexDirection: 'row',
       justifyContent: 'center',
       alignItems: 'center',
-      paddingVertical: Spacing.md,
+      gap: Spacing.sm,
+      minHeight: 44,
+      paddingVertical: Spacing.sm,
     },
     actionButtonLeft: {
-      borderRightWidth: 1,
-      borderRightColor: theme.borderLight,
+      borderRightWidth: StyleSheet.hairlineWidth,
+      borderRightColor: theme.divider,
     },
-    actionText: {
-      marginLeft: Spacing.sm,
-    },
-    restoreText: {
-      color: theme.primary,
-    },
-    deleteText: {
-      color: theme.error,
-    },
+    actionText: {},
     tipText: {
       textAlign: 'center',
-      marginTop: Spacing.lg,
       paddingHorizontal: Spacing.xl,
+      paddingBottom: Spacing.lg,
     },
   });
 };

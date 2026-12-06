@@ -148,7 +148,7 @@ export default function PdfExportScreen() {
                 <Switch
                   value={content[option.key]}
                   onValueChange={value => toggleContent(option.key, value)}
-                  trackColor={{ true: theme.primary, false: theme.border }}
+                  trackColor={{ true: theme.accent, false: theme.border }}
                   accessibilityLabel={t("导出{name}", { name: option.label })}
                 />
               </View>
@@ -175,7 +175,7 @@ export default function PdfExportScreen() {
                   <FontAwesome6
                     name={option.key === 'auto' ? 'file-lines' : 'id-card'}
                     size={20}
-                    color={selected ? theme.primary : theme.textMuted}
+                    color={selected ? theme.accent : theme.textMuted}
                   />
                   <ThemedText style={styles.layoutTitle}>{option.title}</ThemedText>
                   <ThemedText style={styles.layoutDescription}>{option.description}</ThemedText>
@@ -198,7 +198,7 @@ export default function PdfExportScreen() {
                 accessibilityState={{ selected: margin === option.key }}
                 accessibilityLabel={`${option.label}，${option.description}`}
               >
-                <ThemedText style={[styles.segmentText, margin === option.key && { color: theme.primary, fontWeight: '600' }]}>
+                <ThemedText style={[styles.segmentText, margin === option.key && { color: theme.accent, fontWeight: '600' }]}>
                   {option.label} · {PDF_MARGINS[option.key]}pt
                 </ThemedText>
               </PressableScale>
@@ -215,7 +215,7 @@ export default function PdfExportScreen() {
           accessibilityRole="button"
           accessibilityLabel={t("生成并分享 PDF")}
         >
-          {exporting ? <ActivityIndicator color={theme.buttonPrimaryText} /> : <FontAwesome6 name="file-pdf" size={18} color={theme.buttonPrimaryText} />}
+          {exporting ? <ActivityIndicator color={theme.onAccent} /> : <FontAwesome6 name="file-pdf" size={18} color={theme.onAccent} />}
           <ThemedText style={styles.exportButtonText}>{exporting ? t("正在生成 PDF…") : t("生成并分享 PDF")}</ThemedText>
         </PressableScale>
       </View>

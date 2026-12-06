@@ -1,5 +1,5 @@
 import React from 'react';
-import { Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Switch, Text, TextInput, View } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import SettingsScreen from './index';
 import { unifiedStorageService } from '@/services/local-storage';
@@ -63,6 +63,20 @@ const savedSettings = {
   llm: { enabled: false, baseUrl: '', model: '', timeoutMs: 40_000 },
 };
 
+/** 共享按钮组件使用 PressableScale，按无障碍标签查找可点击节点。 */
+function pressable(tree: ReactTestRenderer, label: string) {
+  const result = tree.root.findAll(node => typeof node.props?.onPress === 'function' && node.props?.accessibilityLabel === label)[0];
+  if (!result) throw new Error(`Missing pressable: ${label}`);
+  return result;
+}
+
+async function press(tree: ReactTestRenderer, label: string) {
+  await act(async () => {
+    pressable(tree, label).props.onPress();
+    await new Promise(resolve => setImmediate(resolve));
+  });
+}
+
 describe('SettingsScreen 加载恢复', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -78,9 +92,9 @@ describe('SettingsScreen 加载恢复', () => {
     await act(async () => { tree = create(<SettingsScreen />); });
     expect(tree.root.findAllByType(Text).map(node => node.props.children)).toContain('本地设置读取失败');
 
-    const retry = tree.root.findAllByType(TouchableOpacity).find(node => node.props.accessibilityRole === 'button' || node.props.accessibilityLabel === '重试');
-    expect(retry).toBeDefined();
-    await act(async () => { await retry!.props.onPress(); });
+    const retry = tree.root.findAll(node => typeof node.props?.onPress === 'function' && node.props?.accessibilityLabel === '重试');
+    expect(retry.length).toBeGreaterThan(0);
+    await press(tree, '重试');
 
     expect(initialize).toHaveBeenCalledTimes(2);
     expect(getSettings).toHaveBeenCalledTimes(1);
@@ -97,10 +111,7 @@ describe('SettingsScreen 加载恢复', () => {
     expect(tree.root.findAllByType(Text).map(node => node.props.children)).toContain('启用后，主识别流程不再运行本地 OCR；只有主动选择“使用本地 OCR”或使用私密票据时才会运行本地 OCR。');
 
     await act(async () => { visionSwitch()!.props.onValueChange(true); });
-    await act(async () => {
-      const save = tree.root.findAllByType(TouchableOpacity).find(node => node.findAllByType(Text).some(text => text.props.children === '保存本地设置'));
-      await save!.props.onPress();
-    });
+    await press(tree, '保存本地设置');
 
     expect(updateSettings.mock.calls[0][0].llm.vision).toEqual({ enabled: true });
     await act(async () => tree.unmount());

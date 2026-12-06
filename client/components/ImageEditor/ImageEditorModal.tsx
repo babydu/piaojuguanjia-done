@@ -449,7 +449,7 @@ export function ImageEditorModal({
       <View style={styles.enhancementPanel}>
         <View style={styles.enhancementHeader}>
           <View style={styles.enhancementTitle}>
-            <FontAwesome6 name="wand-magic-sparkles" size={14} color={theme.primary} />
+            <FontAwesome6 name="wand-magic-sparkles" size={14} color={theme.accent} />
             <ThemedText variant="smallMedium" color={theme.textPrimary}>{t("票据增强")}</ThemedText>
           </View>
           <ThemedText variant="caption" color={theme.textSecondary}>
@@ -464,9 +464,9 @@ export function ImageEditorModal({
             maximumValue={100}
             step={5}
             value={enhancementStrength}
-            minimumTrackTintColor={theme.primary}
+            minimumTrackTintColor={theme.accent}
             maximumTrackTintColor={theme.border}
-            thumbTintColor={theme.primary}
+            thumbTintColor={theme.accent}
             disabled={!canApply}
             onValueChange={value => setEnhancementStrength(Math.round(value))}
             onSlidingComplete={value => { if (canApply) void applyEnhancement(value); }}
@@ -476,7 +476,7 @@ export function ImageEditorModal({
         </View>
         <View style={styles.enhancementActions}>
           <Pressable onPress={() => { setEnhancementStrength(DEFAULT_ENHANCEMENT_STRENGTH); if (canApply) void applyEnhancement(DEFAULT_ENHANCEMENT_STRENGTH); }}>
-            <ThemedText variant="caption" color={theme.primary}>{t("恢复推荐")}</ThemedText>
+            <ThemedText variant="caption" color={theme.accent}>{t("恢复推荐")}</ThemedText>
           </Pressable>
           {canApply && (
             <Pressable onPress={() => void applyEnhancement(0)}>
@@ -618,9 +618,9 @@ export function ImageEditorModal({
               disabled={phase !== 'editing'}
             >
               {phase === 'processing' ? (
-                <ActivityIndicator size="small" color={theme.buttonPrimaryText} />
+                <ActivityIndicator size="small" color={theme.onAccent} />
               ) : (
-                <ThemedText variant="smallMedium" color={phase === 'editing' ? theme.buttonPrimaryText : theme.textMuted}>
+                <ThemedText variant="smallMedium" color={phase === 'editing' ? theme.onAccent : theme.textMuted}>
                   {t("完成")}</ThemedText>
               )}
             </TouchableOpacity>
@@ -630,7 +630,7 @@ export function ImageEditorModal({
           <View style={styles.previewContainer}>
             {(phase === 'detecting' || phase === 'processing') && (
               <View style={styles.processingOverlay}>
-                <ActivityIndicator size="large" color={theme.primary} />
+                <ActivityIndicator size="large" color={theme.accent} />
                 <ThemedText variant="body" color="#FFFFFF" style={{ marginTop: Spacing.sm }}>
                   {processingText}
                 </ThemedText>
@@ -682,8 +682,8 @@ export function ImageEditorModal({
                 <ThemedText variant="small" color={theme.textSecondary}>{t("跳过")}</ThemedText>
               </TouchableOpacity>
               <Pressable style={styles.edgeConfirmBtn} onPress={handleConfirmEdges} accessibilityLabel={t("确认裁剪边框")}>
-                <FontAwesome6 name="check" size={16} color={theme.buttonPrimaryText} />
-                <ThemedText variant="smallMedium" color={theme.buttonPrimaryText}>{t("确认")}</ThemedText>
+                <FontAwesome6 name="check" size={16} color={theme.onAccent} />
+                <ThemedText variant="smallMedium" color={theme.onAccent}>{t("确认")}</ThemedText>
               </Pressable>
             </View>
           )}
@@ -694,7 +694,7 @@ export function ImageEditorModal({
               <View style={styles.processToolbar}>
               <TouchableOpacity style={styles.toolBtn} onPress={handleRotate90}>
                 <View style={styles.toolIcon}>
-                  <FontAwesome6 name="rotate-right" size={20} color={theme.primary} />
+                  <FontAwesome6 name="rotate-right" size={20} color={theme.accent} />
                 </View>
                 <ThemedText variant="small" color={theme.textPrimary}>{t("旋转")}</ThemedText>
               </TouchableOpacity>
@@ -723,7 +723,7 @@ const createStyles = (theme: any) => StyleSheet.create({
   },
   closeBtn: { padding: Spacing.sm },
   saveBtn: {
-    backgroundColor: theme.primary, paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm,
+    backgroundColor: theme.accent, paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm,
     borderRadius: BorderRadius.lg, minWidth: 60, alignItems: 'center',
   },
   saveBtnDisabled: { backgroundColor: theme.textMuted },
@@ -771,7 +771,7 @@ const createStyles = (theme: any) => StyleSheet.create({
   edgeSkipBtn: { paddingVertical: Spacing.sm, paddingHorizontal: Spacing.lg },
   edgeConfirmBtn: {
     flexDirection: 'row', alignItems: 'center', gap: Spacing.xs,
-    backgroundColor: theme.primary, paddingVertical: Spacing.md, paddingHorizontal: Spacing.xl,
+    backgroundColor: theme.accent, paddingVertical: Spacing.md, paddingHorizontal: Spacing.xl,
     borderRadius: BorderRadius.lg,
   },
   processToolbar: {

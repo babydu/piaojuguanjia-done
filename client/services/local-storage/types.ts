@@ -27,6 +27,7 @@ export interface TicketIndexItem {
   collectionId?: string;  // 所属合集 ID（用于列表显示）
   collectionName?: string; // 公开票据的合集名称；私密占位项必须省略
   tagRefs?: TicketTagRef[]; // 公开票据的稳定标签引用；私密占位项必须省略
+  hasOcr?: boolean; // 是否已识别出 OCR 文本，供统计页免读盘统计；旧索引项可能缺失
   metadataPending?: boolean; // 私密索引占位项，解锁后需要从密文元数据补全
 }
 

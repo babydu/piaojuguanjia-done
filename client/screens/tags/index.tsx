@@ -1,24 +1,22 @@
 import { useI18n } from '@/contexts/I18nProvider';
-import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import {
   ScrollView,
-  TouchableOpacity,
   View,
-  Modal,
-  TextInput,
-  ActivityIndicator,
-  Alert,
   FlatList,
 } from 'react-native';
 import { FontAwesome6 } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
 import { Screen } from '@/components/Screen';
 import { ThemedText } from '@/components/ThemedText';
-import { useSafeRouter } from '@/hooks/useSafeRouter';
 import { useFocusEffect } from 'expo-router';
 import Toast from 'react-native-toast-message';
+import AppHeader from '@/components/AppHeader';
 import { unifiedStorageService } from '@/services/local-storage';
 import { subscribePrivacySession } from '@/services/security/PrivacySession';
+import { MotionModal, PressableScale } from '@/components/Motion';
+import { Button, ConfirmDialog, EmptyState, Skeleton, TextField } from '@/components/ui';
+import { BorderRadius, IconSize, Spacing, getTagColor } from '@/constants/theme';
 import { createStyles } from './styles';
 
 interface Tag {
@@ -31,15 +29,16 @@ export default function TagsScreen() {
   const { t } = useI18n();
   const { theme, isDark } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
-  const router = useSafeRouter();
   const [tags, setTags] = useState<Tag[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [modalVisible, setModalVisible] = useState(false);
   const [mergeModalVisible, setMergeModalVisible] = useState(false);
   const [editingTag, setEditingTag] = useState<Tag | null>(null);
   const [tagName, setTagName] = useState('');
+  const [pendingDelete, setPendingDelete] = useState<Tag | null>(null);
   const [, setPrivacyRevision] = useState(0);
-  
+  const hasLoadedRef = useRef(false);
+
   // 合并相关状态
   const [isSelectingMerge, setIsSelectingMerge] = useState(false);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
@@ -47,14 +46,17 @@ export default function TagsScreen() {
   const [isSavingTag, setIsSavingTag] = useState(false);
 
   const fetchTags = useCallback(async () => {
-    setIsLoading(true);
+    // 只有首次进入才显示骨架；后续刷新保留列表，避免隐私解锁或返回时闪屏。
+    const showFullLoading = !hasLoadedRef.current;
+    if (showFullLoading) setIsLoading(true);
     try {
       const localTags = await unifiedStorageService.getTags();
       setTags(localTags.map(tag => ({ id: tag.id, name: tag.name, ticketCount: tag.count })));
+      hasLoadedRef.current = true;
     } catch (error) {
       console.error('获取标签列表失败:', error);
     } finally {
-      setIsLoading(false);
+      if (showFullLoading) setIsLoading(false);
     }
   }, []);
 
@@ -76,24 +78,20 @@ export default function TagsScreen() {
   };
 
   const handleEditTag = (tag: Tag) => {
-    if (isSelectingMerge) {
-      toggleTagSelection(tag.id);
-    } else {
-      setEditingTag(tag);
-      setTagName(tag.name);
-      setModalVisible(true);
-    }
+    setEditingTag(tag);
+    setTagName(tag.name);
+    setModalVisible(true);
   };
 
   const handleDeleteTag = (tag: Tag) => {
-    Alert.alert(
-      t("删除确认"),
-      t("确定要删除标签\"{name}\"吗？该标签将从 {count} 张票据上移除，票据本身不会删除。", { name: tag.name, count: tag.ticketCount }),
-      [
-        { text: t("取消"), style: 'cancel' },
-        { text: t("删除"), style: 'destructive', onPress: () => void deleteTag(tag) },
-      ]
-    );
+    setPendingDelete(tag);
+  };
+
+  const confirmDeleteTag = async () => {
+    const tag = pendingDelete;
+    if (!tag) return;
+    setPendingDelete(null);
+    await deleteTag(tag);
   };
 
   const deleteTag = async (tag: Tag) => {
@@ -222,9 +220,9 @@ export default function TagsScreen() {
 
   const renderTagItem = ({ item }: { item: Tag }) => {
     const isSelected = selectedTags.includes(item.id);
-    
+
     return (
-      <TouchableOpacity
+      <PressableScale
         style={[styles.tagItem, isSelected && styles.tagItemSelected]}
         onPress={() => {
           if (isSelectingMerge) {
@@ -237,6 +235,7 @@ export default function TagsScreen() {
           }
         }}
         delayLongPress={500}
+        pressedScale={0.99}
         accessibilityRole={isSelectingMerge ? 'checkbox' : 'button'}
         accessibilityState={isSelectingMerge ? { selected: isSelected } : undefined}
         accessibilityLabel={t("{name}，{count} 张票据", { name: item.name, count: item.ticketCount })}
@@ -245,100 +244,93 @@ export default function TagsScreen() {
           {isSelectingMerge && (
             <View style={[styles.checkbox, isSelected && styles.checkboxSelected]}>
               {isSelected && (
-                <FontAwesome6 name="check" size={12} color={theme.buttonPrimaryText} />
+                <FontAwesome6 name="check" size={IconSize.xs} color={theme.onAccent} />
               )}
             </View>
           )}
-          <ThemedText variant="bodyMedium" color={theme.textPrimary} style={styles.tagName}>
+          <View style={[styles.tagDot, { backgroundColor: getTagColor(item.name) }]} />
+          <ThemedText variant="bodyMedium" color={theme.textPrimary} style={styles.tagName} numberOfLines={1}>
             {item.name}
           </ThemedText>
           <ThemedText variant="caption" color={theme.textMuted} style={styles.tagCount}>
-            {t("{count} 张票据", { count: item.ticketCount })}</ThemedText>
+            {t("{count} 张票据", { count: item.ticketCount })}
+          </ThemedText>
         </View>
         {!isSelectingMerge && (
           <View style={styles.tagActions}>
-            <TouchableOpacity
+            <PressableScale
               style={styles.actionButton}
               onPress={() => handleEditTag(item)}
-              accessibilityRole="button"
               accessibilityLabel={t("编辑标签")}
+              hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
             >
-              <FontAwesome6 name="pen" size={16} color={theme.primary} />
-            </TouchableOpacity>
-            <TouchableOpacity
+              <FontAwesome6 name="pen" size={IconSize.sm} color={theme.accent} />
+            </PressableScale>
+            <PressableScale
               style={styles.actionButton}
               onPress={() => handleDeleteTag(item)}
-              accessibilityRole="button"
               accessibilityLabel={t("删除标签")}
+              hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
             >
-              <FontAwesome6 name="trash" size={16} color={theme.error} />
-            </TouchableOpacity>
+              <FontAwesome6 name="trash" size={IconSize.sm} color={theme.error} />
+            </PressableScale>
           </View>
         )}
-      </TouchableOpacity>
+      </PressableScale>
     );
   };
 
-  const selectedTagsData = tags.filter(t => selectedTags.includes(t.id));
+  const selectedTagsData = tags.filter(tag => selectedTags.includes(tag.id));
 
   return (
     <Screen
       backgroundColor={theme.backgroundRoot}
       statusBarStyle={isDark ? 'light' : 'dark'}
     >
-      {/* Header */}
-      <View style={styles.header}>
-        <TouchableOpacity
-          style={styles.backButton}
-          accessibilityRole="button"
-          accessibilityLabel={isSelectingMerge ? t("取消") : t("返回")}
-          onPress={isSelectingMerge ? cancelMergeMode : () => router.back()}
-        >
-          <FontAwesome6 
-            name={isSelectingMerge ? 'xmark' : 'arrow-left'} 
-            size={20} 
-            color={theme.textPrimary} 
-          />
-        </TouchableOpacity>
-        <ThemedText variant="h4" color={theme.textPrimary} style={styles.headerTitle}>
-          {isSelectingMerge ? t("选择要合并的标签") : t("标签管理")}
-        </ThemedText>
-        {isSelectingMerge ? (
-          <TouchableOpacity 
-            style={styles.mergeButton} 
-            onPress={openMergeModal}
-            disabled={selectedTags.length < 2}
-          >
-            <ThemedText 
-              variant="smallMedium" 
-              color={selectedTags.length >= 2 ? theme.buttonPrimaryText : theme.textMuted}
-            >
-              {t("合并({count})", { count: selectedTags.length })}
-            </ThemedText>
-          </TouchableOpacity>
-        ) : (
-          <TouchableOpacity style={styles.addButton} onPress={handleAddTag}>
-            <ThemedText variant="smallMedium" color={theme.buttonPrimaryText}>
-              {t("新建")}</ThemedText>
-          </TouchableOpacity>
-        )}
-      </View>
+      <AppHeader
+        showBack
+        title={isSelectingMerge ? t("选择要合并的标签") : t("标签管理")}
+        onBackPress={() => {
+          if (!isSelectingMerge) return false;
+          cancelMergeMode();
+          return true;
+        }}
+        rightAction={
+          isSelectingMerge ? (
+            <Button
+              label={t("合并({count})", { count: selectedTags.length })}
+              size="sm"
+              onPress={openMergeModal}
+              disabled={selectedTags.length < 2}
+            />
+          ) : (
+            <Button label={t("新建")} size="sm" onPress={handleAddTag} />
+          )
+        }
+      />
 
       {/* Merge Mode Hint */}
       {isSelectingMerge && (
         <View style={styles.mergeHint}>
           <ThemedText variant="small" color={theme.textSecondary}>
-            {t("点击选择要合并的标签，至少选择 2 个")}</ThemedText>
+            {t("点击选择要合并的标签，至少选择 2 个")}
+          </ThemedText>
         </View>
       )}
 
       {/* Merge Mode Start Button */}
       {!isSelectingMerge && tags.length >= 2 && (
-        <TouchableOpacity style={styles.mergeStartButton} onPress={startMergeMode}>
-          <FontAwesome6 name="code-merge" size={16} color={theme.primary} />
-          <ThemedText variant="small" color={theme.primary} style={{ marginLeft: 8 }}>
-            {t("合并标签")}</ThemedText>
-        </TouchableOpacity>
+        <PressableScale
+          style={styles.mergeStartButton}
+          onPress={startMergeMode}
+          pressedScale={0.99}
+          accessibilityLabel={t("合并标签")}
+        >
+          <FontAwesome6 name="code-merge" size={IconSize.sm} color={theme.accent} />
+          <ThemedText variant="smallMedium" color={theme.accent}>
+            {t("合并标签")}
+          </ThemedText>
+        </PressableScale>
       )}
 
       {/* List */}
@@ -349,103 +341,123 @@ export default function TagsScreen() {
         contentContainerStyle={styles.listContent}
         ListEmptyComponent={
           isLoading ? (
-            <ActivityIndicator size="large" color={theme.primary} style={{ marginTop: 20 }} />
-          ) : (
-            <View style={styles.emptyState}>
-              <FontAwesome6 name="tags" size={64} color={theme.textMuted} />
-              <ThemedText variant="body" color={theme.textMuted} style={styles.emptyStateText}>
-                {t("暂无标签")}</ThemedText>
+            <View>
+              {[0, 1, 2, 3].map(index => (
+                <View key={index} style={styles.skeletonRow}>
+                  <Skeleton width={10} height={10} radius={5} />
+                  <Skeleton width="46%" height={14} />
+                  <Skeleton width="18%" height={10} />
+                </View>
+              ))}
             </View>
+          ) : (
+            <EmptyState
+              icon="tags"
+              title={t("暂无标签")}
+              actionLabel={t("新建")}
+              onAction={handleAddTag}
+            />
           )
         }
       />
 
       {/* Edit/Create Modal */}
-      <Modal
+      <MotionModal
         visible={modalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setModalVisible(false)}
+        onRequestClose={() => {
+          if (!isSavingTag) setModalVisible(false);
+        }}
+        panelStyle={[styles.modalPanel, { backgroundColor: theme.surfaceRaised }]}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <ThemedText variant="h4" color={theme.textPrimary} style={styles.modalTitle}>
-              {editingTag ? t("编辑标签") : t("新建标签")}
-            </ThemedText>
-            <TextInput
-              style={styles.modalInput}
-              placeholder={t("请输入标签名称")}
-              placeholderTextColor={theme.textMuted}
-              value={tagName}
-              onChangeText={setTagName}
-              autoFocus
-            />
-            <View style={styles.modalButtons}>
-              <TouchableOpacity
-                style={[styles.modalButton, styles.cancelButton]}
-                onPress={() => setModalVisible(false)}
-              >
-                <ThemedText variant="body" color={theme.textPrimary}>
-                  {t("取消")}</ThemedText>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.modalButton, styles.confirmButton, isSavingTag && styles.modalButtonDisabled]}
-                onPress={handleSaveTag}
-                disabled={isSavingTag}
-              >
-                {isSavingTag ? (
-                  <ActivityIndicator size="small" color={theme.buttonPrimaryText} />
-                ) : (
-                  <ThemedText variant="body" color={theme.buttonPrimaryText}>
-                    {t("确定")}</ThemedText>
-                )}
-              </TouchableOpacity>
-            </View>
-          </View>
+        <ThemedText variant="h4" color={theme.textPrimary}>
+          {editingTag ? t("编辑标签") : t("新建标签")}
+        </ThemedText>
+        <TextField
+          value={tagName}
+          onChangeText={setTagName}
+          placeholder={t("请输入标签名称")}
+          autoFocus
+          onSubmitEditing={() => { void handleSaveTag(); }}
+        />
+        <View style={styles.modalActions}>
+          <Button
+            label={t("取消")}
+            variant="secondary"
+            onPress={() => setModalVisible(false)}
+            style={styles.modalAction}
+            disabled={isSavingTag}
+          />
+          <Button
+            label={t("确定")}
+            onPress={() => { void handleSaveTag(); }}
+            style={styles.modalAction}
+            loading={isSavingTag}
+          />
         </View>
-      </Modal>
+      </MotionModal>
 
       {/* Merge Modal */}
-      <Modal
+      <MotionModal
         visible={mergeModalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setMergeModalVisible(false)}
+        onRequestClose={() => {
+          if (!isMerging) setMergeModalVisible(false);
+        }}
+        panelStyle={[styles.modalPanel, { backgroundColor: theme.surfaceRaised }]}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.mergeModalContent}>
-            <ThemedText variant="h4" color={theme.textPrimary} style={styles.modalTitle}>
-              {t("选择目标标签")}</ThemedText>
-            <ThemedText variant="small" color={theme.textMuted} style={{ marginBottom: 16 }}>
-              {t("其他选中的标签将合并到此标签")}</ThemedText>
-            
-            <ScrollView style={styles.mergeList}>
-              {selectedTagsData.map(tag => (
-                <TouchableOpacity
-                  key={tag.id}
-                  style={styles.mergeItem}
-                  onPress={() => handleMerge(tag.id)}
-                  disabled={isMerging}
-                >
-                  <ThemedText variant="body" color={theme.textPrimary}>
-                    {tag.name}
-                  </ThemedText>
-                  <ThemedText variant="caption" color={theme.textMuted}>
-                    {t("{count} 张票据", { count: tag.ticketCount })}</ThemedText>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-
-            <TouchableOpacity
-              style={[styles.modalButton, styles.cancelButton, { marginTop: 16 }]}
-              onPress={() => setMergeModalVisible(false)}
-            >
-              <ThemedText variant="body" color={theme.textPrimary}>
-                {t("取消")}</ThemedText>
-            </TouchableOpacity>
-          </View>
+        <View style={styles.modalHeader}>
+          <ThemedText variant="h4" color={theme.textPrimary}>
+            {t("选择目标标签")}
+          </ThemedText>
+          <ThemedText variant="small" color={theme.textMuted}>
+            {t("其他选中的标签将合并到此标签")}
+          </ThemedText>
         </View>
-      </Modal>
+
+        <ScrollView style={styles.mergeList}>
+          {selectedTagsData.map(tag => (
+            <PressableScale
+              key={tag.id}
+              style={styles.mergeItem}
+              onPress={() => { void handleMerge(tag.id); }}
+              disabled={isMerging}
+              pressedScale={0.99}
+              accessibilityLabel={tag.name}
+            >
+              <View style={styles.mergeItemLeft}>
+                <View style={[styles.tagDot, { backgroundColor: getTagColor(tag.name) }]} />
+                <ThemedText variant="body" color={theme.textPrimary} numberOfLines={1}>
+                  {tag.name}
+                </ThemedText>
+              </View>
+              <ThemedText variant="caption" color={theme.textMuted}>
+                {t("{count} 张票据", { count: tag.ticketCount })}
+              </ThemedText>
+            </PressableScale>
+          ))}
+        </ScrollView>
+
+        <Button
+          label={t("取消")}
+          variant="secondary"
+          onPress={() => setMergeModalVisible(false)}
+          disabled={isMerging}
+          fullWidth
+        />
+      </MotionModal>
+
+      {/* Delete Confirm */}
+      <ConfirmDialog
+        visible={pendingDelete !== null}
+        title={t("删除确认")}
+        message={pendingDelete
+          ? t("确定要删除标签\"{name}\"吗？该标签将从 {count} 张票据上移除，票据本身不会删除。", { name: pendingDelete.name, count: pendingDelete.ticketCount })
+          : undefined}
+        confirmLabel={t("删除")}
+        cancelLabel={t("取消")}
+        destructive
+        onConfirm={() => { void confirmDeleteTag(); }}
+        onCancel={() => setPendingDelete(null)}
+      />
     </Screen>
   );
 }

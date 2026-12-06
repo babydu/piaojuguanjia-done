@@ -102,7 +102,7 @@ export const createStyles = (theme: Theme) => {
     selectedTag: {
       flexDirection: 'row',
       alignItems: 'center',
-      backgroundColor: theme.primary + '15',
+      backgroundColor: theme.accentSoft,
       paddingVertical: Spacing.xs,
       paddingHorizontal: Spacing.sm,
       borderRadius: BorderRadius.full,
@@ -122,8 +122,8 @@ export const createStyles = (theme: Theme) => {
       borderColor: theme.border,
     },
     tagChipSelected: {
-      backgroundColor: theme.primary,
-      borderColor: theme.primary,
+      backgroundColor: theme.accent,
+      borderColor: theme.accent,
     },
     customTagRow: {
       flexDirection: 'row',
@@ -144,7 +144,7 @@ export const createStyles = (theme: Theme) => {
       width: 32,
       height: 32,
       borderRadius: BorderRadius.md,
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
       justifyContent: 'center',
       alignItems: 'center',
     },
@@ -167,7 +167,7 @@ export const createStyles = (theme: Theme) => {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
       marginHorizontal: Spacing.md,
       marginTop: Spacing.lg,
       paddingVertical: Spacing.sm + 2,
@@ -205,7 +205,7 @@ export const createStyles = (theme: Theme) => {
       backgroundColor: theme.backgroundTertiary,
     },
     confirmBtnPrimary: {
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
     },
     confirmBtnDanger: {
       backgroundColor: theme.error + '15',

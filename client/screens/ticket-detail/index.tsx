@@ -271,7 +271,12 @@ export default function TicketDetailScreen() {
     setIsLoading(true);
 
     const fetchTicket = async () => {
-      if (!ticketId) return;
+      // 缺少 id 时必须先结束加载态：早退发生在 try 之外，finally 不会执行，
+      // 否则页面会永久停在转圈且没有任何提示。
+      if (!ticketId) {
+        if (isCurrent()) setIsLoading(false);
+        return;
+      }
 
       try {
         const indexItem = (await unifiedStorageService.getTicketIndex()).tickets.find(item => item.id === ticketId);
@@ -452,7 +457,7 @@ export default function TicketDetailScreen() {
                 setImageErrors(newErrors);
               }}
             >
-              <ThemedText variant="small" color={theme.primary}>{t("点击重试")}</ThemedText>
+              <ThemedText variant="small" color={theme.accent}>{t("点击重试")}</ThemedText>
             </TouchableOpacity>
           </View>
         )}
@@ -485,7 +490,7 @@ export default function TicketDetailScreen() {
       <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
         <AppHeader showBack title={t("票据详情")} />
         <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color={theme.primary} />
+          <ActivityIndicator size="large" color={theme.accent} />
         </View>
       </Screen>
     );
@@ -498,7 +503,7 @@ export default function TicketDetailScreen() {
         <AppHeader showBack title={t("隐私票据")} />
         <View style={styles.privacyVerifyContainer}>
           <View style={styles.lockIconContainer}>
-            <FontAwesome6 name="lock" size={40} color={theme.primary} />
+            <FontAwesome6 name="lock" size={40} color={theme.accent} />
           </View>
 
           <ThemedText variant="h4" color={theme.textPrimary} style={styles.privacyTitle}>
@@ -544,7 +549,7 @@ export default function TicketDetailScreen() {
           style={styles.forgotButton}
           onPress={() => router.push('/privacy-password')}
         >
-          <ThemedText variant="small" color={theme.primary}>
+          <ThemedText variant="small" color={theme.accent}>
             {t("修改隐私箱密码")}</ThemedText>
         </TouchableOpacity>
         </View>
@@ -635,8 +640,8 @@ export default function TicketDetailScreen() {
             </ThemedText>
             {ticket.isPrivate && (
               <View style={styles.privateBadge}>
-                <FontAwesome6 name="lock" size={12} color={theme.primary} />
-                <ThemedText variant="caption" color={theme.primary} style={{ marginLeft: 4 }}>{t("私密")}</ThemedText>
+                <FontAwesome6 name="lock" size={12} color={theme.accent} />
+                <ThemedText variant="caption" color={theme.accent} style={{ marginLeft: 4 }}>{t("私密")}</ThemedText>
               </View>
             )}
           </View>
@@ -646,7 +651,7 @@ export default function TicketDetailScreen() {
             <View style={styles.tagRow}>
               {ticket.tags.map(tag => (
                 <View key={tag.id} style={styles.tag}>
-                  <ThemedText variant="small" color={theme.primary}>{tag.name}</ThemedText>
+                  <ThemedText variant="small" color={theme.accent}>{tag.name}</ThemedText>
                 </View>
               ))}
             </View>
@@ -656,8 +661,8 @@ export default function TicketDetailScreen() {
           {ticket.summary && (
             <View style={styles.summarySection}>
               <View style={styles.summaryHeader}>
-                <FontAwesome6 name="wand-magic-sparkles" size={14} color={theme.primary} />
-                <ThemedText variant="smallMedium" color={theme.primary} style={styles.summaryLabel}>
+                <FontAwesome6 name="wand-magic-sparkles" size={14} color={theme.accent} />
+                <ThemedText variant="smallMedium" color={theme.accent} style={styles.summaryLabel}>
                   {t("AI 简介")}</ThemedText>
               </View>
               <ThemedText variant="body" color={theme.textSecondary} style={styles.summaryText}>

@@ -11,7 +11,6 @@ import {
   FlatList,
   Keyboard,
   Platform,
-  Alert,
   BackHandler,
 } from 'react-native';
 import { FontAwesome6 } from '@expo/vector-icons';
@@ -28,6 +27,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { COMMON_TAGS, getPresetTagLabel } from '@/constants/tags';
 import { ImageEditorModal } from '@/components/ImageEditor';
+import { ConfirmDialog } from '@/components/ui';
 import { unifiedStorageService, type UserLlmConfig } from '@/services/local-storage';
 import { createStyles } from './styles';
 import { getLlmEndpointHost, recognizeTicketWithCloudVision } from '@/services/ai/CloudTicketRecognitionService';
@@ -197,6 +197,8 @@ export default function TicketUploadScreen() {
   const [isOcrLoading, setIsOcrLoading] = useState(false);
   const [isCloudRecognition, setIsCloudRecognition] = useState(false);
   const [isConfirmingVision, setIsConfirmingVision] = useState(false);
+  const [visionConfirm, setVisionConfirm] = useState<{ config: UserLlmConfig; images: string[]; host: string } | null>(null);
+  const [leaveConfirmVisible, setLeaveConfirmVisible] = useState(false);
   const visionConfirmationPendingRef = useRef(false);
   const [isOrganizing, setIsOrganizing] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
@@ -270,25 +272,18 @@ export default function TicketUploadScreen() {
   const hasUnsavedDraft = images.length > 0 || Boolean(
     title || summary || location || notes || ocrText || tagInput || tagNames.length || collectionId || ticketDate || expiryDate,
   );
+  const leaveUpload = useCallback(() => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/');
+  }, [router]);
   const requestLeaveUpload = useCallback(() => {
     if (isSubmittingRef.current) return;
-    const leave = () => {
-      if (router.canGoBack()) router.back();
-      else router.replace('/');
-    };
     if (!hasUnsavedDraft) {
-      leave();
+      leaveUpload();
       return;
     }
-    Alert.alert(
-      t("放弃未保存的草稿？"),
-      t("当前填写的内容尚未保存"),
-      [
-        { text: t("继续编辑"), style: 'cancel' },
-        { text: t("放弃"), style: 'destructive', onPress: leave },
-      ],
-    );
-  }, [hasUnsavedDraft, router, t]);
+    setLeaveConfirmVisible(true);
+  }, [hasUnsavedDraft, leaveUpload]);
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -729,31 +724,26 @@ export default function TicketUploadScreen() {
     }
     visionConfirmationPendingRef.current = true;
     setIsConfirmingVision(true);
-    const closeConfirmation = () => {
-      visionConfirmationPendingRef.current = false;
-      setIsConfirmingVision(false);
-    };
     const configSnapshot = llmConfig;
     const imageSnapshot = [...images];
-    Alert.alert(
-      t("允许上传票据图片？"),
-      t("将把 {count} 张票据图片和已有文字发送到 {host}（模型：{model}）进行识别。服务商可能按其政策处理这些数据。", { count: imageSnapshot.length, host, model: configSnapshot.model }),
-      [
-        { text: t("取消"), style: 'cancel', onPress: closeConfirmation },
-        {
-          text: t("允许并识别"),
-          onPress: () => {
-            closeConfirmation();
-            if (isPrivateRef.current) {
-              Toast.show({ type: 'info', text1: t("私密票据已锁定多模态识别"), text2: t("私密票据仅使用设备端本地 OCR") });
-              return;
-            }
-            void runCloudVisionRecognition(configSnapshot, imageSnapshot);
-          },
-        },
-      ],
-      { cancelable: true, onDismiss: closeConfirmation },
-    );
+    setVisionConfirm({ config: configSnapshot, images: imageSnapshot, host });
+  };
+
+  const closeVisionConfirmation = () => {
+    visionConfirmationPendingRef.current = false;
+    setIsConfirmingVision(false);
+    setVisionConfirm(null);
+  };
+
+  const confirmVisionRecognition = () => {
+    const pending = visionConfirm;
+    closeVisionConfirmation();
+    if (!pending) return;
+    if (isPrivateRef.current) {
+      Toast.show({ type: 'info', text1: t("私密票据已锁定多模态识别"), text2: t("私密票据仅使用设备端本地 OCR") });
+      return;
+    }
+    void runCloudVisionRecognition(pending.config, pending.images);
   };
 
   const handleOcrRetry = () => {
@@ -1019,13 +1009,13 @@ export default function TicketUploadScreen() {
                   style={styles.editBtn}
                   onPress={() => handleEditImage(index)}
                 >
-                  <FontAwesome6 name="pen" size={10} color="#FFFFFF" />
+                  <FontAwesome6 name="pen" size={10} color={theme.onAccent} />
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.removeBtn}
                   onPress={() => handleRemoveImage(index)}
                 >
-                  <FontAwesome6 name="xmark" size={10} color="#FFFFFF" />
+                  <FontAwesome6 name="xmark" size={10} color={theme.backgroundDefault} />
                 </TouchableOpacity>
               </View>
             ))}
@@ -1054,15 +1044,15 @@ export default function TicketUploadScreen() {
               >
                 {isOcrLoading ? (
                   <>
-                    <ActivityIndicator size="small" color={theme.buttonPrimaryText} />
-                    <ThemedText variant="smallMedium" color={theme.buttonPrimaryText} style={{ marginLeft: 8 }}>
+                    <ActivityIndicator size="small" color={theme.onAccent} />
+                    <ThemedText variant="smallMedium" color={theme.onAccent} style={{ marginLeft: 8 }}>
                       {isCloudRecognition ? t("云端识别中...") : ocrProgress.total > 0 ? t("识别中 {current}/{total}", { current: ocrProgress.current, total: ocrProgress.total }) : t("识别中...")}
                     </ThemedText>
                   </>
                 ) : (
                   <>
-                    <FontAwesome6 name="wand-magic-sparkles" size={16} color={theme.buttonPrimaryText} />
-                    <ThemedText variant="smallMedium" color={theme.buttonPrimaryText} style={{ marginLeft: 8 }}>
+                    <FontAwesome6 name="wand-magic-sparkles" size={16} color={theme.onAccent} />
+                    <ThemedText variant="smallMedium" color={theme.onAccent} style={{ marginLeft: 8 }}>
                       {cloudVisionEnabled ? t("云端多模态识别") : t("智能识别")}</ThemedText>
                   </>
                 )}
@@ -1074,8 +1064,8 @@ export default function TicketUploadScreen() {
                   onPress={() => void handleOcrRecognize()}
                   disabled={isConfirmingVision}
                 >
-                  <FontAwesome6 name="mobile-screen-button" size={14} color={theme.primary} />
-                  <ThemedText variant="smallMedium" color={theme.primary} style={{ marginLeft: 4 }}>
+                  <FontAwesome6 name="mobile-screen-button" size={14} color={theme.accent} />
+                  <ThemedText variant="smallMedium" color={theme.accent} style={{ marginLeft: 4 }}>
                     {t("使用本地 OCR")}</ThemedText>
                 </TouchableOpacity>
               )}
@@ -1084,8 +1074,8 @@ export default function TicketUploadScreen() {
                   style={styles.retryBtn}
                   onPress={handleOcrRetry}
                 >
-                  <FontAwesome6 name="rotate" size={14} color={theme.primary} />
-                  <ThemedText variant="smallMedium" color={theme.primary} style={{ marginLeft: 4 }}>
+                  <FontAwesome6 name="rotate" size={14} color={theme.accent} />
+                  <ThemedText variant="smallMedium" color={theme.accent} style={{ marginLeft: 4 }}>
                     {t("重试")}</ThemedText>
                 </TouchableOpacity>
               )}
@@ -1110,8 +1100,8 @@ export default function TicketUploadScreen() {
             onPress={handleOrganizeWithLlm}
             disabled={isOrganizing || isOcrLoading}
           >
-            {isOrganizing ? <ActivityIndicator size="small" color={theme.buttonPrimaryText} /> : <FontAwesome6 name="brain" size={16} color={theme.buttonPrimaryText} />}
-            <ThemedText variant="smallMedium" color={theme.buttonPrimaryText} style={{ marginLeft: 8 }}>
+            {isOrganizing ? <ActivityIndicator size="small" color={theme.onAccent} /> : <FontAwesome6 name="brain" size={16} color={theme.onAccent} />}
+            <ThemedText variant="smallMedium" color={theme.onAccent} style={{ marginLeft: 8 }}>
               {isOrganizing ? t("正在生成整理建议...") : t("使用 LLM 整理票据")}
             </ThemedText>
           </TouchableOpacity>
@@ -1194,9 +1184,9 @@ export default function TicketUploadScreen() {
                 disabled={isLocating}
               >
                 {isLocating ? (
-                  <ActivityIndicator size="small" color={theme.primary} />
+                  <ActivityIndicator size="small" color={theme.accent} />
                 ) : (
-                  <FontAwesome6 name="location-crosshairs" size={16} color={theme.primary} />
+                  <FontAwesome6 name="location-crosshairs" size={16} color={theme.accent} />
                 )}
               </TouchableOpacity>
             </View>
@@ -1234,7 +1224,7 @@ export default function TicketUploadScreen() {
               returnKeyType="done"
             />
             <TouchableOpacity style={styles.addTagBtn} onPress={() => handleAddTag()}>
-              <FontAwesome6 name="plus" size={16} color={theme.buttonPrimaryText} />
+              <FontAwesome6 name="plus" size={16} color={theme.onAccent} />
             </TouchableOpacity>
           </View>
 
@@ -1247,7 +1237,7 @@ export default function TicketUploadScreen() {
                   style={styles.tagSuggestionItem}
                   onPress={() => handleAddTag(tag.name)}
                 >
-                  <ThemedText variant="small" color={theme.primary}>{tag.name}</ThemedText>
+                  <ThemedText variant="small" color={theme.accent}>{tag.name}</ThemedText>
                 </TouchableOpacity>
               ))}
             </View>
@@ -1258,13 +1248,13 @@ export default function TicketUploadScreen() {
             <View style={styles.tagList}>
               {tagNames.map((tag, index) => (
                 <View key={`${tag}-${index}`} style={styles.tagItem}>
-                  <ThemedText variant="small" color={theme.primary}>{getPresetTagLabel(tag, t)}</ThemedText>
+                  <ThemedText variant="small" color={theme.accent}>{getPresetTagLabel(tag, t)}</ThemedText>
                   <TouchableOpacity
                     onPress={() => handleRemoveTag(tag)}
                     hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
                     style={styles.tagRemoveBtn}
                   >
-                    <FontAwesome6 name="xmark" size={12} color={theme.primary} />
+                    <FontAwesome6 name="xmark" size={12} color={theme.accent} />
                   </TouchableOpacity>
                 </View>
               ))}
@@ -1327,7 +1317,7 @@ export default function TicketUploadScreen() {
           >
             {selectedCollection ? (
               <>
-                <FontAwesome6 name="folder" size={16} color={theme.primary} />
+                <FontAwesome6 name="folder" size={16} color={theme.accent} />
                 <ThemedText variant="body" color={theme.textPrimary} style={{ marginLeft: 8 }}>
                   {selectedCollection.name}
                 </ThemedText>
@@ -1379,9 +1369,9 @@ export default function TicketUploadScreen() {
           accessibilityLabel={t("保存票据")}
         >
           {isSubmitting ? (
-            <ActivityIndicator size="small" color={theme.buttonPrimaryText} />
+            <ActivityIndicator size="small" color={theme.onAccent} />
           ) : (
-            <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>{t("保存票据")}</ThemedText>
+            <ThemedText variant="bodyMedium" color={theme.onAccent}>{t("保存票据")}</ThemedText>
           )}
         </TouchableOpacity>
       </ScrollView>
@@ -1396,7 +1386,7 @@ export default function TicketUploadScreen() {
           setShowTicketDatePicker(false);
         }}
         onCancel={() => setShowTicketDatePicker(false)}
-        accentColor={theme.primary}
+        accentColor={theme.accent}
       />
 
       <DateTimePickerModal
@@ -1408,7 +1398,7 @@ export default function TicketUploadScreen() {
           setShowExpiryDatePicker(false);
         }}
         onCancel={() => setShowExpiryDatePicker(false)}
-        accentColor={theme.primary}
+        accentColor={theme.accent}
       />
 
       {/* 合集选择Modal */}
@@ -1447,17 +1437,17 @@ export default function TicketUploadScreen() {
                   <FontAwesome6
                     name="folder"
                     size={20}
-                    color={collectionId === collection.id ? theme.primary : theme.textMuted}
+                    color={collectionId === collection.id ? theme.accent : theme.textMuted}
                   />
                   <ThemedText
                     variant="body"
-                    color={collectionId === collection.id ? theme.primary : theme.textPrimary}
+                    color={collectionId === collection.id ? theme.accent : theme.textPrimary}
                     style={{ marginLeft: 12 }}
                   >
                     {collection.name}
                   </ThemedText>
                   {collectionId === collection.id && (
-                    <FontAwesome6 name="check" size={16} color={theme.primary} style={{ marginLeft: 'auto' }} />
+                    <FontAwesome6 name="check" size={16} color={theme.accent} style={{ marginLeft: 'auto' }} />
                   )}
                 </TouchableOpacity>
               ))}
@@ -1470,8 +1460,8 @@ export default function TicketUploadScreen() {
                 setNewCollectionModalVisible(true);
               }}
             >
-              <FontAwesome6 name="plus" size={16} color={theme.buttonPrimaryText} />
-              <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText} style={{ marginLeft: 8 }}>
+              <FontAwesome6 name="plus" size={16} color={theme.onAccent} />
+              <ThemedText variant="bodyMedium" color={theme.onAccent} style={{ marginLeft: 8 }}>
                 {t("创建新合集")}</ThemedText>
             </TouchableOpacity>
           </View>
@@ -1504,9 +1494,9 @@ export default function TicketUploadScreen() {
                 disabled={isCreatingCollection}
               >
                 {isCreatingCollection ? (
-                  <ActivityIndicator size="small" color={theme.buttonPrimaryText} />
+                  <ActivityIndicator size="small" color={theme.onAccent} />
                 ) : (
-                  <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>{t("创建")}</ThemedText>
+                  <ThemedText variant="bodyMedium" color={theme.onAccent}>{t("创建")}</ThemedText>
                 )}
               </TouchableOpacity>
             </View>
@@ -1524,6 +1514,38 @@ export default function TicketUploadScreen() {
           mode="ticket"
         />
       )}
+
+      {/* 云端多模态识别前的上传确认 */}
+      <ConfirmDialog
+        visible={visionConfirm !== null}
+        title={t("允许上传票据图片？")}
+        message={visionConfirm
+          ? t("将把 {count} 张票据图片和已有文字发送到 {host}（模型：{model}）进行识别。服务商可能按其政策处理这些数据。", {
+            count: visionConfirm.images.length,
+            host: visionConfirm.host,
+            model: visionConfirm.config.model,
+          })
+          : undefined}
+        confirmLabel={t("允许并识别")}
+        cancelLabel={t("取消")}
+        onConfirm={confirmVisionRecognition}
+        onCancel={closeVisionConfirmation}
+      />
+
+      {/* 放弃草稿确认 */}
+      <ConfirmDialog
+        visible={leaveConfirmVisible}
+        title={t("放弃未保存的草稿？")}
+        message={t("当前填写的内容尚未保存")}
+        confirmLabel={t("放弃")}
+        cancelLabel={t("继续编辑")}
+        destructive
+        onConfirm={() => {
+          setLeaveConfirmVisible(false);
+          leaveUpload();
+        }}
+        onCancel={() => setLeaveConfirmVisible(false)}
+      />
 
     </Screen>
   );

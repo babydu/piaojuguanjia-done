@@ -1,5 +1,5 @@
 import { useI18n } from '@/contexts/I18nProvider';
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Text, TextProps, TextStyle } from 'react-native';
 import { useTheme } from '@/hooks/useTheme';
 import { Typography } from '@/constants/theme';
@@ -22,10 +22,11 @@ export function ThemedText({
   const { theme } = useTheme();
   const typographyStyle = Typography[variant];
 
-  const textStyle: TextStyle = {
+  // 列表里每行都会渲染文本，样式对象必须复用，否则每次渲染都产生新引用。
+  const textStyle = useMemo<TextStyle>(() => ({
     ...typographyStyle,
     color: color ?? theme.textPrimary,
-  };
+  }), [typographyStyle, color, theme.textPrimary]);
 
   return (
     <Text style={[textStyle, style]} {...props}>

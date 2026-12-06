@@ -2,12 +2,9 @@ import { useI18n } from '@/contexts/I18nProvider';
 import React, { useState, useMemo, useCallback, useRef, useEffect } from 'react';
 import {
   ScrollView,
-  TouchableOpacity,
   View,
   TextInput,
-  ActivityIndicator,
   FlatList,
-  Modal,
   Keyboard,
   AppState,
 } from 'react-native';
@@ -18,11 +15,13 @@ import { Screen } from '@/components/Screen';
 import { ThemedText } from '@/components/ThemedText';
 import { useSafeRouter } from '@/hooks/useSafeRouter';
 import AppHeader from '@/components/AppHeader';
-import { Spacing, BorderRadius } from '@/constants/theme';
+import { IconSize, Spacing, getTagColor } from '@/constants/theme';
 import Toast from 'react-native-toast-message';
 import { unifiedStorageService } from '@/services/local-storage';
 import { parseLocalDate, ticketDateTimestamp } from '@/utils/dateParser';
 import { subscribePrivacySession } from '@/services/security/PrivacySession';
+import { PressableScale, MotionModal } from '@/components/Motion';
+import { Card, Chip, EmptyState, TicketListSkeleton } from '@/components/ui';
 import { createStyles } from './styles';
 
 interface Ticket {
@@ -118,33 +117,35 @@ export default function SearchScreen() {
         ? await unifiedStorageService.searchTickets(keyword)
         : await unifiedStorageService.getTickets({ sortBy: sortBy === 'oldest' ? 'oldest' : 'newest' });
       if (requestId !== searchRequestRef.current) return;
-      const tagNames = new Map(tags.map(tag => [tag.id, tag.name]));
-      const results: Array<Ticket | null> = await Promise.all(candidates.map(async item => {
-        const ticket = await unifiedStorageService.getTicket(item.id);
-        if (!ticket) return null;
-        if (selectedTagId && !ticket.tags.includes(tagNames.get(selectedTagId) || '')) return null;
-        if (selectedCollectionId && ticket.collectionId !== selectedCollectionId) return null;
-        const collection = ticket.collectionId
-          ? { id: ticket.collectionId, name: ticket.collectionName || '' }
-          : undefined;
+      // 结果直接由索引项构造：标签、合集与缩略图索引里都有，
+      // 不再为每条候选单独读盘（原先是 N+1，结果越多越慢）。
+      const visibleResults: Ticket[] = candidates
+        .map((item): Ticket | null => {
+          const tagRefs = item.tagRefs ?? [];
+          if (selectedTagId && !tagRefs.some(ref => ref.id === selectedTagId)) return null;
+          if (selectedCollectionId && item.collectionId !== selectedCollectionId) return null;
+          const collection = item.collectionId
+            ? { id: item.collectionId, name: item.collectionName || '' }
+            : undefined;
+          const thumbnailUri = item.isPrivate || !item.thumbnailPath
+            ? null
+            : unifiedStorageService.getTicketImageUri(item.id, item.thumbnailPath);
 
-        return {
-          id: ticket.id,
-          title: ticket.title,
-          ocrText: ticket.ocrText || null,
-          location: ticket.location || null,
-          ticketDate: ticket.ticketDate || null,
-          isPrivate: ticket.isPrivate,
-          images: ticket.isPrivate ? [] : ticket.images.map(image => ({
-            id: image.id,
-            url: unifiedStorageService.getTicketImageUri(ticket.id, image.localPath),
-            thumbnailUrl: unifiedStorageService.getTicketImageUri(ticket.id, image.thumbnailPath || image.localPath),
-          })),
-          tags: ticket.tags.map(name => ({ id: tags.find(tag => tag.name === name)?.id || name, name })),
-          ...(collection ? { collection } : {}),
-        };
-      }));
-      const visibleResults = results.filter((ticket): ticket is Ticket => ticket !== null);
+          return {
+            id: item.id,
+            title: item.title,
+            ocrText: null,
+            location: null,
+            ticketDate: item.ticketDate ?? null,
+            isPrivate: item.isPrivate,
+            images: thumbnailUri
+              ? [{ id: '0', url: thumbnailUri, thumbnailUrl: thumbnailUri }]
+              : [],
+            tags: tagRefs.map(ref => ({ id: ref.id, name: ref.name })),
+            ...(collection ? { collection } : {}),
+          };
+        })
+        .filter((ticket): ticket is Ticket => ticket !== null);
       if (requestId !== searchRequestRef.current) return;
       if (sortBy !== 'relevance') {
         visibleResults.sort((a, b) => {
@@ -166,7 +167,7 @@ export default function SearchScreen() {
         setIsSearching(false);
       }
     }
-  }, [searchText, selectedTagId, selectedCollectionId, sortBy, t, tags]);
+  }, [searchText, selectedTagId, selectedCollectionId, sortBy, t]);
 
   // 清除筛选
   const clearFilters = () => {
@@ -195,7 +196,12 @@ export default function SearchScreen() {
 
   // 渲染搜索结果
   const renderResultItem = ({ item }: { item: Ticket }) => (
-    <TouchableOpacity style={styles.resultCard} onPress={() => handleTicketPress(item.id)}>
+    <Card
+      padding={Spacing.sm}
+      style={styles.resultCard}
+      onPress={() => handleTicketPress(item.id)}
+      accessibilityLabel={item.title}
+    >
       {item.images[0] && !item.isPrivate && (
         <Image source={{ uri: item.images[0].thumbnailUrl }} style={styles.resultThumbnail} contentFit="cover" />
       )}
@@ -206,14 +212,26 @@ export default function SearchScreen() {
             <ThemedText variant="caption" color={theme.textMuted}>{formatDate(item.ticketDate)}</ThemedText>
           )}
           {item.tags.length > 0 && (
-            <View style={styles.resultTag}>
-              <ThemedText variant="caption" color={theme.primary}>{item.tags[0].name}</ThemedText>
-            </View>
+            <Chip label={item.tags[0].name} color={getTagColor(item.tags[0].name)} />
           )}
         </View>
       </View>
-      <FontAwesome6 name="chevron-right" size={12} color={theme.textMuted} />
-    </TouchableOpacity>
+      <FontAwesome6 name="chevron-right" size={IconSize.xs} color={theme.textMuted} />
+    </Card>
+  );
+
+  const renderPickerItem = (key: string, label: string, active: boolean, onPress: () => void) => (
+    <PressableScale
+      key={key}
+      style={[styles.pickerItem, active && styles.pickerItemActive]}
+      onPress={onPress}
+      pressedScale={0.99}
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+      accessibilityLabel={label}
+    >
+      <ThemedText variant="body" color={active ? theme.accent : theme.textPrimary}>{label}</ThemedText>
+    </PressableScale>
   );
 
   // 初始化加载筛选选项
@@ -246,7 +264,7 @@ export default function SearchScreen() {
 
   return (
     <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
-      <AppHeader showBack title={t("搜索票据")} />
+      <AppHeader showBack={false} title={t("搜索票据")} />
 
       <FlatList
         data={searchResults}
@@ -260,7 +278,7 @@ export default function SearchScreen() {
             <View style={styles.searchSection}>
               <View style={styles.searchRow}>
                 <View style={styles.searchInputContainer}>
-                  <FontAwesome6 name="magnifying-glass" size={14} color={theme.textMuted} />
+                  <FontAwesome6 name="magnifying-glass" size={IconSize.sm} color={theme.textMuted} />
                   <TextInput
                     style={styles.searchInput}
                     placeholder={t("搜索票据标题、内容...")}
@@ -271,51 +289,55 @@ export default function SearchScreen() {
                     returnKeyType="search"
                   />
                   {searchText.length > 0 && (
-                    <TouchableOpacity onPress={() => setSearchText('')}>
-                      <FontAwesome6 name="xmark" size={14} color={theme.textMuted} />
-                    </TouchableOpacity>
+                    <PressableScale onPress={() => setSearchText('')} accessibilityRole="button" accessibilityLabel={t("清除搜索")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                      <FontAwesome6 name="xmark" size={IconSize.sm} color={theme.textMuted} />
+                    </PressableScale>
                   )}
                 </View>
-                <TouchableOpacity style={styles.searchBtn} onPress={handleSearch}>
-                  <ThemedText variant="smallMedium" color={theme.buttonPrimaryText}>{t("搜索")}</ThemedText>
-                </TouchableOpacity>
+                <PressableScale style={styles.searchBtn} onPress={handleSearch} accessibilityRole="button" accessibilityLabel={t("搜索")}>
+                  <ThemedText variant="smallMedium" color={theme.onAccent}>{t("搜索")}</ThemedText>
+                </PressableScale>
               </View>
             </View>
 
             {/* 筛选区域 */}
             <View style={styles.filterSection}>
               <View style={styles.filterRow}>
-                <TouchableOpacity
+                <PressableScale
                   style={[styles.filterBtn, selectedTagId && styles.filterBtnActive]}
                   onPress={() => setShowTagModal(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("标签")}
                 >
-                  <FontAwesome6 name="tag" size={12} color={selectedTagId ? theme.buttonPrimaryText : theme.textSecondary} />
-                  <ThemedText variant="small" color={selectedTagId ? theme.buttonPrimaryText : theme.textSecondary} style={{ marginLeft: 4 }}>
-                    {selectedTagId ? tags.find(t => t.id === selectedTagId)?.name : t("标签")}
+                  <FontAwesome6 name="tag" size={IconSize.xs} color={selectedTagId ? theme.accent : theme.textSecondary} />
+                  <ThemedText variant="small" color={selectedTagId ? theme.accent : theme.textSecondary}>
+                    {selectedTagId ? tags.find(tag => tag.id === selectedTagId)?.name : t("标签")}
                   </ThemedText>
-                </TouchableOpacity>
+                </PressableScale>
 
-                <TouchableOpacity
+                <PressableScale
                   style={[styles.filterBtn, selectedCollectionId && styles.filterBtnActive]}
                   onPress={() => setShowCollectionModal(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("合集")}
                 >
-                  <FontAwesome6 name="folder" size={12} color={selectedCollectionId ? theme.buttonPrimaryText : theme.textSecondary} />
-                  <ThemedText variant="small" color={selectedCollectionId ? theme.buttonPrimaryText : theme.textSecondary} style={{ marginLeft: 4 }}>
+                  <FontAwesome6 name="folder" size={IconSize.xs} color={selectedCollectionId ? theme.accent : theme.textSecondary} />
+                  <ThemedText variant="small" color={selectedCollectionId ? theme.accent : theme.textSecondary}>
                     {selectedCollectionId ? collections.find(c => c.id === selectedCollectionId)?.name : t("合集")}
                   </ThemedText>
-                </TouchableOpacity>
+                </PressableScale>
 
-                <TouchableOpacity style={styles.filterBtn} onPress={() => setShowSortModal(true)}>
-                  <FontAwesome6 name="arrow-down-short-wide" size={12} color={theme.textSecondary} />
-                  <ThemedText variant="small" color={theme.textSecondary} style={{ marginLeft: 4 }}>
+                <PressableScale style={styles.filterBtn} onPress={() => setShowSortModal(true)} accessibilityRole="button" accessibilityLabel={t("排序方式")}>
+                  <FontAwesome6 name="arrow-down-short-wide" size={IconSize.xs} color={theme.textSecondary} />
+                  <ThemedText variant="small" color={theme.textSecondary}>
                     {sortBy === 'relevance' ? t("相关度") : sortBy === 'newest' ? t("最新") : t("最早")}
                   </ThemedText>
-                </TouchableOpacity>
+                </PressableScale>
 
                 {(selectedTagId || selectedCollectionId || searchText) && (
-                  <TouchableOpacity style={styles.clearBtn} onPress={clearFilters}>
-                    <FontAwesome6 name="rotate-left" size={12} color={theme.textMuted} />
-                  </TouchableOpacity>
+                  <PressableScale style={styles.clearBtn} onPress={clearFilters} accessibilityRole="button" accessibilityLabel={t("清除筛选")}>
+                    <FontAwesome6 name="rotate-left" size={IconSize.xs} color={theme.textMuted} />
+                  </PressableScale>
                 )}
               </View>
             </View>
@@ -333,104 +355,62 @@ export default function SearchScreen() {
         }
         ListEmptyComponent={
           isSearching ? (
-            <View style={styles.loadingContainer}>
-              <ActivityIndicator size="large" color={theme.primary} />
-            </View>
+            <TicketListSkeleton count={4} />
           ) : hasSearched ? (
-            <View style={styles.emptyContainer}>
-              <FontAwesome6 name="magnifying-glass" size={48} color={theme.textMuted} />
-              <ThemedText variant="body" color={theme.textMuted} style={{ marginTop: Spacing.md }}>
-                {t("未找到匹配的票据")}</ThemedText>
-              <ThemedText variant="small" color={theme.textMuted}>{t("请尝试其他关键词或筛选条件")}</ThemedText>
-              {(searchText || selectedTagId || selectedCollectionId) && (
-                <TouchableOpacity
-                  style={styles.emptyClearBtn}
-                  onPress={clearFilters}
-                >
-                  <ThemedText variant="small" color={theme.primary}>{t("清除筛选")}</ThemedText>
-                </TouchableOpacity>
-              )}
-            </View>
+            <EmptyState
+              icon="magnifying-glass"
+              title={t("未找到匹配的票据")}
+              description={t("请尝试其他关键词或筛选条件")}
+              actionLabel={(searchText || selectedTagId || selectedCollectionId) ? t("清除筛选") : undefined}
+              onAction={(searchText || selectedTagId || selectedCollectionId) ? clearFilters : undefined}
+            />
           ) : (
-            <View style={styles.emptyContainer}>
-              <FontAwesome6 name="magnifying-glass" size={48} color={theme.textMuted} />
-              <ThemedText variant="body" color={theme.textMuted} style={{ marginTop: Spacing.md }}>
-                {t("输入关键词开始搜索")}</ThemedText>
-              <ThemedText variant="small" color={theme.textMuted}>{t("可搜索票据标题、OCR识别内容")}</ThemedText>
-            </View>
+            <EmptyState
+              icon="magnifying-glass"
+              title={t("输入关键词开始搜索")}
+              description={t("可搜索票据标题、OCR识别内容")}
+            />
           )
         }
       />
 
       {/* 标签筛选弹窗 */}
-      <Modal visible={showTagModal} transparent animationType="fade" onRequestClose={() => setShowTagModal(false)}>
-        <TouchableOpacity style={styles.modalOverlay} onPress={() => setShowTagModal(false)}>
-          <View style={styles.pickerModal}>
-            <ThemedText variant="bodyMedium" color={theme.textPrimary} style={styles.pickerTitle}>{t("选择标签")}</ThemedText>
-            <ScrollView showsVerticalScrollIndicator={false}>
-              <TouchableOpacity 
-                style={[styles.pickerItem, !selectedTagId && styles.pickerItemActive]}
-                onPress={() => { setSelectedTagId(null); setShowTagModal(false); }}
-              >
-                <ThemedText variant="body" color={!selectedTagId ? theme.primary : theme.textPrimary}>{t("全部标签")}</ThemedText>
-              </TouchableOpacity>
-              {tags.map(tag => (
-                <TouchableOpacity 
-                  key={tag.id}
-                  style={[styles.pickerItem, selectedTagId === tag.id && styles.pickerItemActive]}
-                  onPress={() => { setSelectedTagId(tag.id); setShowTagModal(false); }}
-                >
-                  <ThemedText variant="body" color={selectedTagId === tag.id ? theme.primary : theme.textPrimary}>{tag.name}</ThemedText>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
+      <MotionModal
+        visible={showTagModal}
+        onRequestClose={() => setShowTagModal(false)}
+        panelStyle={[styles.pickerModal, { backgroundColor: theme.surfaceRaised }]}
+      >
+        <ThemedText variant="bodyMedium" color={theme.textPrimary} style={styles.pickerTitle}>{t("选择标签")}</ThemedText>
+        <ScrollView showsVerticalScrollIndicator={false}>
+          {renderPickerItem('all-tags', t("全部标签"), !selectedTagId, () => { setSelectedTagId(null); setShowTagModal(false); })}
+          {tags.map(tag => renderPickerItem(tag.id, tag.name, selectedTagId === tag.id, () => { setSelectedTagId(tag.id); setShowTagModal(false); }))}
+        </ScrollView>
+      </MotionModal>
 
       {/* 合集筛选弹窗 */}
-      <Modal visible={showCollectionModal} transparent animationType="fade" onRequestClose={() => setShowCollectionModal(false)}>
-        <TouchableOpacity style={styles.modalOverlay} onPress={() => setShowCollectionModal(false)}>
-          <View style={styles.pickerModal}>
-            <ThemedText variant="bodyMedium" color={theme.textPrimary} style={styles.pickerTitle}>{t("选择合集")}</ThemedText>
-            <ScrollView showsVerticalScrollIndicator={false}>
-              <TouchableOpacity 
-                style={[styles.pickerItem, !selectedCollectionId && styles.pickerItemActive]}
-                onPress={() => { setSelectedCollectionId(null); setShowCollectionModal(false); }}
-              >
-                <ThemedText variant="body" color={!selectedCollectionId ? theme.primary : theme.textPrimary}>{t("全部合集")}</ThemedText>
-              </TouchableOpacity>
-              {collections.map(collection => (
-                <TouchableOpacity 
-                  key={collection.id}
-                  style={[styles.pickerItem, selectedCollectionId === collection.id && styles.pickerItemActive]}
-                  onPress={() => { setSelectedCollectionId(collection.id); setShowCollectionModal(false); }}
-                >
-                  <ThemedText variant="body" color={selectedCollectionId === collection.id ? theme.primary : theme.textPrimary}>{collection.name}</ThemedText>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
+      <MotionModal
+        visible={showCollectionModal}
+        onRequestClose={() => setShowCollectionModal(false)}
+        panelStyle={[styles.pickerModal, { backgroundColor: theme.surfaceRaised }]}
+      >
+        <ThemedText variant="bodyMedium" color={theme.textPrimary} style={styles.pickerTitle}>{t("选择合集")}</ThemedText>
+        <ScrollView showsVerticalScrollIndicator={false}>
+          {renderPickerItem('all-collections', t("全部合集"), !selectedCollectionId, () => { setSelectedCollectionId(null); setShowCollectionModal(false); })}
+          {collections.map(collection => renderPickerItem(collection.id, collection.name, selectedCollectionId === collection.id, () => { setSelectedCollectionId(collection.id); setShowCollectionModal(false); }))}
+        </ScrollView>
+      </MotionModal>
 
       {/* 排序弹窗 */}
-      <Modal visible={showSortModal} transparent animationType="fade" onRequestClose={() => setShowSortModal(false)}>
-        <TouchableOpacity style={styles.modalOverlay} onPress={() => setShowSortModal(false)}>
-          <View style={styles.pickerModal}>
-            <ThemedText variant="bodyMedium" color={theme.textPrimary} style={styles.pickerTitle}>{t("排序方式")}</ThemedText>
-            {SORT_OPTIONS.map(item => (
-              <TouchableOpacity
-                key={item.value}
-                style={[styles.pickerItem, sortBy === item.value && styles.pickerItemActive]}
-                onPress={() => { setSortBy(item.value); setShowSortModal(false); }}
-              >
-                <ThemedText variant="body" color={sortBy === item.value ? theme.primary : theme.textPrimary}>{item.label}</ThemedText>
-              </TouchableOpacity>
-            ))}
-          </View>
-        </TouchableOpacity>
-      </Modal>
+      <MotionModal
+        visible={showSortModal}
+        onRequestClose={() => setShowSortModal(false)}
+        panelStyle={[styles.pickerModal, { backgroundColor: theme.surfaceRaised }]}
+      >
+        <ThemedText variant="bodyMedium" color={theme.textPrimary} style={styles.pickerTitle}>{t("排序方式")}</ThemedText>
+        <View>
+          {SORT_OPTIONS.map(item => renderPickerItem(item.value, item.label, sortBy === item.value, () => { setSortBy(item.value); setShowSortModal(false); }))}
+        </View>
+      </MotionModal>
     </Screen>
   );
 }

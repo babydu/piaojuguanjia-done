@@ -45,7 +45,7 @@ export const createStyles = (theme: Theme) => {
       width: 36,
       height: 36,
       borderRadius: 18,
-      backgroundColor: theme.primary + '10',
+      backgroundColor: theme.accentSoft,
       justifyContent: 'center',
       alignItems: 'center',
       marginRight: Spacing.md,
@@ -78,7 +78,7 @@ export const createStyles = (theme: Theme) => {
 
     // 按钮样式
     primaryButton: {
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
       paddingVertical: Spacing.lg,
       paddingHorizontal: Spacing["2xl"],
       borderRadius: BorderRadius.lg,
@@ -86,7 +86,7 @@ export const createStyles = (theme: Theme) => {
       marginTop: Spacing.lg,
     },
     primaryButtonText: {
-      color: theme.buttonPrimaryText,
+      color: theme.onAccent,
       fontSize: 16,
       fontWeight: '600',
     },

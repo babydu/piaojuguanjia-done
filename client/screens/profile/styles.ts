@@ -1,24 +1,24 @@
 import { StyleSheet } from 'react-native';
-import { Spacing, BorderRadius, Theme } from '@/constants/theme';
+import { Spacing, BorderRadius, Shadows, Theme } from '@/constants/theme';
 
 export const createStyles = (theme: Theme) => {
   return StyleSheet.create({
-    container: {
-      flex: 1,
-      backgroundColor: theme.backgroundRoot,
-    },
     scrollContent: {
       paddingBottom: Spacing["5xl"],
     },
     // Header
     header: {
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
       paddingHorizontal: Spacing["2xl"],
       paddingTop: Spacing.xl,
       paddingBottom: Spacing["4xl"],
     },
     headerContent: {
       alignItems: 'center',
+    },
+    avatarContainer: {
+      position: 'relative',
+      marginBottom: Spacing.lg,
     },
     avatar: {
       width: 80,
@@ -27,27 +27,11 @@ export const createStyles = (theme: Theme) => {
       backgroundColor: theme.backgroundDefault,
       justifyContent: 'center',
       alignItems: 'center',
-      marginBottom: Spacing.lg,
-    },
-    avatarContainer: {
-      position: 'relative',
-      marginBottom: Spacing.lg,
     },
     avatarImage: {
       width: 80,
       height: 80,
       borderRadius: 40,
-    },
-    avatarLoadingOverlay: {
-      position: 'absolute',
-      top: 0,
-      left: 0,
-      right: 0,
-      bottom: 0,
-      borderRadius: 40,
-      backgroundColor: 'rgba(0, 0, 0, 0.5)',
-      justifyContent: 'center',
-      alignItems: 'center',
     },
     avatarEditBadge: {
       position: 'absolute',
@@ -56,24 +40,20 @@ export const createStyles = (theme: Theme) => {
       width: 28,
       height: 28,
       borderRadius: 14,
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
       justifyContent: 'center',
       alignItems: 'center',
       borderWidth: 2,
-      borderColor: theme.buttonPrimaryText,
+      borderColor: theme.onAccent,
     },
     phoneText: {
-      color: theme.buttonPrimaryText,
       marginBottom: Spacing.sm,
     },
     memberBadge: {
-      backgroundColor: theme.accent,
+      backgroundColor: 'rgba(255, 255, 255, 0.22)',
       paddingHorizontal: Spacing.lg,
       paddingVertical: Spacing.xs,
       borderRadius: BorderRadius.full,
-    },
-    memberBadgeText: {
-      color: theme.buttonPrimaryText,
     },
     // Stats Section
     statsSection: {
@@ -83,22 +63,14 @@ export const createStyles = (theme: Theme) => {
     sectionTitle: {
       marginBottom: Spacing.md,
     },
-    statsLoading: {
-      paddingVertical: Spacing.xl,
-      alignItems: 'center',
-    },
     statsGrid: {
       flexDirection: 'row',
       gap: Spacing.md,
     },
     statCard: {
       flex: 1,
-      backgroundColor: theme.backgroundDefault,
-      borderRadius: BorderRadius.lg,
-      padding: Spacing.md,
       alignItems: 'center',
-      borderWidth: 1,
-      borderColor: theme.borderLight,
+      gap: Spacing.xs,
     },
     statIcon: {
       width: 44,
@@ -106,17 +78,16 @@ export const createStyles = (theme: Theme) => {
       borderRadius: BorderRadius.md,
       justifyContent: 'center',
       alignItems: 'center',
-      marginBottom: Spacing.sm,
+      marginBottom: Spacing.xs,
+    },
+    statSkeletonValue: {
+      marginVertical: Spacing.xs,
     },
     // Storage Card
     storageCard: {
       marginHorizontal: Spacing.lg,
       marginTop: Spacing.lg,
-      backgroundColor: theme.backgroundDefault,
-      borderRadius: BorderRadius.xl,
-      padding: Spacing.xl,
-      borderWidth: 1,
-      borderColor: theme.borderLight,
+      ...Shadows.sm,
     },
     storageHeader: {
       flexDirection: 'row',
@@ -127,6 +98,13 @@ export const createStyles = (theme: Theme) => {
       flexDirection: 'row',
       alignItems: 'center',
       gap: Spacing.sm,
+    },
+    storageIcon: {
+      width: 32,
+      height: 32,
+      borderRadius: BorderRadius.md,
+      justifyContent: 'center',
+      alignItems: 'center',
     },
     storageTitle: {
       color: theme.textPrimary,
@@ -141,72 +119,20 @@ export const createStyles = (theme: Theme) => {
     },
     menuTitle: {
       marginBottom: Spacing.md,
-      color: theme.textPrimary,
     },
-    menuItem: {
-      backgroundColor: theme.backgroundDefault,
-      borderRadius: BorderRadius.lg,
-      marginBottom: Spacing.sm,
-      padding: Spacing.lg,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      borderWidth: 1,
-      borderColor: theme.borderLight,
+    menuCard: {
+      ...Shadows.sm,
     },
-    menuLeft: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: Spacing.md,
+    menuRow: {
+      paddingHorizontal: Spacing.lg,
     },
-    menuText: {
-      color: theme.textPrimary,
-    },
-    logoutButton: {
-      marginTop: Spacing.xl,
-      marginHorizontal: Spacing.lg,
-      backgroundColor: theme.backgroundDefault,
-      borderRadius: BorderRadius.lg,
-      padding: Spacing.lg,
-      alignItems: 'center',
-      borderWidth: 1,
-      borderColor: theme.borderLight,
-    },
-    logoutText: {
-      color: theme.error,
-    },
-    loginButton: {
-      marginTop: Spacing.xl,
-      marginHorizontal: Spacing.lg,
-      backgroundColor: theme.primary,
-      borderRadius: BorderRadius.lg,
-      padding: Spacing.lg,
-      alignItems: 'center',
-    },
-    // Modal Styles
-    modalOverlay: {
-      position: 'absolute',
-      top: 0,
-      left: 0,
-      right: 0,
-      bottom: 0,
-      backgroundColor: 'rgba(0, 0, 0, 0.5)',
-      justifyContent: 'center',
-      alignItems: 'center',
-    },
-    modalContainer: {
-      backgroundColor: theme.backgroundDefault,
-      borderRadius: BorderRadius.xl,
-      padding: Spacing.xl,
-      width: '80%',
-      maxWidth: 320,
-    },
+    // Avatar Modal
     avatarModal: {
-      backgroundColor: theme.backgroundDefault,
       borderRadius: BorderRadius.xl,
       padding: Spacing.xl,
       width: '88%',
       maxWidth: 380,
+      ...Shadows.lg,
     },
     avatarModalHeader: {
       flexDirection: 'row',
@@ -214,16 +140,8 @@ export const createStyles = (theme: Theme) => {
       alignItems: 'center',
       marginBottom: Spacing.lg,
     },
-    uploadAvatarButton: {
-      backgroundColor: theme.primary,
-      borderRadius: BorderRadius.md,
-      paddingVertical: Spacing.md,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    uploadAvatarText: {
-      marginLeft: Spacing.sm,
+    avatarModalClose: {
+      padding: Spacing.xs,
     },
     presetTitle: {
       marginTop: Spacing.xl,
@@ -244,8 +162,8 @@ export const createStyles = (theme: Theme) => {
       borderColor: 'transparent',
     },
     presetItemSelected: {
-      borderColor: theme.primary,
-      backgroundColor: theme.primary + '10',
+      borderColor: theme.accent,
+      backgroundColor: theme.accentSoft,
     },
     presetAvatar: {
       width: 56,
@@ -258,30 +176,6 @@ export const createStyles = (theme: Theme) => {
     avatarPrivacyHint: {
       textAlign: 'center',
       marginTop: Spacing.lg,
-    },
-    modalTitle: {
-      textAlign: 'center',
-      marginBottom: Spacing.md,
-    },
-    modalMessage: {
-      textAlign: 'center',
-      marginBottom: Spacing.xl,
-    },
-    modalButtons: {
-      flexDirection: 'row',
-      gap: Spacing.md,
-    },
-    modalButton: {
-      flex: 1,
-      paddingVertical: Spacing.md,
-      borderRadius: BorderRadius.md,
-      alignItems: 'center',
-    },
-    cancelButton: {
-      backgroundColor: theme.backgroundTertiary,
-    },
-    confirmButton: {
-      backgroundColor: theme.primary,
     },
   });
 };

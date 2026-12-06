@@ -91,10 +91,10 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
 
   // 根据强调色调整主题（useMemo 稳定引用，避免 Provider 每次渲染都重建 value，
   // 牵连全部 useTheme 消费者的 createStyles 样式表失效重建）
-  const themeWithAccent = useMemo(
-    () => ({ ...theme, accent: getAccentColorValue(accentColor) }),
-    [theme, accentColor],
-  );
+  const themeWithAccent = useMemo(() => {
+    const accent = getAccentColorValue(accentColor, actualTheme);
+    return { ...theme, accent, accentSoft: `${accent}1F`, onAccent: getOnAccentColor(actualTheme) };
+  }, [theme, accentColor, actualTheme]);
 
   const contextValue = useMemo(
     () => ({
@@ -115,15 +115,26 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
   );
 }
 
-function getAccentColorValue(color: AccentColor): string {
-  const colors: Record<AccentColor, string> = {
-    blue: '#4F46E5',
-    purple: '#7C3AED',
-    green: '#059669',
-    orange: '#EA580C',
-    pink: '#EC4899',
-  };
-  return colors[color];
+/**
+ * 强调色按明暗模式各取一套：同一色相在深色底上必须提亮，
+ * 否则默认蓝在深色卡片上只有 2.37:1，读都读不清。
+ * 主题页的色板直接复用这张表，避免色值在两处各写一遍而漂移。
+ */
+export const ACCENT_SWATCHES: Record<AccentColor, { light: string; dark: string }> = {
+  blue: { light: '#4F46E5', dark: '#A5B4FC' },
+  purple: { light: '#7C3AED', dark: '#C4B5FD' },
+  green: { light: '#059669', dark: '#6EE7B7' },
+  orange: { light: '#EA580C', dark: '#FDBA74' },
+  pink: { light: '#DB2777', dark: '#F9A8D4' },
+};
+
+function getAccentColorValue(color: AccentColor, mode: 'light' | 'dark'): string {
+  return ACCENT_SWATCHES[color][mode];
+}
+
+/** 强调色背景上的前景色：浅色模式用白字，深色模式的强调色本身偏亮，用深色字。 */
+function getOnAccentColor(mode: 'light' | 'dark'): string {
+  return mode === 'dark' ? '#0D1B2A' : '#FFFFFF';
 }
 
 export function useTheme() {

@@ -1,125 +1,57 @@
 import { StyleSheet } from 'react-native';
-import { Spacing, BorderRadius, Theme } from '@/constants/theme';
+import { Spacing, BorderRadius, Shadows, Theme } from '@/constants/theme';
 
 export const createStyles = (theme: Theme) => {
   return StyleSheet.create({
-    container: {
-      flex: 1,
-      backgroundColor: theme.backgroundRoot,
-    },
-    header: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      paddingHorizontal: Spacing.lg,
-      paddingVertical: Spacing.lg,
-      backgroundColor: theme.backgroundDefault,
-      borderBottomWidth: 1,
-      borderBottomColor: theme.border,
-    },
-    backButton: {
-      padding: Spacing.sm,
-    },
-    headerTitle: {
-      color: theme.textPrimary,
-    },
-    addButton: {
-      backgroundColor: theme.primary,
-      borderRadius: BorderRadius.lg,
-      paddingHorizontal: Spacing.lg,
-      paddingVertical: Spacing.sm,
-    },
-    addButtonText: {
-      color: theme.buttonPrimaryText,
-    },
     listContent: {
-      padding: Spacing.lg,
+      flexGrow: 1,
+      paddingHorizontal: Spacing.lg,
+      paddingTop: Spacing.lg,
+      paddingBottom: Spacing["5xl"],
     },
     collectionItem: {
-      backgroundColor: theme.backgroundDefault,
-      borderRadius: BorderRadius.lg,
-      padding: Spacing.lg,
-      marginBottom: Spacing.md,
       flexDirection: 'row',
       alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    collectionInfo: {
-      flex: 1,
-    },
-    collectionName: {
-      color: theme.textPrimary,
-      marginBottom: Spacing.xs,
-    },
-    collectionCount: {
-      color: theme.textMuted,
-    },
-    collectionActions: {
-      flexDirection: 'row',
       gap: Spacing.md,
+      marginBottom: Spacing.sm,
+      ...Shadows.sm,
     },
-    actionButton: {
-      padding: Spacing.sm,
-    },
-    emptyState: {
-      alignItems: 'center',
-      paddingVertical: Spacing["5xl"],
-    },
-    emptyStateText: {
-      color: theme.textMuted,
-      marginTop: Spacing.lg,
-    },
-    // Modal
-    modalOverlay: {
-      flex: 1,
-      backgroundColor: 'rgba(0,0,0,0.5)',
+    collectionIcon: {
+      width: 40,
+      height: 40,
+      borderRadius: BorderRadius.md,
       justifyContent: 'center',
       alignItems: 'center',
     },
-    modalContent: {
-      backgroundColor: theme.backgroundDefault,
+    collectionInfo: {
+      flex: 1,
+      gap: Spacing.xs,
+    },
+    collectionActions: {
+      flexDirection: 'row',
+      gap: Spacing.xs,
+    },
+    actionButton: {
+      width: 36,
+      height: 36,
+      borderRadius: BorderRadius.md,
+      backgroundColor: theme.backgroundTertiary,
+      justifyContent: 'center',
+      alignItems: 'center',
+    },
+    // Modal
+    modalPanel: {
       borderRadius: BorderRadius.xl,
       padding: Spacing.xl,
-      width: '85%',
-      maxWidth: 400,
+      gap: Spacing.lg,
+      ...Shadows.lg,
     },
-    modalTitle: {
-      marginBottom: Spacing.xl,
-      textAlign: 'center',
-    },
-    modalInput: {
-      backgroundColor: theme.backgroundTertiary,
-      borderRadius: BorderRadius.md,
-      paddingHorizontal: Spacing.lg,
-      paddingVertical: Spacing.md,
-      fontSize: 16,
-      color: theme.textPrimary,
-      marginBottom: Spacing.xl,
-    },
-    modalButtons: {
+    modalActions: {
       flexDirection: 'row',
       gap: Spacing.md,
     },
-    modalButton: {
+    modalAction: {
       flex: 1,
-      borderRadius: BorderRadius.lg,
-      paddingVertical: Spacing.md,
-      alignItems: 'center',
-    },
-    cancelButton: {
-      backgroundColor: theme.backgroundTertiary,
-    },
-    confirmButton: {
-      backgroundColor: theme.primary,
-    },
-    confirmButtonDisabled: {
-      opacity: 0.6,
-    },
-    cancelButtonText: {
-      color: theme.textPrimary,
-    },
-    confirmButtonText: {
-      color: theme.buttonPrimaryText,
     },
   });
 };

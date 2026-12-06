@@ -1,5 +1,5 @@
 import { StyleSheet } from 'react-native';
-import { Spacing, BorderRadius, Theme } from '@/constants/theme';
+import { Spacing, BorderRadius, Shadows, Theme } from '@/constants/theme';
 
 export const createStyles = (theme: Theme) => {
   return StyleSheet.create({
@@ -17,15 +17,16 @@ export const createStyles = (theme: Theme) => {
     },
     card: {
       backgroundColor: theme.backgroundDefault,
-      borderRadius: BorderRadius.lg,
+      borderRadius: BorderRadius.xl,
       overflow: 'hidden',
+      ...Shadows.sm,
     },
     themeItem: {
       flexDirection: 'row',
       alignItems: 'center',
       padding: Spacing.lg,
-      borderBottomWidth: 1,
-      borderBottomColor: theme.borderLight,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: theme.divider,
     },
     themeItemLast: {
       borderBottomWidth: 0,
@@ -36,6 +37,8 @@ export const createStyles = (theme: Theme) => {
       borderRadius: BorderRadius.md,
       marginRight: Spacing.md,
       overflow: 'hidden',
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.border,
     },
     themePreviewGradient: {
       flex: 1,
@@ -55,7 +58,7 @@ export const createStyles = (theme: Theme) => {
       width: 24,
       height: 24,
       borderRadius: 12,
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
       justifyContent: 'center',
       alignItems: 'center',
     },
@@ -65,36 +68,25 @@ export const createStyles = (theme: Theme) => {
     colorGrid: {
       flexDirection: 'row',
       flexWrap: 'wrap',
+      padding: Spacing.lg,
       gap: Spacing.md,
     },
     colorItem: {
       width: '30%',
       alignItems: 'center',
-      marginBottom: Spacing.md,
     },
     colorPreview: {
-      width: 60,
-      height: 60,
+      width: 56,
+      height: 56,
       borderRadius: BorderRadius.lg,
       marginBottom: Spacing.sm,
       justifyContent: 'center',
       alignItems: 'center',
+      borderWidth: 2,
+      borderColor: 'transparent',
     },
     colorName: {
       textAlign: 'center',
-    },
-    proBadge: {
-      position: 'absolute',
-      top: -4,
-      right: -4,
-      paddingHorizontal: 6,
-      paddingVertical: 2,
-      borderRadius: BorderRadius.sm,
-      backgroundColor: theme.primary,
-    },
-    proBadgeText: {
-      color: theme.buttonPrimaryText,
-      fontSize: 10,
     },
     tipText: {
       marginTop: Spacing.lg,

@@ -261,7 +261,7 @@ export default function BackupScreen() {
     { key: 'halfyear', name: t("最近半年"), days: 180 },
   ];
   const { theme, isDark } = useTheme();
-  const { runExclusive } = useAppOperation();
+  const { runExclusive, updateOperationProgress } = useAppOperation();
   const { ticketIds: ticketIdsParam } = useSafeSearchParams<{ ticketIds?: string | string[] }>();
   const selectedTicketIds = useMemo(() => parseSelectedBackupTicketIds(ticketIdsParam), [ticketIdsParam]);
   const invalidTicketSelection = Boolean(ticketIdsParam) && selectedTicketIds === null;
@@ -296,6 +296,15 @@ export default function BackupScreen() {
 
   // 备份进度
   const [progress, setProgress] = useState({ current: 0, total: 0, stage: '' });
+
+  // 独占遮罩会盖住本页，把阶段与进度同步过去，用户才能看到备份进行到哪一步。
+  useEffect(() => {
+    if (!exporting) {
+      updateOperationProgress(null);
+      return;
+    }
+    updateOperationProgress(progress);
+  }, [exporting, progress, updateOperationProgress]);
 
   // 备份结果弹窗
   const [showResult, setShowResult] = useState(false);
@@ -1462,7 +1471,7 @@ export default function BackupScreen() {
       <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
         <AppHeader title={t("数据备份")} />
         <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
-          <ActivityIndicator size="large" color={theme.primary} />
+          <ActivityIndicator size="large" color={theme.accent} />
         </View>
       </Screen>
     );
@@ -1497,7 +1506,7 @@ export default function BackupScreen() {
             <View style={[styles.infoRow, styles.infoRowLast]}>
               <ThemedText variant="bodyMedium" color={theme.textPrimary}>
                 {t("合计")}</ThemedText>
-              <ThemedText variant="bodyMedium" color={theme.primary}>
+              <ThemedText variant="bodyMedium" color={theme.accent}>
                 {t("{count} 张票据 ({total} 张图片)", { count: totalTickets, total: totalImages })}</ThemedText>
             </View>
           </View>
@@ -1534,14 +1543,14 @@ export default function BackupScreen() {
           >
             {exporting ? (
               <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                <ActivityIndicator size="small" color={theme.buttonPrimaryText} />
+                <ActivityIndicator size="small" color={theme.onAccent} />
                 <ThemedText variant="bodyMedium" style={[styles.actionButtonText, { marginLeft: Spacing.sm }]}>
                   {progress.stage || t("备份中...")}
                 </ThemedText>
               </View>
             ) : (
               <>
-                <FontAwesome6 name="file-export" size={18} color={theme.buttonPrimaryText} />
+                <FontAwesome6 name="file-export" size={18} color={theme.onAccent} />
                 <ThemedText variant="bodyMedium" style={styles.actionButtonText}>
                   {t("立即备份")}</ThemedText>
               </>
@@ -1598,7 +1607,7 @@ export default function BackupScreen() {
 
         {/* Web端提示 */}
         {Platform.OS === 'web' && (
-          <View style={[styles.card, { backgroundColor: theme.primary + '10' }]}>
+          <View style={[styles.card, { backgroundColor: theme.accentSoft }]}>
             <ThemedText variant="small" color={theme.textSecondary}>
               {t("Web端备份文件将下载到浏览器默认下载目录")}</ThemedText>
           </View>
@@ -1630,7 +1639,7 @@ export default function BackupScreen() {
                       paddingHorizontal: Spacing.md,
                       paddingVertical: Spacing.sm,
                       borderRadius: BorderRadius.lg,
-                      backgroundColor: selectedTimeRange === 'selected' ? theme.primary : theme.backgroundTertiary,
+                      backgroundColor: selectedTimeRange === 'selected' ? theme.accent : theme.backgroundTertiary,
                       borderWidth: selectedTimeRange === 'selected' ? 0 : 1,
                       borderColor: theme.border,
                     }}
@@ -1638,7 +1647,7 @@ export default function BackupScreen() {
                   >
                     <ThemedText
                       variant="smallMedium"
-                      color={selectedTimeRange === 'selected' ? theme.buttonPrimaryText : theme.textSecondary}
+                      color={selectedTimeRange === 'selected' ? theme.onAccent : theme.textSecondary}
                     >
                       {t("已选票据（{count}）", { count: selectedTicketIds.length })}
                     </ThemedText>
@@ -1658,7 +1667,7 @@ export default function BackupScreen() {
                         paddingVertical: Spacing.sm,
                         borderRadius: BorderRadius.lg,
                         backgroundColor: selectedTimeRange === option.key
-                          ? theme.primary
+                          ? theme.accent
                           : theme.backgroundTertiary,
                         borderWidth: selectedTimeRange === option.key ? 0 : 1,
                         borderColor: theme.border,
@@ -1668,7 +1677,7 @@ export default function BackupScreen() {
                       <ThemedText
                         variant="smallMedium"
                         color={selectedTimeRange === option.key
-                          ? theme.buttonPrimaryText
+                          ? theme.onAccent
                           : theme.textSecondary}
                       >
                         {option.name}
@@ -1694,11 +1703,11 @@ export default function BackupScreen() {
               <View style={{
                 flexDirection: 'row',
                 alignItems: 'flex-start',
-                backgroundColor: theme.primary + '10',
+                backgroundColor: theme.accentSoft,
                 padding: Spacing.md,
                 borderRadius: BorderRadius.md,
               }}>
-                <FontAwesome6 name="lightbulb" size={14} color={theme.primary} style={{ marginRight: Spacing.sm, marginTop: 2 }} />
+                <FontAwesome6 name="lightbulb" size={14} color={theme.accent} style={{ marginRight: Spacing.sm, marginTop: 2 }} />
                 <ThemedText variant="small" color={theme.textSecondary} style={{ flex: 1 }}>
                   {invalidTicketSelection
                     ? t("所选票据参数无效，请返回首页重新选择")
@@ -1750,13 +1759,13 @@ export default function BackupScreen() {
                   flex: 1,
                   paddingVertical: Spacing.md,
                   alignItems: 'center',
-                  backgroundColor: invalidTicketSelection ? theme.textMuted : theme.primary,
+                  backgroundColor: invalidTicketSelection ? theme.textMuted : theme.accent,
                   opacity: invalidTicketSelection ? 0.5 : 1,
                 }}
                 disabled={invalidTicketSelection}
                 onPress={() => handleExportWithScope(selectedSource, selectedTimeRange)}
               >
-                <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>
+                <ThemedText variant="bodyMedium" color={theme.onAccent}>
                   {t("开始备份")}</ThemedText>
               </PressableScale>
             </View>
@@ -1821,7 +1830,7 @@ export default function BackupScreen() {
                   }}
                   onPress={handleUploadPendingWebDav}
                 >
-                  <ThemedText variant="bodyMedium" color={theme.primary}>
+                  <ThemedText variant="bodyMedium" color={theme.accent}>
                     {t("上传到 WebDAV")}</ThemedText>
                 </PressableScale>
               ) : null}
@@ -1830,11 +1839,11 @@ export default function BackupScreen() {
                   flex: 1,
                   paddingVertical: Spacing.lg,
                   alignItems: 'center',
-                  backgroundColor: theme.primary,
+                  backgroundColor: theme.accent,
                 }}
                 onPress={closeResultModal}
               >
-                <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>
+                <ThemedText variant="bodyMedium" color={theme.onAccent}>
                   {t("我知道了")}</ThemedText>
               </PressableScale>
             </View>
@@ -1870,10 +1879,10 @@ export default function BackupScreen() {
                 <ThemedText variant="body" color={theme.textMuted}>{t("取消")}</ThemedText>
               </PressableScale>
               <PressableScale
-                style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', backgroundColor: theme.primary }}
+                style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', backgroundColor: theme.accent }}
                 onPress={submitRestoreConfirmation}
               >
-                <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>{t("确认恢复")}</ThemedText>
+                <ThemedText variant="bodyMedium" color={theme.onAccent}>{t("确认恢复")}</ThemedText>
               </PressableScale>
             </View>
       </MotionModal>
@@ -1910,11 +1919,11 @@ export default function BackupScreen() {
                 <ThemedText variant="body" color={theme.textMuted}>{t("取消")}</ThemedText>
               </PressableScale>
               <PressableScale
-                style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', backgroundColor: theme.primary, opacity: importSubmitting ? 0.5 : 1 }}
+                style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', backgroundColor: theme.accent, opacity: importSubmitting ? 0.5 : 1 }}
                 disabled={importSubmitting}
                 onPress={() => void handleConfirmImportPassword()}
               >
-                <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>{t("开始恢复")}</ThemedText>
+                <ThemedText variant="bodyMedium" color={theme.onAccent}>{t("开始恢复")}</ThemedText>
               </PressableScale>
             </View>
       </MotionModal>

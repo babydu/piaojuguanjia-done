@@ -1,13 +1,15 @@
-import React, { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Switch, TextInput, TouchableOpacity, View } from 'react-native';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, ScrollView, StyleSheet, Switch, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import Constants from 'expo-constants';
-import { FontAwesome6 } from '@expo/vector-icons';
 import Toast from 'react-native-toast-message';
 import { useTheme, type ThemeMode } from '@/hooks/useTheme';
 import { Screen } from '@/components/Screen';
 import { ThemedText } from '@/components/ThemedText';
 import AppHeader from '@/components/AppHeader';
+import { Button, Card, EmptyState, ListRow, TextField } from '@/components/ui';
+import { PressableScale } from '@/components/Motion';
+import { BorderRadius, Spacing, type Theme } from '@/constants/theme';
 import { unifiedStorageService, type LocalSettings } from '@/services/local-storage';
 import { validateWebDavConfig } from '@/services/backup/WebDavBackupService';
 import { validateUserApiKey, validateUserLlmConfig } from '@/services/ai/UserAiService';
@@ -15,8 +17,8 @@ import { getEndpointCredential, removeCredential, saveEndpointCredential } from 
 import { useSafeRouter } from '@/hooks/useSafeRouter';
 import { useI18n } from '@/contexts/I18nProvider';
 import type { AppLanguage } from '@/i18n';
-import type { Theme } from '@/constants/theme';
 import type { UserLlmConfig, WebDavBackupConfig } from '@/services/local-storage/types';
+import appPackage from '../../package.json';
 
 const DEFAULT_WEBDAV = {
   enabled: false,
@@ -29,11 +31,14 @@ const DEFAULT_WEBDAV = {
 };
 const DEFAULT_LLM: UserLlmConfig = { enabled: false, baseUrl: '', model: '', timeoutMs: 40_000, vision: { enabled: false } };
 
+/** 版本号兜底取自 package.json，避免再出现写死的旧版本号。 */
+const APP_VERSION = Constants.expoConfig?.version ?? appPackage.version;
+
 export default function SettingsScreen() {
-  const { theme, isDark, themeMode, setThemeMode } = useTheme();
+  const { theme, isDark, themeMode } = useTheme();
   const { t, language, setLanguage } = useI18n();
   const router = useSafeRouter();
-  const styles = createStyles(theme);
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const [settings, setSettings] = useState<LocalSettings | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -46,11 +51,11 @@ export default function SettingsScreen() {
   const [hasLlmApiKey, setHasLlmApiKey] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const THEME_OPTIONS: { key: ThemeMode; label: string; icon: 'sun' | 'moon' | 'circle-half-stroke' }[] = [
-    { key: 'light', label: t("浅色"), icon: 'sun' },
-    { key: 'dark', label: t("夜间"), icon: 'moon' },
-    { key: 'system', label: t("跟随系统"), icon: 'circle-half-stroke' },
-  ];
+  const THEME_MODE_LABEL: Record<ThemeMode, string> = {
+    light: t("浅色"),
+    dark: t("夜间"),
+    system: t("跟随系统"),
+  };
   const LANGUAGE_OPTIONS: Array<{ key: AppLanguage; label: string }> = [
     { key: 'zh-CN', label: t("简体中文") },
     { key: 'zh-TW', label: t("繁體中文") },
@@ -59,12 +64,6 @@ export default function SettingsScreen() {
 
   const handleLanguageChange = async (next: AppLanguage) => {
     await setLanguage(next);
-  };
-
-  const handleThemeModeChange = async (mode: ThemeMode) => {
-    await setThemeMode(mode);
-    const label = THEME_OPTIONS.find(o => o.key === mode)?.label;
-    Toast.show({ type: 'success', text1: t("已切换到{name}主题", { name: label ?? '' }) });
   };
 
   const loadSettings = useCallback(async () => {
@@ -144,19 +143,39 @@ export default function SettingsScreen() {
     }
   };
 
+  const renderToggle = (label: string, value: boolean, onChange: (value: boolean) => void) => (
+    <ListRow
+      title={label}
+      last
+      right={(
+        <Switch
+          value={value}
+          onValueChange={onChange}
+          accessibilityLabel={label}
+          accessibilityState={{ checked: value }}
+          trackColor={{ false: theme.border, true: theme.accent }}
+          thumbColor={theme.backgroundDefault}
+        />
+      )}
+    />
+  );
+
   if (!settings?.webdav || !settings.llm) {
     return (
       <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
         <AppHeader title={t("设置")} />
         {loadError ? (
           <View style={styles.loading}>
-            <ThemedText variant="body" color={theme.error}>{t(loadError)}</ThemedText>
-            <TouchableOpacity style={styles.retryButton} onPress={() => void loadSettings()} disabled={isLoading} accessibilityRole="button" accessibilityLabel={t("重试")}>
-              <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>{t("重试")}</ThemedText>
-            </TouchableOpacity>
+            <EmptyState
+              icon="triangle-exclamation"
+              title={t(loadError)}
+              description={t("请稍后重试")}
+              actionLabel={t("重试")}
+              onAction={() => { void loadSettings(); }}
+            />
           </View>
         ) : (
-          <View style={styles.loading}><ActivityIndicator color={theme.primary} /></View>
+          <View style={styles.loading}><ActivityIndicator color={theme.accent} /></View>
         )}
       </Screen>
     );
@@ -165,163 +184,156 @@ export default function SettingsScreen() {
   return (
     <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
       <AppHeader title={t("设置")} />
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
         <View>
-        {loadError && (
-          <View style={styles.errorBanner}>
-            <ThemedText variant="small" color={theme.error} style={styles.errorText}>{t(loadError)}</ThemedText>
-            <TouchableOpacity onPress={() => void loadSettings()} disabled={isLoading} accessibilityRole="button" accessibilityLabel={t("重试")}>
-              <ThemedText variant="smallMedium" color={theme.primary}>{t("重试")}</ThemedText>
-            </TouchableOpacity>
-          </View>
-        )}
-        <ThemedText variant="small" color={theme.textMuted} style={styles.sectionTitle}>{t("外观")}</ThemedText>
-        <View style={styles.group}>
-          <View style={styles.row}>
-            <View style={{ flex: 1 }}>
-              <ThemedText variant="body" color={theme.textPrimary}>{t("夜间（黑色）主题")}</ThemedText>
-              <ThemedText variant="small" color={theme.textMuted}>{t("切换为深色背景，夜间使用更护眼")}</ThemedText>
+          {loadError && (
+            <View style={styles.errorBanner}>
+              <ThemedText variant="small" color={theme.error} style={styles.errorText}>{t(loadError)}</ThemedText>
+              <Button label={t("重试")} onPress={() => { void loadSettings(); }} variant="ghost" size="sm" disabled={isLoading} />
             </View>
-          </View>
-          <View style={styles.themeRow}>
-            {THEME_OPTIONS.map((option) => {
-              const selected = themeMode === option.key;
-              return (
-                <TouchableOpacity
-                  key={option.key}
-                  style={[
-                    styles.themeChip,
-                    selected && { backgroundColor: theme.primary, borderColor: theme.primary },
-                  ]}
-                  onPress={() => handleThemeModeChange(option.key)}
-                  accessibilityRole="radio"
-                  accessibilityState={{ selected }}
-                  accessibilityLabel={option.label}
-                >
-                  <FontAwesome6
-                    name={option.icon}
-                    size={14}
-                    color={selected ? theme.buttonPrimaryText : theme.textSecondary}
-                  />
-                  <ThemedText
-                    variant="smallMedium"
-                    color={selected ? theme.buttonPrimaryText : theme.textSecondary}
+          )}
+
+          <ThemedText variant="sectionTitle" color={theme.textMuted} style={styles.sectionTitle}>{t("外观")}</ThemedText>
+          <Card padding={0} style={styles.group}>
+            <ListRow
+              icon="palette"
+              iconColor={theme.accent}
+              title={t("主题换肤")}
+              subtitle={t("主题模式与强调色")}
+              value={THEME_MODE_LABEL[themeMode]}
+              onPress={() => router.push('/themes')}
+              last
+            />
+          </Card>
+
+          <ThemedText variant="sectionTitle" color={theme.textMuted} style={styles.sectionTitle}>{t('语言')}</ThemedText>
+          <Card padding={0} style={styles.group}>
+            <ListRow title={t('选择应用语言')} subtitle={t('语言切换即时生效')} last showChevron={false} />
+            <View style={styles.segmentRow}>
+              {LANGUAGE_OPTIONS.map(option => {
+                const selected = language === option.key;
+                return (
+                  <PressableScale
+                    key={option.key}
+                    style={[styles.segment, selected && styles.segmentSelected]}
+                    onPress={() => { void handleLanguageChange(option.key); }}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected }}
+                    accessibilityLabel={option.label}
                   >
-                    {option.label}
-                  </ThemedText>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        </View>
-
-        <ThemedText variant="small" color={theme.textMuted} style={styles.sectionTitle}>{t('语言')}</ThemedText>
-        <View style={styles.group}>
-          <View style={styles.row}>
-            <View style={{ flex: 1 }}>
-              <ThemedText variant="body" color={theme.textPrimary}>{t('选择应用语言')}</ThemedText>
-              <ThemedText variant="small" color={theme.textMuted}>{t('语言切换即时生效')}</ThemedText>
+                    <ThemedText variant="smallMedium" color={selected ? theme.accent : theme.textSecondary}>
+                      {option.label}
+                    </ThemedText>
+                  </PressableScale>
+                );
+              })}
             </View>
-          </View>
-          <View style={styles.themeRow}>
-            {LANGUAGE_OPTIONS.map(option => {
-              const selected = language === option.key;
-              return (
-                <TouchableOpacity
-                  key={option.key}
-                  style={[styles.themeChip, selected && { backgroundColor: theme.primary, borderColor: theme.primary }]}
-                  onPress={() => handleLanguageChange(option.key)}
-                  accessibilityRole="radio"
-                  accessibilityState={{ selected }}
-                  accessibilityLabel={option.label}
-                >
-                  <ThemedText variant="smallMedium" color={selected ? theme.buttonPrimaryText : theme.textSecondary}>
-                    {option.label}
-                  </ThemedText>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
+          </Card>
+
+          <ThemedText variant="sectionTitle" color={theme.textMuted} style={styles.sectionTitle}>{t("数据")}</ThemedText>
+          <Card padding={0} style={styles.group}>
+            <ListRow
+              icon="mobile-screen-button"
+              title={t("本地优先")}
+              subtitle={t("票据仅保存在当前设备")}
+              showChevron={false}
+            />
+            <ListRow
+              icon="lock"
+              title={t("隐私箱密码")}
+              subtitle={t("使用设备安全存储验证")}
+              onPress={() => router.push('/privacy-password')}
+              last
+            />
+          </Card>
+
+          <ThemedText variant="sectionTitle" color={theme.textMuted} style={styles.sectionTitle}>{t("WebDAV 备份")}</ThemedText>
+          <Card padding={0} style={styles.group}>
+            {renderToggle(t("启用 WebDAV 备份"), settings.webdav.enabled, (enabled) => updateWebDav({ enabled }))}
+            <TextField label={t("服务器地址")} value={settings.webdav.serverUrl} onChangeText={(serverUrl) => updateWebDav({ serverUrl })} placeholder="https://dav.example.com" style={styles.field} />
+            <TextField label={t("用户名")} value={settings.webdav.username} onChangeText={(username) => updateWebDav({ username })} style={styles.field} />
+            <TextField label={t("密码")} value={webDavPassword} onChangeText={setWebDavPassword} placeholder={hasWebDavPassword ? t("已配置，留空保持不变") : undefined} secureTextEntry style={styles.field} />
+            <TextField label={t("备份目录")} value={settings.webdav.remotePath} onChangeText={(remotePath) => updateWebDav({ remotePath })} placeholder="/ticketkeeper" style={styles.field} />
+            {renderToggle(t("本地备份后自动上传"), settings.webdav.uploadAfterLocalBackup, (uploadAfterLocalBackup) => updateWebDav({ uploadAfterLocalBackup }))}
+            {renderToggle(t("打开备份页时提醒"), settings.webdav.autoBackupOnLaunch, (autoBackupOnLaunch) => updateWebDav({ autoBackupOnLaunch }))}
+          </Card>
+
+          <ThemedText variant="sectionTitle" color={theme.textMuted} style={styles.sectionTitle}>{t("LLM 服务")}</ThemedText>
+          <Card padding={0} style={styles.group}>
+            {renderToggle(t("启用用户 LLM"), settings.llm.enabled, (enabled) => updateLlm({ enabled }))}
+            <TextField label={t("OpenAI 兼容地址")} value={settings.llm.baseUrl} onChangeText={(baseUrl) => updateLlm({ baseUrl })} placeholder="https://api.example.com/v1" style={styles.field} />
+            <ThemedText variant="caption" color={theme.textMuted} style={styles.hint}>{t("填写 API 根地址，例如 https://api.example.com/v1，也支持直接填写 /chat/completions 地址。")}</ThemedText>
+            <TextField label={t("模型名称")} value={settings.llm.model} onChangeText={(model) => updateLlm({ model })} placeholder="model-name" style={styles.field} />
+            <TextField label="API Key" value={llmApiKey} onChangeText={setLlmApiKey} placeholder={hasLlmApiKey ? t("已配置，留空保持不变") : undefined} secureTextEntry style={styles.field} />
+            {renderToggle(t("启用云端多模态识别"), settings.llm.vision?.enabled === true, (enabled) => updateLlm({ vision: { enabled } }))}
+            <ThemedText variant="caption" color={theme.textMuted} style={styles.hint}>{t("默认关闭。启用后，每次识别仍会单独确认；票据图片和已有文字将发送到您配置的服务商。私密票据禁止上传图片。")}</ThemedText>
+            <ThemedText variant="caption" color={theme.textMuted} style={styles.hint}>{t("开启多模态识别需要配置支持图片输入的云端多模态大模型，不能仅使用文本大模型。")}</ThemedText>
+            <ThemedText variant="caption" color={theme.textMuted} style={styles.hint}>{t("启用后，主识别流程不再运行本地 OCR；只有主动选择“使用本地 OCR”或使用私密票据时才会运行本地 OCR。")}</ThemedText>
+          </Card>
+
+          <Button
+            label={t("保存本地设置")}
+            onPress={() => { void saveSettings(); }}
+            loading={saving}
+            size="lg"
+            fullWidth
+            style={styles.saveButton}
+          />
         </View>
 
-        <ThemedText variant="small" color={theme.textMuted} style={styles.sectionTitle}>{t("数据")}</ThemedText>
-        <View style={styles.group}>
-          <View style={styles.row}><View><ThemedText variant="body" color={theme.textPrimary}>{t("本地优先")}</ThemedText><ThemedText variant="small" color={theme.textMuted}>{t("票据仅保存在当前设备")}</ThemedText></View><FontAwesome6 name="mobile-screen-button" size={18} color={theme.primary} /></View>
-          <TouchableOpacity style={styles.row} onPress={() => router.push('/privacy-password')}><View><ThemedText variant="body" color={theme.textPrimary}>{t("隐私箱密码")}</ThemedText><ThemedText variant="small" color={theme.textMuted}>{t("使用设备安全存储验证")}</ThemedText></View><FontAwesome6 name="chevron-right" size={14} color={theme.textMuted} /></TouchableOpacity>
-        </View>
-
-        <ThemedText variant="small" color={theme.textMuted} style={styles.sectionTitle}>{t("WebDAV 备份")}</ThemedText>
-        <View style={styles.group}>
-          <Toggle label={t("启用 WebDAV 备份")} value={settings.webdav.enabled} onChange={(enabled) => updateWebDav({ enabled })} theme={theme} />
-          <Field label={t("服务器地址")} value={settings.webdav.serverUrl} onChangeText={(serverUrl) => updateWebDav({ serverUrl })} placeholder="https://dav.example.com" theme={theme} />
-          <Field label={t("用户名")} value={settings.webdav.username} onChangeText={(username) => updateWebDav({ username })} theme={theme} />
-          <Field label={t("密码")} value={webDavPassword} onChangeText={setWebDavPassword} placeholder={hasWebDavPassword ? t("已配置，留空保持不变") : undefined} secureTextEntry theme={theme} />
-          <Field label={t("备份目录")} value={settings.webdav.remotePath} onChangeText={(remotePath) => updateWebDav({ remotePath })} placeholder="/ticketkeeper" theme={theme} />
-          <Toggle label={t("本地备份后自动上传")} value={settings.webdav.uploadAfterLocalBackup} onChange={(uploadAfterLocalBackup) => updateWebDav({ uploadAfterLocalBackup })} theme={theme} />
-           <Toggle label={t("打开备份页时提醒")} value={settings.webdav.autoBackupOnLaunch} onChange={(autoBackupOnLaunch) => updateWebDav({ autoBackupOnLaunch })} theme={theme} />
-        </View>
-
-        <ThemedText variant="small" color={theme.textMuted} style={styles.sectionTitle}>{t("LLM 服务")}</ThemedText>
-        <View style={styles.group}>
-          <Toggle label={t("启用用户 LLM")} value={settings.llm.enabled} onChange={(enabled) => updateLlm({ enabled })} theme={theme} />
-          <Field label={t("OpenAI 兼容地址")} value={settings.llm.baseUrl} onChangeText={(baseUrl) => updateLlm({ baseUrl })} placeholder="https://api.example.com/v1" theme={theme} />
-          <ThemedText variant="small" color={theme.textMuted}>{t("填写 API 根地址，例如 https://api.example.com/v1，也支持直接填写 /chat/completions 地址。")}</ThemedText>
-          <Field label={t("模型名称")} value={settings.llm.model} onChangeText={(model) => updateLlm({ model })} placeholder="model-name" theme={theme} />
-          <Field label="API Key" value={llmApiKey} onChangeText={setLlmApiKey} placeholder={hasLlmApiKey ? t("已配置，留空保持不变") : undefined} secureTextEntry theme={theme} />
-          <Toggle label={t("启用云端多模态识别")} value={settings.llm.vision?.enabled === true} onChange={(enabled) => updateLlm({ vision: { enabled } })} theme={theme} />
-          <ThemedText variant="small" color={theme.textMuted}>{t("默认关闭。启用后，每次识别仍会单独确认；票据图片和已有文字将发送到您配置的服务商。私密票据禁止上传图片。")}</ThemedText>
-          <ThemedText variant="small" color={theme.textMuted}>{t("开启多模态识别需要配置支持图片输入的云端多模态大模型，不能仅使用文本大模型。")}</ThemedText>
-          <ThemedText variant="small" color={theme.textMuted}>{t("启用后，主识别流程不再运行本地 OCR；只有主动选择“使用本地 OCR”或使用私密票据时才会运行本地 OCR。")}</ThemedText>
-        </View>
-        <TouchableOpacity style={[styles.saveButton, saving && styles.saveButtonDisabled]} onPress={saveSettings} disabled={saving}>{saving ? <ActivityIndicator color={theme.buttonPrimaryText} /> : <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>{t("保存本地设置")}</ThemedText>}</TouchableOpacity>
-        </View>
-
+        {/* 关于固定在页面最下方 */}
         <View style={styles.aboutSection}>
-        <ThemedText variant="small" color={theme.textMuted} style={styles.sectionTitle}>{t("关于")}</ThemedText>
-        <View style={styles.group}>
-          <View style={styles.row}><View style={{ flex: 1 }}><ThemedText variant="body" color={theme.textPrimary}>{t("版本")}</ThemedText><ThemedText variant="small" color={theme.textMuted}>{Constants.expoConfig?.version ?? '1.0.12'}</ThemedText></View></View>
-          <View style={styles.row}><View style={{ flex: 1 }}><ThemedText variant="body" color={theme.textPrimary}>{t("数据处理说明")}</ThemedText><ThemedText variant="small" color={theme.textMuted}>{t("本地 OCR 不上传图片；文字 LLM 发送 OCR 与表单文字；云端多模态仅在启用并逐次确认后发送图片。")}</ThemedText></View></View>
-          <TouchableOpacity style={styles.row} onPress={() => router.push('/privacy-policy')}><View><ThemedText variant="body" color={theme.textPrimary}>{t("隐私政策")}</ThemedText><ThemedText variant="small" color={theme.textMuted}>{t("了解我们如何处理您的数据")}</ThemedText></View><FontAwesome6 name="chevron-right" size={14} color={theme.textMuted} /></TouchableOpacity>
-          <TouchableOpacity style={styles.row} onPress={() => router.push('/user-agreement')}><View><ThemedText variant="body" color={theme.textPrimary}>{t("用户协议")}</ThemedText><ThemedText variant="small" color={theme.textMuted}>{t("查看服务使用条款")}</ThemedText></View><FontAwesome6 name="chevron-right" size={14} color={theme.textMuted} /></TouchableOpacity>
-        </View>
+          <ThemedText variant="sectionTitle" color={theme.textMuted} style={styles.sectionTitle}>{t("关于")}</ThemedText>
+          <Card padding={0} style={styles.group}>
+            <ListRow title={t("版本")} subtitle={APP_VERSION} showChevron={false} />
+            <View style={styles.noteRow}>
+              <ThemedText variant="body" color={theme.textPrimary}>{t("数据处理说明")}</ThemedText>
+              <ThemedText variant="caption" color={theme.textMuted}>{t("本地 OCR 不上传图片；文字 LLM 发送 OCR 与表单文字；云端多模态仅在启用并逐次确认后发送图片。")}</ThemedText>
+            </View>
+            <ListRow title={t("隐私政策")} subtitle={t("了解我们如何处理您的数据")} onPress={() => router.push('/privacy-policy')} />
+            <ListRow title={t("用户协议")} subtitle={t("查看服务使用条款")} onPress={() => router.push('/user-agreement')} last />
+          </Card>
         </View>
       </ScrollView>
     </Screen>
   );
 }
 
-function Toggle({ label, value, onChange, theme }: { label: string; value: boolean; onChange: (value: boolean) => void; theme: Theme }) {
-  const { t } = useI18n();
-  return <View style={styles.row}><ThemedText variant="body" color={theme.textPrimary}>{label}</ThemedText><Switch value={value} onValueChange={onChange} accessibilityLabel={label} accessibilityState={{ checked: value }} trackColor={{ false: theme.border, true: theme.primary }} /></View>;
-}
-
-function Field({ label, theme, ...props }: { label: string; theme: Theme; value: string; onChangeText: (value: string) => void; placeholder?: string; secureTextEntry?: boolean }) {
-  const { t } = useI18n();
-  return <View style={styles.field}><ThemedText variant="small" color={theme.textMuted}>{label}</ThemedText><TextInput style={[styles.input, { color: theme.textPrimary, borderColor: theme.borderLight, backgroundColor: theme.backgroundTertiary }]} placeholderTextColor={theme.textMuted} {...props} /></View>;
-}
-
-const styles = StyleSheet.create({
-  row: { minHeight: 54, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
-  field: { gap: 6, paddingVertical: 8 },
-  input: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
-});
-
 function createStyles(theme: Theme) {
   return StyleSheet.create({
-    content: { padding: 16, paddingBottom: 40, flexGrow: 1 },
-    loading: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 16, padding: 24 },
-    retryButton: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 24, borderRadius: 6, backgroundColor: theme.primary },
-    errorBanner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: 12, borderRadius: 6, backgroundColor: theme.error + '15' },
+    content: { padding: Spacing.lg, paddingBottom: Spacing["4xl"], flexGrow: 1 },
+    loading: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: Spacing["2xl"] },
+    errorBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: Spacing.md,
+      padding: Spacing.md,
+      borderRadius: BorderRadius.md,
+      backgroundColor: theme.errorSoft,
+    },
     errorText: { flex: 1 },
-    aboutSection: { marginTop: 'auto', paddingTop: 20 },
-    sectionTitle: { marginTop: 20, marginBottom: 8 },
-    group: { backgroundColor: theme.backgroundDefault, borderRadius: 6, paddingHorizontal: 14, paddingVertical: 4 },
-    row: styles.row,
-    field: styles.field,
-    input: styles.input,
-    themeRow: { flexDirection: 'row', gap: 8, paddingVertical: 10 },
-    themeChip: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 38, borderRadius: 6, borderWidth: 1, borderColor: theme.border },
-    saveButton: { marginTop: 24, marginBottom: 16, minHeight: 48, borderRadius: 6, backgroundColor: theme.primary, alignItems: 'center', justifyContent: 'center' },
-    saveButtonDisabled: { opacity: 0.6 },
+    aboutSection: { marginTop: 'auto', paddingTop: Spacing.xl },
+    sectionTitle: { marginTop: Spacing.xl, marginBottom: Spacing.sm },
+    group: { paddingHorizontal: Spacing.lg, paddingVertical: Spacing.xs },
+    noteRow: { paddingVertical: Spacing.md, gap: 2, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.divider },
+    field: { paddingVertical: Spacing.sm },
+    hint: { paddingBottom: Spacing.sm },
+    segmentRow: { flexDirection: 'row', gap: Spacing.sm, paddingVertical: Spacing.md },
+    segment: {
+      flex: 1,
+      minHeight: 40,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: BorderRadius.md,
+      borderWidth: 1,
+      borderColor: theme.border,
+      backgroundColor: theme.backgroundTertiary,
+    },
+    segmentSelected: {
+      backgroundColor: theme.accentSoft,
+      borderColor: theme.accent,
+    },
+    saveButton: { marginTop: Spacing["2xl"], marginBottom: Spacing.lg },
   });
 }

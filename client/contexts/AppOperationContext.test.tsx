@@ -7,6 +7,9 @@ import { localTicketService } from '@/services/local-storage/LocalTicketService'
 jest.mock('@/services/local-storage/LocalTicketService', () => ({
   localTicketService: { runExclusiveOperation: jest.fn() },
 }));
+jest.mock('@/hooks/useTheme', () => ({
+  useTheme: () => ({ theme: require('@/constants/theme').Colors.light, isDark: false }),
+}));
 
 const runExclusiveOperation = localTicketService.runExclusiveOperation as jest.Mock;
 type OperationApi = ReturnType<typeof useAppOperation>;

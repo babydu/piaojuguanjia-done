@@ -420,7 +420,7 @@ export default function TicketEditScreen() {
       <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
         <AppHeader showBack title={t("编辑票据")} onBackPress={handleBackPress} />
         <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color={theme.primary} />
+          <ActivityIndicator size="large" color={theme.accent} />
         </View>
       </Screen>
     );
@@ -431,7 +431,7 @@ export default function TicketEditScreen() {
       <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
         <AppHeader showBack title={t("验证隐私箱")} />
         <View style={[styles.loadingContainer, { paddingHorizontal: Spacing.lg }]}>
-          <FontAwesome6 name="lock" size={36} color={theme.primary} />
+          <FontAwesome6 name="lock" size={36} color={theme.accent} />
           <ThemedText variant="bodyMedium" color={theme.textPrimary} style={{ marginTop: Spacing.md }}>
             {t("请输入隐私箱密码后编辑票据")}</ThemedText>
           {privacyHint && (
@@ -453,7 +453,7 @@ export default function TicketEditScreen() {
             onPress={handleVerifyPrivacy}
             disabled={isPrivacyVerifying}
           >
-            {isPrivacyVerifying ? <ActivityIndicator color={theme.buttonPrimaryText} /> : <ThemedText variant="bodyMedium" color={theme.buttonPrimaryText}>{t("验证")}</ThemedText>}
+            {isPrivacyVerifying ? <ActivityIndicator color={theme.onAccent} /> : <ThemedText variant="bodyMedium" color={theme.onAccent}>{t("验证")}</ThemedText>}
           </TouchableOpacity>
         </View>
       </Screen>
@@ -529,8 +529,8 @@ export default function TicketEditScreen() {
                       style={styles.selectedTag}
                       onPress={() => toggleTag(tag)}
                     >
-                      <ThemedText variant="small" color={theme.primary}>{getPresetTagLabel(tag, t)}</ThemedText>
-                      <FontAwesome6 name="xmark" size={10} color={theme.primary} style={{ marginLeft: 4 }} />
+                      <ThemedText variant="small" color={theme.accent}>{getPresetTagLabel(tag, t)}</ThemedText>
+                      <FontAwesome6 name="xmark" size={10} color={theme.accent} style={{ marginLeft: 4 }} />
                     </TouchableOpacity>
                   ))}
                 </View>
@@ -544,7 +544,7 @@ export default function TicketEditScreen() {
                     style={[styles.tagChip, selectedTags.includes(tag.key) && styles.tagChipSelected]}
                     onPress={() => toggleTag(tag.key)}
                   >
-                    <ThemedText variant="small" color={selectedTags.includes(tag.key) ? theme.buttonPrimaryText : theme.textSecondary}>
+                    <ThemedText variant="small" color={selectedTags.includes(tag.key) ? theme.onAccent : theme.textSecondary}>
                       {getPresetTagLabel(tag.key, t)}
                     </ThemedText>
                   </TouchableOpacity>
@@ -567,7 +567,7 @@ export default function TicketEditScreen() {
                   onPress={addCustomTag}
                   disabled={!customTagInput.trim()}
                 >
-                  <FontAwesome6 name="plus" size={12} color={customTagInput.trim() ? theme.buttonPrimaryText : theme.textMuted} />
+                  <FontAwesome6 name="plus" size={12} color={customTagInput.trim() ? theme.onAccent : theme.textMuted} />
                 </TouchableOpacity>
               </View>
             </View>
@@ -647,8 +647,8 @@ export default function TicketEditScreen() {
                <Switch
                  value={isPrivate}
                  onValueChange={setIsPrivate}
-                 trackColor={{ false: theme.border, true: theme.primary + '60' }}
-                 thumbColor={isPrivate ? theme.primary : '#f4f3f4'}
+                 trackColor={{ false: theme.border, true: theme.accent + '60' }}
+                 thumbColor={isPrivate ? theme.accent : theme.backgroundDefault}
                />
              </View>
            </View>
@@ -660,11 +660,11 @@ export default function TicketEditScreen() {
             disabled={isSaving}
           >
             {isSaving ? (
-              <ActivityIndicator size="small" color={theme.buttonPrimaryText} />
+              <ActivityIndicator size="small" color={theme.onAccent} />
             ) : (
               <>
-                <FontAwesome6 name="check" size={14} color={theme.buttonPrimaryText} />
-                <ThemedText variant="smallMedium" color={theme.buttonPrimaryText} style={{ marginLeft: Spacing.sm }}>
+                <FontAwesome6 name="check" size={14} color={theme.onAccent} />
+                <ThemedText variant="smallMedium" color={theme.onAccent} style={{ marginLeft: Spacing.sm }}>
                   {t("保存")}</ThemedText>
               </>
             )}
@@ -704,7 +704,7 @@ export default function TicketEditScreen() {
                 <ThemedText variant="smallMedium" color={theme.textSecondary}>{t("取消")}</ThemedText>
               </TouchableOpacity>
               <TouchableOpacity style={[styles.confirmBtn, styles.confirmBtnPrimary]} onPress={confirmExit}>
-                <ThemedText variant="smallMedium" color={theme.buttonPrimaryText}>{t("放弃")}</ThemedText>
+                <ThemedText variant="smallMedium" color={theme.onAccent}>{t("放弃")}</ThemedText>
               </TouchableOpacity>
             </View>
           </View>

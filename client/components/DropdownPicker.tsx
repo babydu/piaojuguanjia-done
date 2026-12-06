@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import { FontAwesome6 } from '@expo/vector-icons';
 import { ThemedText } from '@/components/ThemedText';
-import { Spacing, BorderRadius, Theme } from '@/constants/theme';
+import { Spacing, BorderRadius, Shadows, Theme } from '@/constants/theme';
 import { MotionModal, PressableScale } from '@/components/Motion';
 
 // 启用 Android 的 LayoutAnimation
@@ -135,7 +135,7 @@ export function DropdownPicker({
                     accessibilityRole="button"
                     accessibilityLabel={t("新建")}
                   >
-                    <FontAwesome6 name="plus" size={12} color={theme.buttonPrimaryText} />
+                    <FontAwesome6 name="plus" size={12} color={theme.onAccent} />
                   </PressableScale>
                 )}
               </View>
@@ -152,12 +152,12 @@ export function DropdownPicker({
                 >
                   <ThemedText 
                     variant="body" 
-                    color={value === item.id ? theme.primary : theme.textPrimary}
+                    color={value === item.id ? theme.accent : theme.textPrimary}
                   >
                     {item.name}
                   </ThemedText>
                   {value === item.id && (
-                    <FontAwesome6 name="check" size={12} color={theme.primary} />
+                    <FontAwesome6 name="check" size={12} color={theme.accent} />
                   )}
                 </PressableScale>
               )}
@@ -213,7 +213,7 @@ export function FilterDropdown({
       >
         <ThemedText 
           variant="small" 
-          color={value ? theme.buttonPrimaryText : theme.textSecondary}
+          color={value ? theme.onAccent : theme.textSecondary}
           numberOfLines={1}
         >
           {selectedOption?.name || placeholder}
@@ -221,7 +221,7 @@ export function FilterDropdown({
         <FontAwesome6 
           name="chevron-down" 
           size={10} 
-          color={value ? theme.buttonPrimaryText : theme.textSecondary} 
+          color={value ? theme.onAccent : theme.textSecondary}
         />
       </PressableScale>
       
@@ -257,12 +257,12 @@ export function FilterDropdown({
                 >
                   <ThemedText 
                     variant="body" 
-                    color={value === item.id ? theme.primary : theme.textPrimary}
+                    color={value === item.id ? theme.accent : theme.textPrimary}
                   >
                     {item.name}
                   </ThemedText>
                   {value === item.id && (
-                    <FontAwesome6 name="check" size={14} color={theme.primary} />
+                    <FontAwesome6 name="check" size={14} color={theme.accent} />
                   )}
                 </PressableScale>
               )}
@@ -289,24 +289,18 @@ function createDropdownStyles(theme: Theme) {
     
     // Modal 样式
     dropdownModal: {
-      backgroundColor: theme.backgroundDefault,
+      backgroundColor: theme.surfaceRaised,
       borderRadius: BorderRadius.xl,
-      borderWidth: 1,
-      borderColor: theme.borderLight,
-      shadowColor: '#000',
-      shadowOffset: { width: 0, height: 4 },
-      shadowOpacity: 0.15,
-      shadowRadius: 12,
-      elevation: 8,
       maxHeight: 360,
+      ...Shadows.lg,
     },
     searchRow: {
       flexDirection: 'row',
       alignItems: 'center',
       paddingHorizontal: Spacing.md,
       paddingVertical: Spacing.sm,
-      borderBottomWidth: 1,
-      borderBottomColor: theme.borderLight,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: theme.divider,
     },
     searchInput: {
       flex: 1,
@@ -321,7 +315,7 @@ function createDropdownStyles(theme: Theme) {
       width: 32,
       height: 32,
       borderRadius: 16,
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
       justifyContent: 'center',
       alignItems: 'center',
       marginLeft: Spacing.sm,
@@ -338,11 +332,11 @@ function createDropdownStyles(theme: Theme) {
       justifyContent: 'space-between',
       paddingHorizontal: Spacing.lg,
       paddingVertical: Spacing.md,
-      borderBottomWidth: 1,
-      borderBottomColor: theme.borderLight,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: theme.divider,
     },
     optionSelected: {
-      backgroundColor: theme.primary + '08',
+      backgroundColor: theme.accentSoft,
     },
     emptyHint: {
       padding: Spacing.lg,
@@ -361,22 +355,17 @@ function createDropdownStyles(theme: Theme) {
       borderWidth: 1,
       borderColor: theme.border,
       minWidth: 60,
+      minHeight: 36,
     },
     filterBtnActive: {
-      backgroundColor: theme.primary,
-      borderColor: theme.primary,
+      backgroundColor: theme.accent,
+      borderColor: theme.accent,
     },
     filterModal: {
-      backgroundColor: theme.backgroundDefault,
+      backgroundColor: theme.surfaceRaised,
       borderRadius: BorderRadius.xl,
-      borderWidth: 1,
-      borderColor: theme.borderLight,
-      shadowColor: '#000',
-      shadowOffset: { width: 0, height: 4 },
-      shadowOpacity: 0.15,
-      shadowRadius: 12,
-      elevation: 8,
       maxHeight: 350,
+      ...Shadows.lg,
     },
     filterModalHeader: {
       flexDirection: 'row',
@@ -384,8 +373,8 @@ function createDropdownStyles(theme: Theme) {
       justifyContent: 'space-between',
       paddingHorizontal: Spacing.lg,
       paddingVertical: Spacing.md,
-      borderBottomWidth: 1,
-      borderBottomColor: theme.borderLight,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: theme.divider,
     },
     filterOption: {
       flexDirection: 'row',
@@ -393,11 +382,11 @@ function createDropdownStyles(theme: Theme) {
       justifyContent: 'space-between',
       paddingHorizontal: Spacing.lg,
       paddingVertical: Spacing.md,
-      borderBottomWidth: 1,
-      borderBottomColor: theme.borderLight,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: theme.divider,
     },
     filterOptionSelected: {
-      backgroundColor: theme.primary + '10',
+      backgroundColor: theme.accentSoft,
     },
     modalClose: {
       width: 32,

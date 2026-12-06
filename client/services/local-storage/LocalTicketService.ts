@@ -314,6 +314,7 @@ export class LocalTicketService {
       collectionId: ticket.collectionId,
       collectionName: ticket.collectionName,
       tagRefs: ticket.tagRefs?.map(ref => ({ ...ref })),
+      hasOcr: Boolean(ticket.ocrText?.trim()),
       thumbnailPath,
       imageCount: ticket.images.length,
     };

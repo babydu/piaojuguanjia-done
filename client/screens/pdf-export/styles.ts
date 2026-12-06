@@ -86,8 +86,8 @@ export const createStyles = (theme: Theme) => StyleSheet.create({
     gap: Spacing.xs,
   },
   layoutSelected: {
-    borderColor: theme.primary,
-    backgroundColor: theme.primary + '0A',
+    borderColor: theme.accent,
+    backgroundColor: theme.accentSoft,
   },
   layoutTitle: {
     color: theme.textPrimary,
@@ -127,13 +127,13 @@ export const createStyles = (theme: Theme) => StyleSheet.create({
     gap: Spacing.sm,
     minHeight: 48,
     borderRadius: BorderRadius.lg,
-    backgroundColor: theme.primary,
+    backgroundColor: theme.accent,
   },
   exportButtonDisabled: {
     opacity: 0.55,
   },
   exportButtonText: {
-    color: theme.buttonPrimaryText,
+    color: theme.onAccent,
     fontSize: 15,
     fontWeight: '600',
   },

@@ -1,5 +1,5 @@
 import { StyleSheet } from 'react-native';
-import { Spacing, BorderRadius, Theme } from '@/constants/theme';
+import { Spacing, BorderRadius, Shadows, Theme } from '@/constants/theme';
 
 export const createStyles = (theme: Theme) => {
   return StyleSheet.create({
@@ -19,20 +19,21 @@ export const createStyles = (theme: Theme) => {
       backgroundColor: theme.backgroundDefault,
       borderRadius: BorderRadius.full,
       borderWidth: 1,
-      borderColor: theme.borderLight,
+      borderColor: theme.border,
+      minHeight: 48,
     },
     searchInput: {
       flex: 1,
       paddingVertical: Spacing.sm + 2,
       paddingHorizontal: Spacing.sm,
-      fontSize: 14,
+      fontSize: 15,
       color: theme.textPrimary,
     },
     clearSearchBtn: {
       padding: Spacing.xs,
     },
     searchBtn: {
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
       paddingVertical: Spacing.xs + 2,
       paddingHorizontal: Spacing.md,
       borderRadius: BorderRadius.full,
@@ -44,17 +45,19 @@ export const createStyles = (theme: Theme) => {
       alignItems: 'center',
       justifyContent: 'center',
       marginTop: Spacing.lg,
+      minHeight: 48,
       paddingVertical: Spacing.sm + 2,
       paddingHorizontal: Spacing.lg,
-      backgroundColor: theme.primary,
-      borderRadius: BorderRadius.md,
+      backgroundColor: theme.accent,
+      borderRadius: BorderRadius.lg,
       gap: Spacing.sm,
+      ...Shadows.sm,
     },
     newTicketIcon: {
       width: 28,
       height: 28,
       borderRadius: 14,
-      backgroundColor: 'rgba(255,255,255,0.2)',
+      backgroundColor: `${theme.onAccent}33`,
       justifyContent: 'center',
       alignItems: 'center',
     },
@@ -86,17 +89,19 @@ export const createStyles = (theme: Theme) => {
     ticketList: {
       paddingHorizontal: 0,
     },
-    // Ticket Card
+    // Ticket Card：靠阴影而非描边表达层级，首页保持通栏无左右边距
     ticketCard: {
       flexDirection: 'row',
       alignItems: 'center',
       backgroundColor: theme.backgroundDefault,
-      borderRadius: BorderRadius.md,
-      padding: Spacing.sm,
+      borderRadius: BorderRadius.lg,
+      padding: Spacing.md,
       marginBottom: Spacing.sm,
-      gap: Spacing.sm,
-      borderWidth: 1,
-      borderColor: theme.borderLight,
+      gap: Spacing.md,
+      ...Shadows.sm,
+    },
+    ticketCardSelected: {
+      backgroundColor: theme.accentSoft,
     },
     thumbnailContainer: {
       position: 'relative',
@@ -126,54 +131,35 @@ export const createStyles = (theme: Theme) => {
       flex: 1,
       justifyContent: 'space-between',
       minHeight: 56,
+      gap: Spacing.xs,
+    },
+    titleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: Spacing.xs,
     },
     tagRow: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: Spacing.xs,
-      marginTop: Spacing.xs,
-    },
-    miniTag: {
-      paddingHorizontal: Spacing.sm,
-      paddingVertical: 2,
-      backgroundColor: theme.primary + '15',
-      borderRadius: BorderRadius.full,
     },
     ticketMeta: {
       flexDirection: 'row',
       alignItems: 'center',
-      marginTop: Spacing.xs,
     },
     metaItem: {
       flexDirection: 'row',
       alignItems: 'center',
+      gap: Spacing.xs,
     },
     // Loading & Empty
     loadingContainer: {
       paddingVertical: Spacing["3xl"],
       alignItems: 'center',
     },
-    emptyContainer: {
-      paddingVertical: Spacing["3xl"],
-      alignItems: 'center',
-    },
-    emptyIcon: {
-      width: 72,
-      height: 72,
-      borderRadius: BorderRadius.xl,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: theme.primary + '12',
-      borderWidth: 1,
-      borderColor: theme.primary + '18',
-    },
-    emptyTitle: {
-      marginTop: Spacing.lg,
-      marginBottom: Spacing.xs,
-    },
     // Selection Mode Styles
     checkboxContainer: {
-      marginRight: Spacing.sm,
+      marginRight: Spacing.xs,
     },
     checkbox: {
       width: 22,
@@ -191,6 +177,7 @@ export const createStyles = (theme: Theme) => {
       paddingHorizontal: Spacing.lg,
       paddingVertical: Spacing.md,
       paddingTop: Spacing.xl,
+      backgroundColor: theme.accent,
     },
     selectModeCancel: {
       padding: Spacing.xs,
@@ -200,10 +187,11 @@ export const createStyles = (theme: Theme) => {
       alignItems: 'center',
       justifyContent: 'space-around',
       paddingHorizontal: Spacing.lg,
-      paddingVertical: Spacing.md,
-      paddingBottom: Spacing.xl,
-      borderTopWidth: 1,
-      borderTopColor: theme.borderLight,
+      paddingTop: Spacing.md,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: theme.divider,
+      backgroundColor: theme.backgroundDefault,
+      ...Shadows.lg,
     },
     actionItem: {
       alignItems: 'center',

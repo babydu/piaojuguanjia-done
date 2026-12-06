@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, BackHandler, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { BackHandler, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import TicketUploadScreen from './index';
 import { unifiedStorageService } from '@/services/local-storage';
@@ -70,6 +70,21 @@ function button(tree: ReactTestRenderer, label: string) {
   return result;
 }
 
+/** 共享弹窗组件使用 PressableScale，按无障碍标签查找可点击节点。 */
+function pressable(tree: ReactTestRenderer, label: string) {
+  const result = tree.root.findAll(node => typeof node.props?.onPress === 'function' && node.props?.accessibilityLabel === label)[0];
+  if (!result) throw new Error(`Missing pressable: ${label}`);
+  return result;
+}
+
+function texts(tree: ReactTestRenderer): string[] {
+  return tree.root.findAllByType(Text).map(node => [node.props.children].flat(Infinity).join(''));
+}
+
+function hasDialog(tree: ReactTestRenderer, title: string): boolean {
+  return texts(tree).some(text => text === title);
+}
+
 async function prepareDraft(tree: ReactTestRenderer) {
   await act(async () => { await button(tree, '从相册选择图片').props.onPress(); });
   await act(async () => { await button(tree, 'mock-save-image').props.onPress(); });
@@ -101,7 +116,6 @@ describe('TicketUploadScreen 提交与草稿保护', () => {
       mockBackHandler = handler;
       return { remove: jest.fn() };
     });
-    jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
   });
 
   afterEach(() => jest.restoreAllMocks());
@@ -155,11 +169,11 @@ describe('TicketUploadScreen 提交与草稿保护', () => {
     const smart = tree.root.findAllByType(TouchableOpacity).find(node => node.findAllByType(Text).some(text => text.props.children === '云端多模态识别'));
     await act(async () => { await smart!.props.onPress(); });
 
-    expect(Alert.alert).toHaveBeenCalledWith('允许上传票据图片？', expect.stringContaining('api.example.test'), expect.any(Array), expect.any(Object));
+    expect(hasDialog(tree, '允许上传票据图片？')).toBe(true);
+    expect(texts(tree).some(text => text.includes('api.example.test'))).toBe(true);
     expect(recognizeLocalOcr).not.toHaveBeenCalled();
     expect(recognizeVision).not.toHaveBeenCalled();
-    const buttons = (Alert.alert as jest.Mock).mock.calls[0][2] as Array<{ onPress?: () => void }>;
-    await act(async () => { buttons[0].onPress?.(); });
+    await act(async () => { pressable(tree, '取消').props.onPress(); });
     expect(recognizeLocalOcr).not.toHaveBeenCalled();
     expect(recognizeVision).not.toHaveBeenCalled();
     await act(async () => tree.unmount());
@@ -172,8 +186,7 @@ describe('TicketUploadScreen 提交与草稿保护', () => {
     await prepareDraft(tree);
     const smart = tree.root.findAllByType(TouchableOpacity).find(node => node.findAllByType(Text).some(text => text.props.children === '云端多模态识别'));
     await act(async () => { await smart!.props.onPress(); });
-    const buttons = (Alert.alert as jest.Mock).mock.calls[0][2] as Array<{ onPress?: () => void }>;
-    await act(async () => { buttons[1].onPress?.(); });
+    await act(async () => { await pressable(tree, '允许并识别').props.onPress(); });
 
     expect(recognizeVision).toHaveBeenCalledTimes(1);
     expect(recognizeLocalOcr).not.toHaveBeenCalled();
@@ -193,7 +206,7 @@ describe('TicketUploadScreen 提交与草稿保护', () => {
 
     expect(recognizeLocalOcr).toHaveBeenCalledTimes(1);
     expect(recognizeVision).not.toHaveBeenCalled();
-    expect(Alert.alert).not.toHaveBeenCalled();
+    expect(hasDialog(tree, '允许上传票据图片？')).toBe(false);
     await act(async () => tree.unmount());
   });
 
@@ -208,7 +221,7 @@ describe('TicketUploadScreen 提交与草稿保护', () => {
 
     expect(recognizeLocalOcr).toHaveBeenCalledTimes(1);
     expect(recognizeVision).not.toHaveBeenCalled();
-    expect(Alert.alert).not.toHaveBeenCalled();
+    expect(hasDialog(tree, '允许上传票据图片？')).toBe(false);
     await act(async () => tree.unmount());
   });
 
@@ -233,10 +246,10 @@ describe('TicketUploadScreen 提交与草稿保护', () => {
     await prepareDraft(tree);
 
     act(() => { expect(mockBackHandler?.()).toBe(true); });
-    expect(Alert.alert).toHaveBeenCalledWith('放弃未保存的草稿？', '当前填写的内容尚未保存', expect.any(Array));
-    const buttons = (Alert.alert as jest.Mock).mock.calls[0][2] as Array<{ onPress?: () => void }>;
+    expect(hasDialog(tree, '放弃未保存的草稿？')).toBe(true);
+    expect(texts(tree)).toContain('当前填写的内容尚未保存');
     expect(mockRouter.back).not.toHaveBeenCalled();
-    act(() => { buttons[1].onPress?.(); });
+    await act(async () => { pressable(tree, '放弃').props.onPress(); });
     expect(mockRouter.back).toHaveBeenCalledTimes(1);
     await act(async () => tree.unmount());
   });

@@ -24,7 +24,7 @@ export const createStyles = (theme: Theme) => {
       padding: Spacing.sm,
     },
     saveBtn: {
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
       paddingHorizontal: Spacing.lg,
       paddingVertical: Spacing.sm,
       borderRadius: BorderRadius.lg,
@@ -117,7 +117,7 @@ export const createStyles = (theme: Theme) => {
       flexDirection: 'row',
       alignItems: 'center',
       gap: Spacing.xs,
-      backgroundColor: theme.primary,
+      backgroundColor: theme.accent,
       paddingVertical: Spacing.md,
       paddingHorizontal: Spacing.xl,
       borderRadius: BorderRadius.lg,

@@ -1,22 +1,29 @@
 import { useI18n } from '@/contexts/I18nProvider';
-import React, { useState, useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  ScrollView,
-  TouchableOpacity,
-  View,
-  TextInput,
-  ActivityIndicator,
+  LayoutAnimation,
   Linking,
+  Platform,
+  ScrollView,
+  UIManager,
+  View,
 } from 'react-native';
 import { FontAwesome6 } from '@expo/vector-icons';
 import Toast from 'react-native-toast-message';
 import { useTheme } from '@/hooks/useTheme';
 import { Screen } from '@/components/Screen';
 import { ThemedText } from '@/components/ThemedText';
-import { ThemedView } from '@/components/ThemedView';
 import AppHeader from '@/components/AppHeader';
-import { Spacing, BorderRadius } from '@/constants/theme';
+import { PressableScale, useReducedMotion } from '@/components/Motion';
+import { Button } from '@/components/ui/Button';
+import { TextField } from '@/components/ui/TextField';
+import { IconSize } from '@/constants/theme';
+import { FEEDBACK_WEB_URL, SUPPORT_EMAIL } from '@/constants/support';
 import { createStyles } from './styles';
+
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 
 export default function HelpScreen() {
   const { t } = useI18n();
@@ -34,11 +41,19 @@ export default function HelpScreen() {
   ];
   const { theme, isDark } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
+  const reducedMotion = useReducedMotion();
   const [feedbackType, setFeedbackType] = useState<'bug' | 'suggestion' | 'other'>('suggestion');
   const [feedbackContent, setFeedbackContent] = useState('');
   const [contactInfo, setContactInfo] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [expandedFaq, setExpandedFaq] = useState<number | null>(null);
+
+  const toggleFaq = (index: number) => {
+    if (!reducedMotion) {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    }
+    setExpandedFaq(expandedFaq === index ? null : index);
+  };
 
   // 提交反馈
   const handleSubmitFeedback = async () => {
@@ -54,11 +69,15 @@ export default function HelpScreen() {
         type: feedbackType,
         content: feedbackContent.trim(),
       }) + (contactInfo.trim() ? t("联系方式：{contact}", { contact: contactInfo.trim() }) : '');
-      const body = encodeURIComponent(feedbackBody);
-      await Linking.openURL(`mailto:?subject=${subject}&body=${body}`);
-      Toast.show({ type: 'success', text1: t("已打开邮件客户端") });
+      // 官网反馈页上线后走网页表单，否则用系统邮件客户端打开预填草稿；应用本身不自动上传内容。
+      const url = FEEDBACK_WEB_URL
+        ? `${FEEDBACK_WEB_URL}?type=${encodeURIComponent(feedbackType)}&content=${encodeURIComponent(feedbackContent.trim())}&contact=${encodeURIComponent(contactInfo.trim())}`
+        : `mailto:${SUPPORT_EMAIL}?subject=${subject}&body=${encodeURIComponent(feedbackBody)}`;
+      await Linking.openURL(url);
+      Toast.show({ type: 'success', text1: FEEDBACK_WEB_URL ? t("已打开反馈页面") : t("已打开邮件客户端") });
     } catch {
-      Toast.show({ type: 'error', text1: t("无法打开邮件客户端") });
+      // 设备没有邮件客户端时，下方提示里保留了邮箱地址，用户可以手动复制。
+      Toast.show({ type: 'error', text1: FEEDBACK_WEB_URL ? t("无法打开反馈页面") : t("无法打开邮件客户端") });
     } finally {
       setSubmitting(false);
     }
@@ -71,35 +90,38 @@ export default function HelpScreen() {
       <ScrollView contentContainerStyle={styles.scrollContent}>
         {/* 常见问题 */}
         <View style={styles.section}>
-          <ThemedText style={styles.sectionTitle}>{t("常见问题")}</ThemedText>
+          <ThemedText variant="sectionTitle" color={theme.textMuted} style={styles.sectionTitle}>{t("常见问题")}</ThemedText>
           <View style={styles.faqList}>
             {FAQ_LIST.map((faq, index) => (
-              <TouchableOpacity
-                key={index}
+              <PressableScale
+                key={faq.q}
                 style={[styles.faqItem, expandedFaq === index && styles.faqItemExpanded]}
-                onPress={() => setExpandedFaq(expandedFaq === index ? null : index)}
-                activeOpacity={0.8}
+                onPress={() => toggleFaq(index)}
+                pressedScale={0.99}
+                accessibilityRole="button"
+                accessibilityLabel={faq.q}
+                accessibilityState={{ expanded: expandedFaq === index }}
               >
                 <View style={styles.faqHeader}>
                   <FontAwesome6
                     name={expandedFaq === index ? 'chevron-down' : 'chevron-right'}
-                    size={14}
-                    color={theme.primary}
+                    size={IconSize.sm}
+                    color={theme.accent}
                   />
-                  <ThemedText style={styles.faqQuestion}>{faq.q}</ThemedText>
+                  <ThemedText variant="smallMedium" color={theme.textPrimary} style={styles.faqQuestion}>{faq.q}</ThemedText>
                 </View>
                 {expandedFaq === index && (
-                  <ThemedText style={styles.faqAnswer}>{faq.a}</ThemedText>
+                  <ThemedText variant="small" color={theme.textSecondary} style={styles.faqAnswer}>{faq.a}</ThemedText>
                 )}
-              </TouchableOpacity>
+              </PressableScale>
             ))}
           </View>
         </View>
 
         {/* 反馈表单 */}
         <View style={styles.section}>
-          <ThemedText style={styles.sectionTitle}>{t("问题反馈")}</ThemedText>
-          <ThemedView level="default" style={styles.feedbackCard}>
+          <ThemedText variant="sectionTitle" color={theme.textMuted} style={styles.sectionTitle}>{t("问题反馈")}</ThemedText>
+          <View style={styles.feedbackCard}>
             {/* 反馈类型 */}
             <View style={styles.typeSelector}>
               {(['bug', 'suggestion', 'other'] as const).map((type) => {
@@ -108,72 +130,69 @@ export default function HelpScreen() {
                   suggestion: t("功能建议"),
                   other: t("其他"),
                 };
+                const active = feedbackType === type;
                 return (
-                  <TouchableOpacity
+                  <PressableScale
                     key={type}
-                    style={[
-                      styles.typeButton,
-                      feedbackType === type && styles.typeButtonActive,
-                    ]}
+                    style={[styles.typeButton, active && styles.typeButtonActive]}
                     onPress={() => setFeedbackType(type)}
+                    accessibilityRole="button"
+                    accessibilityLabel={labels[type]}
+                    accessibilityState={{ selected: active }}
                   >
-                    <ThemedText
-                      style={[
-                        styles.typeButtonText,
-                        feedbackType === type && styles.typeButtonTextActive,
-                      ]}
-                    >
+                    <ThemedText variant="smallMedium" color={active ? theme.accent : theme.textSecondary}>
                       {labels[type]}
                     </ThemedText>
-                  </TouchableOpacity>
+                  </PressableScale>
                 );
               })}
             </View>
 
             {/* 反馈内容 */}
-            <TextInput
-              style={styles.textInput}
-              placeholder={t("请详细描述您遇到的问题或建议...")}
-              placeholderTextColor={theme.textMuted}
+            <TextField
               value={feedbackContent}
               onChangeText={setFeedbackContent}
+              placeholder={t("请详细描述您遇到的问题或建议...")}
               multiline
-              numberOfLines={6}
-              textAlignVertical="top"
+              autoCapitalize="sentences"
             />
 
             {/* 联系方式 */}
-            <TextInput
-              style={styles.contactInput}
-              placeholder={t("联系方式（选填，便于我们回复您）")}
-              placeholderTextColor={theme.textMuted}
+            <TextField
               value={contactInfo}
               onChangeText={setContactInfo}
+              placeholder={t("联系方式（选填，便于我们回复您）")}
             />
 
             {/* 提交按钮 */}
-            <TouchableOpacity
-              style={[
-                styles.submitButton,
-                (!feedbackContent.trim() || submitting) && styles.submitButtonDisabled,
-              ]}
+            <Button
+              label={t("提交反馈")}
               onPress={handleSubmitFeedback}
-              disabled={!feedbackContent.trim() || submitting}
-            >
-              {submitting ? (
-                <ActivityIndicator color="#FFFFFF" size="small" />
-              ) : (
-                <ThemedText style={styles.submitButtonText}>{t("提交反馈")}</ThemedText>
-              )}
-            </TouchableOpacity>
-          </ThemedView>
+              loading={submitting}
+              disabled={!feedbackContent.trim()}
+              fullWidth
+            />
+          </View>
         </View>
 
         {/* 提示信息 */}
         <View style={styles.tipSection}>
-          <FontAwesome6 name="circle-info" size={14} color={theme.textMuted} />
-          <ThemedText style={styles.tipText}>
-            {t("反馈将通过系统邮件客户端打开，是否发送由你决定；应用不会自动上传反馈内容。")}</ThemedText>
+          <FontAwesome6 name="circle-info" size={IconSize.sm} color={theme.textMuted} />
+          <View style={styles.tipBody}>
+            <ThemedText variant="caption" color={theme.textMuted} style={styles.tipText}>
+              {FEEDBACK_WEB_URL
+                ? t("反馈将在浏览器打开官网反馈页面，是否提交由你决定；应用不会自动上传反馈内容。")
+                : t("反馈将通过系统邮件客户端打开，是否发送由你决定；应用不会自动上传反馈内容。")}
+            </ThemedText>
+            {!FEEDBACK_WEB_URL && (
+              <ThemedText variant="caption" color={theme.textSecondary} style={styles.tipText} selectable>
+                {t("反馈邮箱：{email}", { email: SUPPORT_EMAIL })}
+              </ThemedText>
+            )}
+            <ThemedText variant="caption" color={theme.textMuted} style={styles.tipText}>
+              {t("请不要在反馈中包含票据图片、密码或其他敏感信息。")}
+            </ThemedText>
+          </View>
         </View>
       </ScrollView>
     </Screen>
