@@ -5,6 +5,7 @@ import {
   View,
   Image,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FontAwesome6 } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -39,6 +40,7 @@ export default function ProfileScreen() {
   const { theme, isDark } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const router = useSafeRouter();
+  const insets = useSafeAreaInsets();
   const { user, updateUser } = useAuth();
 
   const [stats, setStats] = useState<Stats | null>(null);
@@ -203,8 +205,9 @@ export default function ProfileScreen() {
       backgroundColor={theme.backgroundRoot}
       statusBarStyle={isDark ? 'light' : 'dark'}
       safeAreaEdges={['top']}
+      style={{ paddingBottom: insets.bottom }}
     >
-      <AppHeader showBack={false} title={t("个人中心")} />
+      <AppHeader title={t("个人中心")} />
 
       <ScrollView contentContainerStyle={styles.scrollContent}>
         {/* Header */}

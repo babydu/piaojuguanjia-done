@@ -24,8 +24,8 @@ import { FadeSlideIn, PressableScale, useReducedMotion } from '@/components/Moti
 
 interface AppHeaderProps {
   /**
-   * 是否显示返回按钮。不传时自动判断：非首页且能返回就显示，
-   * 让二级页面默认都有可见的返回入口；标签页可显式传 false。
+   * 是否显示返回按钮。不传时非首页就显示，无历史记录时返回首页。
+   * 调用方可显式传 false 隐藏。
    */
   showBack?: boolean;
   title?: string;
@@ -59,7 +59,7 @@ export default function AppHeader({ showBack, title, rightAction, onBackPress }:
   // 判断是否在首页
   const isHomePage = pathname === '/';
   // 二级页面默认给出返回入口；显式传入 showBack 时以调用方为准
-  const shouldShowBack = showBack ?? (!isHomePage && router.canGoBack());
+  const shouldShowBack = showBack ?? !isHomePage;
 
   useEffect(() => {
     const opening = menuVisible;
@@ -158,6 +158,8 @@ export default function AppHeader({ showBack, title, rightAction, onBackPress }:
             onPress={handleLogoPress}
             activeOpacity={isHomePage ? 1 : 0.7}
             disabled={isHomePage}
+            accessibilityRole="button"
+            accessibilityLabel={t("首页")}
           >
             <View style={styles.logoIcon}>
               <FontAwesome6 name="ticket" size={IconSize.sm} color={theme.onAccent} />
@@ -171,6 +173,11 @@ export default function AppHeader({ showBack, title, rightAction, onBackPress }:
         {/* Right Section */}
         <View style={styles.rightSection}>
           {rightAction}
+          {isHomePage && (
+            <PressableScale style={styles.iconButton} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }} onPress={() => router.push('/search')} accessibilityRole="button" accessibilityLabel={t("搜索")}>
+              <FontAwesome6 name="magnifying-glass" size={IconSize.lg} color={theme.textPrimary} />
+            </PressableScale>
+          )}
           {!shouldShowBack && (
             <PressableScale style={styles.iconButton} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }} onPress={() => setMenuVisible(true)} accessibilityRole="button" accessibilityLabel={t("打开菜单")}>
               <FontAwesome6 name="bars" size={IconSize.lg} color={theme.textPrimary} />

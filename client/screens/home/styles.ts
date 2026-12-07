@@ -8,7 +8,7 @@ export const createStyles = (theme: Theme) => {
       backgroundColor: theme.backgroundRoot,
     },
     scrollContent: {
-      paddingBottom: Spacing["5xl"],
+      paddingBottom: Spacing.lg,
     },
     // Search Bar - 可输入的搜索框
     searchBar: {

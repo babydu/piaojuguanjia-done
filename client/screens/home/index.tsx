@@ -17,7 +17,7 @@ import { useTheme } from '@/hooks/useTheme';
 import { Screen } from '@/components/Screen';
 import { ThemedText } from '@/components/ThemedText';
 import { useSafeRouter } from '@/hooks/useSafeRouter';
-import { useFocusEffect, useNavigation } from 'expo-router';
+import { useFocusEffect } from 'expo-router';
 import { Image } from 'expo-image';
 import AppHeader from '@/components/AppHeader';
 import { FilterDropdown } from '@/components/DropdownPicker';
@@ -31,7 +31,6 @@ import { createStyles } from './styles';
 import { intersectSelectedIds } from './selection';
 import { PressableScale } from '@/components/Motion';
 import { Chip, ConfirmDialog, EmptyState, TicketListSkeleton } from '@/components/ui';
-import { createTabBarStyle } from '@/components/tabBarStyle';
 
 interface Ticket {
   id: string;
@@ -80,7 +79,6 @@ export default function HomeScreen() {
   const { runExclusive } = useAppOperation();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const router = useSafeRouter();
-  const navigation = useNavigation();
   const insets = useSafeAreaInsets();
 
   const [tickets, setTickets] = useState<Ticket[]>([]);
@@ -445,13 +443,6 @@ export default function HomeScreen() {
     setShowActionMenu(false);
   }, []);
 
-  // 批量选择模式下隐藏底部标签栏，避免与底部操作栏叠在一起。
-  useEffect(() => {
-    navigation.setOptions({
-      tabBarStyle: selectMode ? { display: 'none' } : createTabBarStyle(theme),
-    });
-  }, [navigation, selectMode, theme]);
-
   // 处理返回键 - 使用 useFocusEffect 确保只在首页聚焦时生效
   useFocusEffect(
     useCallback(() => {
@@ -689,6 +680,7 @@ export default function HomeScreen() {
       backgroundColor={theme.backgroundRoot}
       statusBarStyle={isDark ? 'light' : 'dark'}
       safeAreaEdges={['top']}
+      style={{ paddingBottom: selectMode ? 0 : insets.bottom }}
     >
       <AppHeader />
 

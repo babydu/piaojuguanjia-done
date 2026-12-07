@@ -7,7 +7,9 @@ import {
   FlatList,
   Keyboard,
   AppState,
+  Platform,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FontAwesome6 } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { useTheme } from '@/hooks/useTheme';
@@ -62,6 +64,21 @@ export default function SearchScreen() {
   const { theme, isDark } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const router = useSafeRouter();
+  const insets = useSafeAreaInsets();
+  const [keyboardShown, setKeyboardShown] = useState(() => Keyboard.isVisible());
+
+  // 底部安全区仅由列表补一次；键盘事件时机与 Screen 保持一致。
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSubscription = Keyboard.addListener(showEvent, () => setKeyboardShown(true));
+    const hideSubscription = Keyboard.addListener(hideEvent, () => setKeyboardShown(false));
+    return () => {
+      showSubscription.remove();
+      hideSubscription.remove();
+    };
+  }, []);
+
   // 搜索状态
   const [searchText, setSearchText] = useState('');
   const [isSearching, setIsSearching] = useState(false);
@@ -263,14 +280,22 @@ export default function SearchScreen() {
   }, [hasSearched, handleSearch]);
 
   return (
-    <Screen backgroundColor={theme.backgroundRoot} statusBarStyle={isDark ? 'light' : 'dark'}>
-      <AppHeader showBack={false} title={t("搜索票据")} />
+    <Screen
+      backgroundColor={theme.backgroundRoot}
+      statusBarStyle={isDark ? 'light' : 'dark'}
+      safeAreaEdges={['top', 'left', 'right']}
+    >
+      <AppHeader title={t("搜索票据")} />
 
       <FlatList
         data={searchResults}
         renderItem={renderResultItem}
         keyExtractor={item => item.id}
-        contentContainerStyle={[styles.scrollContent, styles.resultList]}
+        contentContainerStyle={[
+          styles.scrollContent,
+          styles.resultList,
+          { paddingBottom: styles.scrollContent.paddingBottom + (keyboardShown ? 0 : insets.bottom) },
+        ]}
         showsVerticalScrollIndicator={false}
         ListHeaderComponent={
           <>

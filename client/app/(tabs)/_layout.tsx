@@ -3,7 +3,6 @@ import { Tabs } from 'expo-router';
 import { FontAwesome6 } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
 import { IconSize } from '@/constants/theme';
-import { createTabBarStyle } from '@/components/tabBarStyle';
 
 export default function TabsLayout() {
   const { t } = useI18n();
@@ -11,11 +10,13 @@ export default function TabsLayout() {
 
   return (
     <Tabs
+      initialRouteName="index"
+      backBehavior="firstRoute"
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: theme.accent,
         tabBarInactiveTintColor: theme.textMuted,
-        tabBarStyle: createTabBarStyle(theme),
+        tabBarStyle: { display: 'none' },
         tabBarLabelStyle: {
           fontSize: 12,
           fontWeight: '600',
