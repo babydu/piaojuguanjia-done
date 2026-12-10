@@ -1,4 +1,9 @@
+import { NativeModules, Platform } from 'react-native';
 import { clearPrivateStorageKeyCache } from './PrivateStorageCryptoService';
+
+let nativeExportSession: Promise<string | null> = Promise.resolve(null);
+/** Only the existing verified unlock transition opens native authorization, never rendering/touch. */
+export function getNativeExportPrivacySession(): Promise<string | null> { return nativeExportSession; }
 
 const PRIVACY_SESSION_TTL_MS = 5 * 60 * 1000;
 let unlockedUntil = 0;
@@ -35,6 +40,9 @@ export function subscribePrivacySession(listener: (unlocked: boolean) => void): 
 export function unlockPrivacySession(): void {
   sessionGeneration += 1;
   unlockedUntil = Date.now() + PRIVACY_SESSION_TTL_MS;
+  nativeExportSession = Platform.OS === 'android' && NativeModules.TicketKeeperExport
+    ? NativeModules.TicketKeeperExport.openPrivacySession().catch(() => null)
+    : Promise.resolve(null);
   scheduleAutomaticLock();
   notifySessionState();
 }
@@ -44,6 +52,8 @@ export function lockPrivacySession(): void {
   if (lockTimer !== null) clearTimeout(lockTimer);
   lockTimer = null;
   unlockedUntil = 0;
+  nativeExportSession = Promise.resolve(null);
+  if (Platform.OS === 'android') NativeModules.TicketKeeperExport?.closePrivacySession();
   sessionGeneration += 1;
   clearPrivateStorageKeyCache();
   if (cacheCleanup) {
@@ -75,7 +85,11 @@ function scheduleDeferredLock(): void {
   }, 0);
 }
 
-/** 每次解锁/锁定都会变化，用于识别导出期间发生的隐私会话替换。 */
+/** Read-only deadline; never refreshes or unlocks the session. */
+export function getPrivacySessionDeadline(): number {
+  return unlockedUntil;
+}
+
 export function getPrivacySessionGeneration(): number {
   return sessionGeneration;
 }

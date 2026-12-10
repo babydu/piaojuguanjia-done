@@ -11,7 +11,7 @@ export const PDF_MAX_SINGLE_IMAGE_BYTES = 32 * 1024 * 1024;
 export const PDF_MAX_TOTAL_IMAGE_BYTES = 256 * 1024 * 1024;
 
 export type PdfMarginPreset = 'compact' | 'standard' | 'loose';
-export type PdfLayoutMode = 'auto' | 'id-card';
+export type PdfLayoutMode = 'auto' | 'id-card' | 'single';
 
 export interface PdfContentOptions {
   images: boolean;
@@ -25,6 +25,7 @@ export interface PdfLayoutOptions {
   content: PdfContentOptions;
   margin: PdfMarginPreset;
   layout: PdfLayoutMode;
+  pageNumbers?: boolean;
 }
 
 export interface PdfTicketSource {
@@ -259,7 +260,8 @@ class PdfLayoutBuilder {
     this.y += gapAfter;
   }
 
-  finish(): PdfRenderPage[] {
+  finish(pageNumbers = true): PdfRenderPage[] {
+    if (!pageNumbers) return this.pages;
     const total = this.pages.length;
     this.pages.forEach((page, index) => {
       if (page.elements.length >= 500) return;
@@ -326,7 +328,7 @@ function buildAutoPages(sources: PdfTicketSource[], options: PdfLayoutOptions): 
     if (options.content.images) addImageFlow(builder, source);
     addOptionalText(builder, source.ticket, options.content);
   });
-  return builder.finish();
+  return builder.finish(options.pageNumbers);
 }
 
 function addIdCardImage(
@@ -397,7 +399,22 @@ function buildIdCardPages(sources: PdfTicketSource[], options: PdfLayoutOptions)
       addImageFlow(builder, source, 2);
     }
   });
-  return builder.finish();
+  return builder.finish(options.pageNumbers);
+}
+
+function buildSinglePages(sources: PdfTicketSource[], options: PdfLayoutOptions): PdfRenderPage[] {
+  const margin = PDF_MARGINS[options.margin];
+  const pages: PdfRenderPage[] = [];
+  sources.forEach(source => {
+    if (options.content.images) source.imageUris.forEach(uri => pages.push({
+      width: PDF_A4_WIDTH, height: PDF_A4_HEIGHT,
+      elements: [{ type: 'image', uri, x: margin, y: margin, width: PDF_A4_WIDTH - 2 * margin, height: PDF_A4_HEIGHT - 2 * margin }],
+    }));
+    if (options.content.basicInfo || options.content.ocrText || options.content.summary || options.content.notes) {
+      pages.push(...buildAutoPages([{ ...source, imageUris: [] }], { ...options, content: { ...options.content, images: false } }));
+    }
+  });
+  return pages;
 }
 
 export function buildPdfPages(sources: PdfTicketSource[], options: PdfLayoutOptions): PdfRenderPage[] {
@@ -410,7 +427,7 @@ export function buildPdfPages(sources: PdfTicketSource[], options: PdfLayoutOpti
   }
   const pages = options.layout === 'id-card'
     ? buildIdCardPages(sources, options)
-    : buildAutoPages(sources, options);
+    : options.layout === 'single' ? buildSinglePages(sources, options) : buildAutoPages(sources, options);
   if (pages.length === 0) throw new Error('没有可导出的内容');
   if (pages.length > 200) throw new Error('PDF 超过 200 页，请减少导出内容或票据数量');
   return pages;

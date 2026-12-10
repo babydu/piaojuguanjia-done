@@ -1,9 +1,13 @@
+jest.mock('react-native', () => ({ Platform: { OS: 'android' }, NativeModules: { TicketKeeperExport: { openPrivacySession: jest.fn(async () => 'native-session'), closePrivacySession: jest.fn() } } }), { virtual: true });
+import { NativeModules, Platform } from 'react-native';
+
 jest.mock('./PrivateStorageCryptoService', () => ({
   clearPrivateStorageKeyCache: jest.fn(),
 }));
 
 import {
   getPrivacySessionGeneration,
+  getNativeExportPrivacySession,
   isPrivacySessionUnlocked,
   lockPrivacySession,
   registerPrivacyCacheCleanup,
@@ -16,6 +20,8 @@ const PRIVACY_SESSION_TTL_MS = 5 * 60 * 1000;
 
 describe('PrivacySession', () => {
   beforeEach(() => {
+    jest.replaceProperty(Platform, 'OS', 'android');
+    NativeModules.TicketKeeperExport.openPrivacySession.mockResolvedValue('native-session');
     lockPrivacySession();
   });
 
@@ -24,6 +30,18 @@ describe('PrivacySession', () => {
     jest.useRealTimers();
   });
 
+  it('only explicit unlock opens native authorization; touches never renew it, locking clears it', async () => {
+    jest.clearAllMocks();
+    await expect(getNativeExportPrivacySession()).resolves.toBeNull();
+    touchPrivacySession(); expect(NativeModules.TicketKeeperExport.openPrivacySession).not.toHaveBeenCalled();
+    unlockPrivacySession();
+    expect(NativeModules.TicketKeeperExport.openPrivacySession).toHaveBeenCalledTimes(1);
+    await expect(getNativeExportPrivacySession()).resolves.toBe('native-session');
+    touchPrivacySession(); isPrivacySessionUnlocked();
+    expect(NativeModules.TicketKeeperExport.openPrivacySession).toHaveBeenCalledTimes(1);
+    lockPrivacySession(); await expect(getNativeExportPrivacySession()).resolves.toBeNull();
+    expect(NativeModules.TicketKeeperExport.closePrivacySession).toHaveBeenCalledTimes(1);
+  });
   it('仅在显式解锁期间允许访问私密内容', () => {
     expect(isPrivacySessionUnlocked()).toBe(false);
 

@@ -136,7 +136,7 @@ jest.mock('expo-file-system/legacy', () => ({
   }),
 }), { virtual: true });
 
-jest.mock('react-native', () => ({ Platform: { OS: 'android' } }), { virtual: true });
+jest.mock('react-native', () => ({ Platform: { OS: 'android' }, NativeModules: {} }), { virtual: true });
 
 jest.mock('expo-secure-store', () => {
   const store = new Map<string, string>();
@@ -234,6 +234,13 @@ describe('启动链集成（内存文件系统）', () => {
     jest.clearAllMocks();
     const sqliteMock = jest.requireMock('expo-sqlite') as typeof import('../../__mocks__/expo-sqlite');
     sqliteMock.mockSqliteControls.reset();
+  });
+
+  afterEach(() => {
+    // Each test resets the module registry; stop its session timer before discarding that instance.
+    const session = require('../security/PrivacySession') as typeof import('../security/PrivacySession');
+    session.registerPrivacyCacheCleanup(async () => undefined);
+    session.lockPrivacySession();
   });
 
   it(
