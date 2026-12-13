@@ -12,6 +12,7 @@ import {
   validateBackupExportSourceSize,
 } from './BackupRestoreValidation';
 import { MIN_BACKUP_PASSWORD_LENGTH, MIN_IMPORT_BACKUP_PASSWORD_LENGTH } from './BackupCryptoService';
+import { nativePrivacyCrypto } from '../security/NativePrivacyCrypto';
 
 export type MaybePromise<T> = T | Promise<T>;
 
@@ -212,6 +213,15 @@ function frameAad(headerBytes: Uint8Array, index: number): Uint8Array {
 }
 
 async function deriveKey(password: string, salt: Uint8Array): Promise<Uint8Array> {
+  const native = nativePrivacyCrypto();
+  if (native) {
+    try {
+      const derived = await native.pbkdf2Sha256(password, Base64.fromUint8Array(salt), KDF_ITERATIONS, KEY_BYTES);
+      return Base64.toUint8Array(derived);
+    } catch {
+      // 回退到纯 JS 实现。
+    }
+  }
   return pbkdf2Async(sha256, password, salt, { c: KDF_ITERATIONS, dkLen: KEY_BYTES, asyncTick: 8 });
 }
 

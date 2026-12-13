@@ -4,6 +4,7 @@ import { chacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { pbkdf2Async } from '@noble/hashes/pbkdf2.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Base64 } from 'js-base64';
+import { nativePrivacyCrypto } from '../security/NativePrivacyCrypto';
 
 const KDF_ITERATIONS = 210_000;
 const MIN_ACCEPTED_KDF_ITERATIONS = 10_000;
@@ -75,6 +76,15 @@ function ensurePassword(password: string, minimumLength: number): void {
 }
 
 async function deriveKey(password: string, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
+  const native = nativePrivacyCrypto();
+  if (native) {
+    try {
+      const derived = await native.pbkdf2Sha256(password, Base64.fromUint8Array(salt), iterations, KEY_LENGTH);
+      return Base64.toUint8Array(derived);
+    } catch {
+      // 回退到纯 JS 实现。
+    }
+  }
   return pbkdf2Async(sha256, password, salt, {
     c: iterations,
     dkLen: KEY_LENGTH,
