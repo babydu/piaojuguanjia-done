@@ -3,10 +3,13 @@ import { pbkdf2Async } from '@noble/hashes/pbkdf2.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Base64 } from 'js-base64';
 import { getCredential, saveCredential } from './SecureCredentialStore';
+import { nativePrivacyCrypto } from './NativePrivacyCrypto';
 
 const CREDENTIAL_NAME = 'privacy-password.v1';
-const MIN_PASSWORD_LENGTH = 12;
-const MAX_PASSWORD_LENGTH = 128;
+const MIN_PASSWORD_LENGTH = 4;
+const MAX_PASSWORD_LENGTH = 8;
+/** 验证时放宽到旧上限，保证历史版本（最长 128 位）设置的密码仍能正常解锁。 */
+const MAX_VERIFY_PASSWORD_LENGTH = 128;
 const MAX_HINT_LENGTH = 100;
 
 /** 界面校验与提示共用的长度上限，避免前端另写一份数字。 */
@@ -28,6 +31,27 @@ interface PrivacyPasswordRecord {
   hint?: string;
 }
 
+/**
+ * 优先走 Android 原生 PBKDF2（毫秒级）；非 Android、模块缺失或原生异常时回退到纯 JS 实现，
+ * 保证任何环境下功能都可用。原生与纯 JS 产出的派生字节一致，已存储记录可直接验证。
+ */
+async function derivePbkdf2(password: string, salt: string): Promise<string> {
+  const native = nativePrivacyCrypto();
+  if (native) {
+    try {
+      return await native.pbkdf2Sha256(password, salt, PBKDF2_ITERATIONS, 32);
+    } catch {
+      // 回退到纯 JS 实现。
+    }
+  }
+  const derived = await pbkdf2Async(sha256, password, salt, {
+    c: PBKDF2_ITERATIONS,
+    dkLen: 32,
+    asyncTick: 8,
+  });
+  return Base64.fromUint8Array(derived);
+}
+
 async function createVerifier(password: string, salt: string, version: 1 | 2 = 2): Promise<string> {
   if (version === 1) {
     // 仅用于验证旧版本记录；验证成功后会自动迁移到 PBKDF2。
@@ -37,12 +61,7 @@ async function createVerifier(password: string, salt: string, version: 1 | 2 = 2
       { encoding: Crypto.CryptoEncoding.HEX },
     );
   }
-  const derived = await pbkdf2Async(sha256, password, salt, {
-    c: PBKDF2_ITERATIONS,
-    dkLen: 32,
-    asyncTick: 8,
-  });
-  return Base64.fromUint8Array(derived);
+  return derivePbkdf2(password, salt);
 }
 
 function constantTimeEquals(left: string, right: string): boolean {
@@ -76,10 +95,26 @@ async function getRecord(): Promise<PrivacyPasswordRecord | null> {
   }
 }
 
-function validatePassword(password: string): void {
+const HAS_LETTER = /[a-z]/i;
+const HAS_DIGIT = /\d/;
+
+/**
+ * 返回密码规则错误信息（兼作 i18n key），合法时返回 null。
+ * 界面内联校验与 service 提交校验共用同一份规则，避免前后端漂移。
+ */
+export function getPrivacyPasswordRuleError(password: string): string | null {
   if (password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
-    throw new Error(`密码长度应为 ${MIN_PASSWORD_LENGTH}-${MAX_PASSWORD_LENGTH} 位`);
+    return `密码长度应为 ${MIN_PASSWORD_LENGTH}-${MAX_PASSWORD_LENGTH} 位`;
   }
+  if (!HAS_LETTER.test(password) || !HAS_DIGIT.test(password)) {
+    return '密码需同时包含字母和数字';
+  }
+  return null;
+}
+
+function validatePassword(password: string): void {
+  const error = getPrivacyPasswordRuleError(password);
+  if (error) throw new Error(error);
 }
 
 export async function getPrivacyPasswordStatus(): Promise<{ hasPassword: boolean; hint: string | null }> {
@@ -99,7 +134,7 @@ async function verifyPrivacyPasswordInternal(password: string): Promise<boolean>
   if (Date.now() < lockedUntil) {
     throw new Error('尝试次数过多，请稍后再试');
   }
-  if (password.length > MAX_PASSWORD_LENGTH) {
+  if (password.length > MAX_VERIFY_PASSWORD_LENGTH) {
     registerFailedAttempt();
     return false;
   }

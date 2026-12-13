@@ -13,6 +13,7 @@ import { IconSize } from '@/constants/theme';
 import { createStyles } from './styles';
 import {
   getPrivacyPasswordStatus,
+  getPrivacyPasswordRuleError,
   setPrivacyPassword,
   PRIVACY_PASSWORD_HINT_MAX_LENGTH,
   PRIVACY_PASSWORD_MAX_LENGTH,
@@ -45,13 +46,8 @@ export default function PrivacyPasswordScreen() {
   const currentPasswordError = submitted && hasPassword && !currentPassword
     ? t("请输入当前密码")
     : null;
-  const newPasswordError = submitted
-    && (newPassword.length < PRIVACY_PASSWORD_MIN_LENGTH || newPassword.length > PRIVACY_PASSWORD_MAX_LENGTH)
-    ? t("密码长度应为 {current}-{total} 位", {
-      current: PRIVACY_PASSWORD_MIN_LENGTH,
-      total: PRIVACY_PASSWORD_MAX_LENGTH,
-    })
-    : null;
+  const newPasswordRuleError = getPrivacyPasswordRuleError(newPassword);
+  const newPasswordError = submitted && newPasswordRuleError ? t(newPasswordRuleError) : null;
   const confirmPasswordError = submitted && newPassword !== confirmPassword
     ? t("两次输入的密码不一致")
     : null;
@@ -60,7 +56,7 @@ export default function PrivacyPasswordScreen() {
     Keyboard.dismiss();
     setSubmitted(true);
     if (hasPassword && !currentPassword) return;
-    if (newPassword.length < PRIVACY_PASSWORD_MIN_LENGTH || newPassword.length > PRIVACY_PASSWORD_MAX_LENGTH) return;
+    if (getPrivacyPasswordRuleError(newPassword)) return;
     if (newPassword !== confirmPassword) return;
 
     setIsLoading(true);
@@ -107,7 +103,10 @@ export default function PrivacyPasswordScreen() {
             label={t("新密码")}
             value={newPassword}
             onChangeText={setNewPassword}
-            placeholder={t("请输入新密码（12-128 位）")}
+            placeholder={t("请输入新密码（{min}-{max} 位）", {
+              min: PRIVACY_PASSWORD_MIN_LENGTH,
+              max: PRIVACY_PASSWORD_MAX_LENGTH,
+            })}
             secureTextEntry
             error={newPasswordError}
             style={styles.field}
