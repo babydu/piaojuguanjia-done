@@ -110,7 +110,11 @@ jest.mock('@/services/security/PrivateStorageCryptoService', () => ({
   decryptFile: jest.fn(),
   encryptFile: jest.fn(),
 }), { virtual: true });
+const mockRegisterExportSelection = jest.fn(async (..._args: unknown[]) => ({ id: 'native-task', sources: ['native-source'] }));
+jest.mock('@/services/export/NativeExport', () => ({ exportBridge: () => ({ registerSelection: mockRegisterExportSelection }) }));
 jest.mock('@/services/security/PrivacySession', () => ({
+  getPrivacySessionGeneration: jest.fn(() => 1),
+  getNativeExportPrivacySession: jest.fn(async () => 'native-session'),
   isPrivacySessionUnlocked: jest.fn(() => true),
   lockPrivacySession: jest.fn(),
   registerPrivacyCacheCleanup: jest.fn(),
@@ -161,6 +165,47 @@ describe('LocalTicketService 数据恢复故障注入', () => {
     const fileSystem = jest.requireMock('expo-file-system/legacy') as typeof import('expo-file-system/legacy');
     fileSystem.deleteAsync.mockImplementation(originalDeleteImplementation!);
     fileSystem.moveAsync.mockImplementation(originalMoveImplementation!);
+  });
+
+  it('导出只读入口不迁移旧私密票据，源图片及元数据哈希保持不变', async () => {
+    const service = createService();
+    const ticket = await service.createTicket({ title: '合成旧格式', isPrivate: false }, []);
+    const meta = `${root}/tickets/${ticket.id}/meta.json`;
+    const image = `${root}/tickets/${ticket.id}/images/synthetic.jpg`;
+    mockFiles.set(meta, JSON.stringify({ ...readJson(meta), isPrivate: true, images: [{ id: 'synthetic-image', fileName: 'synthetic.jpg', localPath: 'images/synthetic.jpg', sortOrder: 0 }] }));
+    mockFiles.set(image, 'synthetic-image-bytes');
+    const hash = (path: string) => require('node:crypto').createHash('sha256').update(mockFiles.get(path)).digest('hex');
+    const before = [hash(meta), hash(image)];
+    const value = await service.runExclusiveOperation('合成只读检查', mutation => mutation.getTicketForExport(ticket.id));
+    expect(value?.isPrivate).toBe(true);
+    expect([hash(meta), hash(image)]).toEqual(before);
+    expect(jest.requireMock('@/services/security/PrivateStorageCryptoService').encryptFile).not.toHaveBeenCalled();
+  });
+
+  it('仅由受控存储派生原生登记身份，并在桥接前拒绝跨票据图片', async () => {
+    const service = createService();
+    const ticket = await service.createTicket({ title: '合成内容不传入登记', isPrivate: false }, []);
+    const meta = `${root}/tickets/${ticket.id}/meta.json`;
+    mockFiles.set(meta, JSON.stringify({ ...readJson(meta), images: [{ id: 'synthetic-image', fileName: 'synthetic.jpg', localPath: 'images/synthetic.jpg', sortOrder: 0 }] }));
+    await expect(service.runExclusiveOperation('合成登记检查', mutation => mutation.registerExportSelection([{ ticketId: ticket.id, imageIds: ['foreign'] }], 'pdf', '{}'))).rejects.toThrow('导出选择已失效');
+    expect(mockRegisterExportSelection).not.toHaveBeenCalled();
+    const result = await service.runExclusiveOperation('合成登记检查', mutation => mutation.registerExportSelection([{ ticketId: ticket.id, imageIds: ['synthetic-image'] }], 'pdf', '{}'));
+    expect(result.id).toBe('native-task');
+    expect(mockRegisterExportSelection).toHaveBeenCalledWith('guest', expect.any(String), 'pdf', '{}', 'native-session');
+    const payload = JSON.parse(mockRegisterExportSelection.mock.calls[0][1] as string);
+    expect(payload[0].metadata).toEqual({ id: ticket.id, updatedAt: ticket.updatedAt, isPrivate: false, images: [{ id: 'synthetic-image', localPath: 'images/synthetic.jpg' }] });
+    expect(JSON.stringify(payload)).not.toContain(ticket.title);
+  });
+
+  it('损坏的导出元数据错误不会记录路径或解析器回显内容', async () => {
+    const service = createService();
+    const ticket = await service.createTicket({ title: '合成票据', isPrivate: false }, []);
+    const meta = `${root}/tickets/${ticket.id}/meta.json`;
+    mockFiles.set(meta, '{synthetic-sensitive-ocr');
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    await expect(service.runExclusiveOperation('合成只读检查', mutation => mutation.getTicketForExport(ticket.id))).rejects.toThrow('本地数据文件损坏');
+    expect(JSON.stringify(log.mock.calls)).not.toContain(meta);
+    expect(JSON.stringify(log.mock.calls)).not.toContain('synthetic-sensitive-ocr');
   });
 
   it('启动回滚发现 previous 缺失时保留 staging、journal 和活动副本', async () => {

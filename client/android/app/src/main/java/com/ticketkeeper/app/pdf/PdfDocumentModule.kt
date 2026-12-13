@@ -110,6 +110,24 @@ class PdfDocumentModule(reactContext: ReactApplicationContext) :
     }
   }
 
+  /** Watermarked pages are flattened before entering PdfDocument: no unmarked image is embedded. */
+  internal fun writeExportPdf(output: File, pages: ReadableArray, watermark: ExportWatermark?, checkpoint: () -> Unit): Int {
+    val request = validateRequest(output.name, pages)
+    if (watermark != null) return ExportRasterPdf(output, checkpoint).write(request.pages.map { it.width to it.height }, watermark) { index, canvas -> drawPage(canvas, request.pages[index]) }
+    val document = PdfDocument()
+    try {
+      request.pages.forEachIndexed { index, data ->
+        checkpoint()
+        val page = document.startPage(PdfDocument.PageInfo.Builder(data.width.roundToInt(), data.height.roundToInt(), index + 1).create())
+        try { drawPage(page.canvas, data) } finally { document.finishPage(page) }
+      }
+      checkpoint()
+      ExportOutput(FileOutputStream(output), checkpoint).use { document.writeTo(it) }
+    } finally { document.close() }
+    checkpoint()
+    return request.pages.size
+  }
+
   private fun validateRequest(fileName: String, pages: ReadableArray): PdfRequest {
     if (fileName.length !in 1..120 || !FILE_NAME_PATTERN.matches(fileName)) {
       throw PdfExportException(
@@ -578,7 +596,7 @@ class PdfDocumentModule(reactContext: ReactApplicationContext) :
 
   private data class ImageTransform(val rotation: Int, val scaleX: Float, val scaleY: Float)
 
-  private class PdfExportException(val code: String, message: String) : Exception(message)
+  internal class PdfExportException(val code: String, message: String) : Exception(message)
 
   companion object {
     const val NAME = "TicketKeeperPdf"

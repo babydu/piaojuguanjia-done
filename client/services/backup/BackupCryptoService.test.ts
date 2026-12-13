@@ -9,6 +9,7 @@ import {
   isEncryptedBackupEnvelope,
   isPlainBackupEnvelope,
   MIN_BACKUP_PASSWORD_LENGTH,
+  MAX_BACKUP_PASSWORD_LENGTH,
 } from './BackupCryptoService';
 import { gcm } from '@noble/ciphers/aes.js';
 import { pbkdf2 } from '@noble/hashes/pbkdf2.js';
@@ -19,25 +20,26 @@ jest.setTimeout(30_000);
 
 describe('BackupCryptoService', () => {
   it('使用正确密码解密加密备份', async () => {
-    const envelope = await encryptBackupPayload('backup content', 'a-strong-backup-password');
+    const envelope = await encryptBackupPayload('backup content', 'backup12');
 
     expect(envelope.version).toBe(2);
     expect(envelope.encryption.algorithm).toBe('ChaCha20-Poly1305');
     expect(envelope.encryption.kdf.iterations).toBe(210_000);
-    await expect(decryptBackupPayload(envelope, 'a-strong-backup-password')).resolves.toBe('backup content');
+    await expect(decryptBackupPayload(envelope, 'backup12')).resolves.toBe('backup content');
   });
 
   it('拒绝短密码和错误密码', async () => {
-    await expect(encryptBackupPayload('backup content', 'x'.repeat(MIN_BACKUP_PASSWORD_LENGTH - 1))).rejects.toThrow(`备份密码长度需为 ${MIN_BACKUP_PASSWORD_LENGTH} 至 1024 个字符`);
-    const envelope = await encryptBackupPayload('backup content', 'another-strong-password');
+    await expect(encryptBackupPayload('backup content', 'x'.repeat(MIN_BACKUP_PASSWORD_LENGTH - 1))).rejects.toThrow(`备份密码长度需为 ${MIN_BACKUP_PASSWORD_LENGTH} 至 ${MAX_BACKUP_PASSWORD_LENGTH} 个字符`);
+    await expect(encryptBackupPayload('backup content', 'x'.repeat(MAX_BACKUP_PASSWORD_LENGTH + 1))).rejects.toThrow(`备份密码长度需为 ${MIN_BACKUP_PASSWORD_LENGTH} 至 ${MAX_BACKUP_PASSWORD_LENGTH} 个字符`);
+    const envelope = await encryptBackupPayload('backup content', 'pass1234');
 
     await expect(decryptBackupPayload(envelope, 'wrong-strong-password')).rejects.toThrow('备份密码错误或备份已损坏');
   });
 
   it('拒绝缺失密文的损坏备份', async () => {
-    const envelope = await encryptBackupPayload('backup content', 'a-third-strong-password');
+    const envelope = await encryptBackupPayload('backup content', 'secret12');
 
-    await expect(decryptBackupPayload({ ...envelope, ciphertext: '' }, 'a-third-strong-password')).rejects.toThrow('备份密码错误或备份已损坏');
+    await expect(decryptBackupPayload({ ...envelope, ciphertext: '' }, 'secret12')).rejects.toThrow('备份密码错误或备份已损坏');
   });
 
   it('兼容解密 v1 旧 AES-256-GCM 备份', async () => {
@@ -70,24 +72,24 @@ describe('BackupCryptoService', () => {
   });
 
   it('拒绝迭代次数低于下限的备份', async () => {
-    const envelope = await encryptBackupPayload('backup content', 'a-strong-backup-password');
+    const envelope = await encryptBackupPayload('backup content', 'backup12');
     const tampered = {
       ...envelope,
       encryption: { ...envelope.encryption, kdf: { ...envelope.encryption.kdf, iterations: 5_000 } },
     };
 
-    await expect(decryptBackupPayload(tampered, 'a-strong-backup-password')).rejects.toThrow('备份加密格式不受支持');
+    await expect(decryptBackupPayload(tampered, 'backup12')).rejects.toThrow('备份加密格式不受支持');
   });
 
   it('拒绝算法与版本不匹配的备份', async () => {
-    const envelope = await encryptBackupPayload('backup content', 'a-strong-backup-password');
+    const envelope = await encryptBackupPayload('backup content', 'backup12');
     // v2 + AES-256-GCM 是非法组合
     const tampered = {
       ...envelope,
       encryption: { ...envelope.encryption, algorithm: 'AES-256-GCM' as const, aad: 'ticketkeeper-backup:v1' },
     };
 
-    await expect(decryptBackupPayload(tampered, 'a-strong-backup-password')).rejects.toThrow('备份加密格式不受支持');
+    await expect(decryptBackupPayload(tampered, 'backup12')).rejects.toThrow('备份加密格式不受支持');
   });
 
   it('生成明文备份信封并保留原始载荷', () => {
@@ -101,7 +103,7 @@ describe('BackupCryptoService', () => {
   });
 
   it('区分明文信封与加密信封', async () => {
-    const encryptedEnvelope = await encryptBackupPayload('backup content', 'a-strong-backup-password');
+    const encryptedEnvelope = await encryptBackupPayload('backup content', 'backup12');
 
     expect(isEncryptedBackupEnvelope(encryptedEnvelope)).toBe(true);
     expect(isPlainBackupEnvelope(encryptedEnvelope)).toBe(false);

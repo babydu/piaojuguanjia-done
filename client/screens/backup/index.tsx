@@ -30,7 +30,7 @@ import {
 import { localTicketService, StagedRestoreRollbackError, type LocalTicketMutationContext } from '@/services/local-storage/LocalTicketService';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Crypto from 'expo-crypto';
-import { decryptBackupPayload, encryptBackupPayload, wrapPlainBackupPayload, isEncryptedBackupEnvelope, isPlainBackupEnvelope, MIN_BACKUP_PASSWORD_LENGTH, MIN_IMPORT_BACKUP_PASSWORD_LENGTH, type EncryptedBackupEnvelope } from '@/services/backup/BackupCryptoService';
+import { decryptBackupPayload, encryptBackupPayload, wrapPlainBackupPayload, isEncryptedBackupEnvelope, isPlainBackupEnvelope, MIN_BACKUP_PASSWORD_LENGTH, MAX_BACKUP_PASSWORD_LENGTH, MIN_IMPORT_BACKUP_PASSWORD_LENGTH, type EncryptedBackupEnvelope } from '@/services/backup/BackupCryptoService';
 import { BackupReaderReleaseRegistry, createBackupWriter, openBackupFile, BackupStreamReader } from '@/services/backup/BackupStreamService';
 import { NativeBackupFileAdapter } from '@/services/backup/NativeBackupFileAdapter';
 import { downloadBackupInBrowser } from '@/services/backup/WebBackupDownload';
@@ -495,8 +495,8 @@ export default function BackupScreen() {
       Toast.show({ type: 'error', text1: t("所选票据无效"), text2: t("请返回首页重新选择") });
       return;
     }
-    if (backupPassword.length > 0 && backupPassword.length < MIN_BACKUP_PASSWORD_LENGTH) {
-      Toast.show({ type: 'error', text1: t("备份密码长度不足"), text2: t("加密密码至少需要 {size} 个字符，留空则不加密", { size: MIN_BACKUP_PASSWORD_LENGTH }) });
+    if (backupPassword.length > 0 && (backupPassword.length < MIN_BACKUP_PASSWORD_LENGTH || backupPassword.length > MAX_BACKUP_PASSWORD_LENGTH)) {
+      Toast.show({ type: 'error', text1: t("备份密码长度无效"), text2: t("备份密码需为 {min} 至 {max} 个字符，留空则不加密", { min: MIN_BACKUP_PASSWORD_LENGTH, max: MAX_BACKUP_PASSWORD_LENGTH }) });
       return;
     }
 
@@ -516,11 +516,11 @@ export default function BackupScreen() {
       const totalTickets = tickets.length;
       const totalImages = tickets.reduce((sum, t) => sum + t.images.length, 0);
       validateBackupExportCounts(totalTickets, totalImages);
-      if (tickets.some(ticket => ticket.isPrivate) && backupPassword.length < MIN_BACKUP_PASSWORD_LENGTH) {
+      if (tickets.some(ticket => ticket.isPrivate) && (backupPassword.length < MIN_BACKUP_PASSWORD_LENGTH || backupPassword.length > MAX_BACKUP_PASSWORD_LENGTH)) {
         Toast.show({
           type: 'error',
           text1: t("私密票据必须加密备份"),
-          text2: t("请设置至少 {size} 个字符的备份密码", { size: MIN_BACKUP_PASSWORD_LENGTH }),
+          text2: t("请设置 {min} 至 {max} 个字符的备份密码", { min: MIN_BACKUP_PASSWORD_LENGTH, max: MAX_BACKUP_PASSWORD_LENGTH }),
         });
         setExporting(false);
         return;
@@ -1519,9 +1519,10 @@ export default function BackupScreen() {
             <TextInput
               value={backupPassword}
               onChangeText={setBackupPassword}
-              placeholder={t("至少 {size} 个字符；无私密票时可留空", { size: MIN_BACKUP_PASSWORD_LENGTH })}
+              placeholder={t("{min} 至 {max} 个字符；无私密票时可留空", { min: MIN_BACKUP_PASSWORD_LENGTH, max: MAX_BACKUP_PASSWORD_LENGTH })}
               placeholderTextColor={theme.textMuted}
               secureTextEntry
+              maxLength={MAX_BACKUP_PASSWORD_LENGTH}
               autoCapitalize="none"
               autoCorrect={false}
               style={styles.passwordInput}
@@ -1903,7 +1904,7 @@ export default function BackupScreen() {
               <TextInput
                 value={importPassword}
                 onChangeText={setImportPassword}
-                placeholder={t("至少 {size} 个字符", { size: MIN_BACKUP_PASSWORD_LENGTH })}
+                placeholder={t("至少 {size} 个字符", { size: MIN_IMPORT_BACKUP_PASSWORD_LENGTH })}
                 placeholderTextColor={theme.textMuted}
                 secureTextEntry
                 autoCapitalize="none"

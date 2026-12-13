@@ -580,7 +580,7 @@ export default function TicketDetailScreen() {
               style={styles.headerBtn}
               onPress={() => router.push('/pdf-export', { ticketIds: ticket.id })}
               accessibilityRole="button"
-              accessibilityLabel={t("导出 PDF 并分享")}
+              accessibilityLabel={t("分享与导出")}
             >
               <FontAwesome6 name="file-pdf" size={16} color={theme.textPrimary} />
             </TouchableOpacity>
@@ -818,6 +818,19 @@ export default function TicketDetailScreen() {
           />
 
           <View style={styles.lightboxInfo}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={t('导出这张图片')}
+              style={{ minHeight: 48, justifyContent: 'center', paddingHorizontal: 16 }}
+              onPress={() => {
+                const imageId = ticket.images[lightboxIndex]?.id;
+                if (!imageId) return;
+                closeLightbox();
+                router.push('/pdf-export', { ticketIds: ticket.id, imageId, format: 'images' });
+              }}
+            >
+              <ThemedText color="#FFFFFF">{t('导出这张图片')}</ThemedText>
+            </TouchableOpacity>
             <ThemedText variant="body" color="#FFFFFF">
               {lightboxIndex + 1} / {ticket.images.length}
             </ThemedText>

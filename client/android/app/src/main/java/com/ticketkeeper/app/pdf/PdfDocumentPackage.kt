@@ -7,7 +7,7 @@ import com.facebook.react.uimanager.ViewManager
 
 class PdfDocumentPackage : ReactPackage {
   override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> =
-    listOf(PdfDocumentModule(reactContext))
+    listOf(PdfDocumentModule(reactContext), TicketExportModule(reactContext))
 
   override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =
     emptyList()

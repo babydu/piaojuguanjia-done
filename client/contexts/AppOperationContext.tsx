@@ -9,7 +9,7 @@ import React, {
   useState,
   type ReactNode,
 } from 'react';
-import { ActivityIndicator, BackHandler, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, BackHandler, Pressable, StyleSheet, View } from 'react-native';
 import { localTicketService, type LocalTicketMutationContext } from '@/services/local-storage/LocalTicketService';
 import { useTheme } from '@/hooks/useTheme';
 import { ThemedText } from '@/components/ThemedText';
@@ -18,6 +18,7 @@ import { BorderRadius, Spacing, Shadows, type Theme } from '@/constants/theme';
 type OperationState = {
   id: number;
   label: string;
+  onCancel?: () => void;
 };
 
 /** 独占操作的可选进度：只用于在遮罩上补充说明，不参与加锁逻辑。 */
@@ -30,7 +31,7 @@ export type OperationProgress = {
 type AppOperationContextValue = {
   isOperationActive: boolean;
   operationLabel: string | null;
-  runExclusive: <T>(label: string, operation: (mutation: LocalTicketMutationContext) => Promise<T>) => Promise<T>;
+  runExclusive: <T>(label: string, operation: (mutation: LocalTicketMutationContext) => Promise<T>, onCancel?: () => void) => Promise<T>;
   /** 把当前阶段的说明与进度同步到遮罩；传 null 清除。 */
   updateOperationProgress: (progress: OperationProgress | null) => void;
 };
@@ -53,6 +54,7 @@ export function AppOperationProvider({ children }: { children: ReactNode }) {
   const runExclusive = useCallback(async <T,>(
     label: string,
     task: (mutation: LocalTicketMutationContext) => Promise<T>,
+    onCancel?: () => void,
   ): Promise<T> => {
     if (activeRef.current) {
       throw new Error(t("当前已有独占操作正在执行，请等待完成"));
@@ -60,7 +62,7 @@ export function AppOperationProvider({ children }: { children: ReactNode }) {
 
     activeRef.current = true;
     const id = ++operationIdRef.current;
-    setOperation({ id, label });
+    setOperation({ id, label, onCancel });
     setProgress(null);
     try {
       return await localTicketService.runExclusiveOperation(label, task);
@@ -96,8 +98,8 @@ export function AppOperationProvider({ children }: { children: ReactNode }) {
       {operation && (
         <View
           pointerEvents="auto"
-          accessible
-          accessibilityRole="progressbar"
+          accessible={!operation.onCancel}
+          accessibilityRole={operation.onCancel ? undefined : 'progressbar'}
           accessibilityViewIsModal
           accessibilityLiveRegion="polite"
           accessibilityLabel={t("{name}中，其他功能暂不可用", { name: operation.label })}
@@ -131,6 +133,11 @@ export function AppOperationProvider({ children }: { children: ReactNode }) {
                 </ThemedText>
               </View>
             ) : null}
+            {operation.onCancel && (
+              <Pressable accessibilityRole="button" accessibilityLabel={t("取消导出")} style={{ minHeight: 48, justifyContent: 'center', paddingHorizontal: Spacing.lg }} onPress={operation.onCancel}>
+                <ThemedText color={theme.accent}>{t("取消导出")}</ThemedText>
+              </Pressable>
+            )}
             <ThemedText variant="small" color={theme.textSecondary} style={styles.description}>
               {t("为防止数据冲突，其他功能暂不可操作")}
             </ThemedText>

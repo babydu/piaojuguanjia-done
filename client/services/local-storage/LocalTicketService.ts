@@ -9,7 +9,9 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as Crypto from 'expo-crypto';
 import * as ImageManipulator from 'expo-image-manipulator';
 import { clearPrivateStorageKeyCache, decryptFile, encryptFile } from '@/services/security/PrivateStorageCryptoService';
-import { isPrivacySessionUnlocked, lockPrivacySession, registerPrivacyCacheCleanup } from '@/services/security/PrivacySession';
+import { isPrivacySessionUnlocked, lockPrivacySession, registerPrivacyCacheCleanup, getNativeExportPrivacySession, getPrivacySessionGeneration } from '@/services/security/PrivacySession';
+import { exportBridge, type ExportRegistration } from '@/services/export/NativeExport';
+import type { ExportGroup, ExportFormat } from '@/services/export/exportModel';
 
 // documentDirectory 需要从 FileSystem 获取
 const getBaseDirectory = (): string => {
@@ -95,6 +97,9 @@ export interface BatchDeleteResult {
 /** 独占操作内部使用的写入口；直接复用已持有的串行队列，避免重入死锁。 */
 export interface LocalTicketMutationContext {
   getTicket(ticketId: string, cachedIndex?: TicketIndex): Promise<LocalTicket | null>;
+  /** Export must not migrate or rewrite archived metadata/images as a side effect of reading. */
+  getTicketForExport(ticketId: string): Promise<LocalTicket | null>;
+  registerExportSelection(groups: readonly ExportGroup[], format: ExportFormat, configuration: string): Promise<ExportRegistration>;
   getTicketIndex(): Promise<TicketIndex>;
   getTickets(options?: {
     sortBy?: 'newest' | 'oldest';
@@ -833,6 +838,20 @@ export class LocalTicketService {
         await this.flushTicketIndexInternal();
         const mutation: LocalTicketMutationContext = {
           getTicket: ticketId => this.getTicketInternal(ticketId),
+          getTicketForExport: ticketId => this.getTicketInternal(ticketId, undefined, false),
+          registerExportSelection: async (groups, format, configuration) => {
+            const generation = getPrivacySessionGeneration();
+            const selections = [];
+            for (const group of groups) {
+              const ticket = await this.getTicketInternal(group.ticketId, undefined, false);
+              if (!ticket || ticket.trashedAt || ticket.id !== group.ticketId) throw new Error('导出选择已失效，请重新选择');
+              for (const id of group.imageIds) if (ticket.images.filter(image => image.id === id).length !== 1) throw new Error('导出选择已失效，请重新选择');
+              selections.push({ ticketId: ticket.id, imageIds: group.imageIds, updatedAt: ticket.updatedAt, metadata: { id: ticket.id, updatedAt: ticket.updatedAt, isPrivate: ticket.isPrivate, images: ticket.images.map(image => ({ id: image.id, localPath: image.localPath })) } });
+            }
+            const token = await getNativeExportPrivacySession();
+            if (generation !== getPrivacySessionGeneration()) throw new Error('隐私会话已失效，请重新解锁并预览');
+            return exportBridge().registerSelection(this.currentOwnerId, JSON.stringify(selections), format, configuration, token);
+          },
           getTicketIndex: () => this.getTicketIndexInternal(),
           getTickets: options => this.getTicketsInternal(options),
           getCollections: () => this.getCollectionsInternal(),
@@ -1064,9 +1083,10 @@ export class LocalTicketService {
     try {
       const content = await FileSystem.readAsStringAsync(filePath);
       return JSON.parse(content) as T;
-    } catch (error) {
-      console.error(`[LocalStorage] JSON 文件损坏 ${filePath}:`, error);
-      throw new Error(`本地数据文件损坏：${filePath.split('/').pop() || filePath}`);
+    } catch {
+      // Parser errors may echo decrypted OCR/text; never log file paths or exception payloads.
+      console.error('[LocalStorage] JSON 文件读取失败');
+      throw new Error('本地数据文件损坏');
     }
   }
 
@@ -1743,6 +1763,7 @@ export class LocalTicketService {
 
     const ticket = await this.readTicketMetadata(ticketDir);
     if (ticket) {
+      if (ticket.isPrivate && !isPrivacySessionUnlocked()) return null;
       let resolvedTicket = ticket;
       if (ticket.isPrivate && !encryptedMetaInfo.exists && allowLegacyPrivateMigration) {
         if (!isPrivacySessionUnlocked()) return null;

@@ -214,7 +214,7 @@ publish/                 应用商店上架用隐私政策/用户协议静态页
 
 **`PrivateStorageCryptoService`**：私密票据元数据与图片用 AES-256-GCM（AAD `ticketkeeper-private-storage:v1`），设备密钥为 32 字节随机数存 SecureStore（`private-storage-key.v1`），密钥缺失时解密直接报错、绝不生成替代钥。会话内缓存密钥（P6），`lockPrivacySession` / `setOwnerId` 不清缓存（见 M13）。整文件 Base64 读入内存加解密（大图内存峰值约为原图 2.4 倍）。
 
-**`PrivacyPasswordService`**：隐私箱密码验证器为 PBKDF2-SHA-256（210,000 次，随机盐），记录存 SecureStore（`privacy-password.v1`）；旧版单轮 SHA-256 记录验证成功后自动迁移。防爆破状态机为内存态——串行验证、5 次失败锁 30 秒，重启即重置；密码长度 12–128，提示语 ≤100。
+**`PrivacyPasswordService`**：隐私箱密码验证器为 PBKDF2-SHA-256（210,000 次，随机盐），记录存 SecureStore（`privacy-password.v1`）；旧版单轮 SHA-256 记录验证成功后自动迁移。防爆破状态机为内存态——串行验证、5 次失败锁 30 秒，重启即重置；密码长度 4–8（须同时包含字母和数字），提示语 ≤100。
 
 **`PrivacySession`**：内存态解锁会话，TTL 5 分钟，惰性过期；应用切后台、隐私箱卸载、私密页失焦时锁定并清理解密缓存。
 

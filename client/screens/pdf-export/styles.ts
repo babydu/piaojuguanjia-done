@@ -8,6 +8,16 @@ export const createStyles = (theme: Theme) => StyleSheet.create({
     paddingBottom: Spacing["3xl"],
     gap: Spacing.lg,
   },
+  feedback: {
+    marginHorizontal: Spacing.lg,
+    marginBottom: Spacing.sm,
+    padding: Spacing.md,
+    gap: Spacing.sm,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    borderColor: theme.borderLight,
+    backgroundColor: theme.backgroundDefault,
+  },
   summary: {
     color: theme.textSecondary,
     fontSize: 14,
@@ -137,6 +147,18 @@ export const createStyles = (theme: Theme) => StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
   },
+  controls: {
+    flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.xs,
+  },
+  control: {
+    minHeight: 44, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm,
+    borderRadius: BorderRadius.md, borderWidth: 1, borderColor: theme.border,
+    backgroundColor: theme.backgroundDefault, justifyContent: 'center', alignItems: 'center',
+  },
+  groupHeader: { padding: Spacing.md, gap: Spacing.sm },
+  imageRow: { flexDirection: 'row', gap: Spacing.sm, padding: Spacing.md, borderTopWidth: 1, borderTopColor: theme.borderLight },
+  input: { minHeight: 48, borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, color: theme.textPrimary, backgroundColor: theme.backgroundDefault },
+  preview: { width: '100%', height: 430, backgroundColor: '#ffffff', borderRadius: BorderRadius.md },
   error: {
     color: theme.error,
     fontSize: 13,

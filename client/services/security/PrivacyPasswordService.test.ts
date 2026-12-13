@@ -9,7 +9,7 @@ jest.mock('./SecureCredentialStore', () => ({
 
 jest.mock('@noble/hashes/pbkdf2.js', () => ({
   pbkdf2Async: jest.fn(async (_hash: unknown, password: string) => (
-    new Uint8Array(32).fill(password === 'correct-password' ? 1 : 2)
+    new Uint8Array(32).fill(password === 'pass1234' ? 1 : 2)
   )),
 }));
 
@@ -18,7 +18,7 @@ jest.mock('expo-crypto', () => ({
   CryptoEncoding: { HEX: 'hex' },
   randomUUID: jest.fn(() => 'test-salt'),
   digestStringAsync: jest.fn(async (_algorithm: string, value: string) => (
-    value.endsWith(':correct-password') ? 'a'.repeat(64) : 'b'.repeat(64)
+    value.endsWith(':pass1234') ? 'a'.repeat(64) : 'b'.repeat(64)
   )),
 }));
 
@@ -49,24 +49,42 @@ describe('PrivacyPasswordService', () => {
       hasPassword: false,
       hint: null,
     });
-    await service.setPrivacyPassword('correct-password', { hint: '测试提示' });
+    await service.setPrivacyPassword('pass1234', { hint: '测试提示' });
 
     const record = JSON.parse(mockStoredCredential!);
     expect(record).toMatchObject({ version: 2, salt: 'test-salt', hint: '测试提示' });
-    await expect(service.verifyPrivacyPassword('correct-password')).resolves.toBe(true);
+    await expect(service.verifyPrivacyPassword('pass1234')).resolves.toBe(true);
     await expect(service.getPrivacyPasswordStatus()).resolves.toEqual({
       hasPassword: true,
       hint: '测试提示',
     });
   });
 
+  it('enforces the configured password length and complexity rules', async () => {
+    const service = loadService();
+    const min = service.PRIVACY_PASSWORD_MIN_LENGTH;
+    const max = service.PRIVACY_PASSWORD_MAX_LENGTH;
+    // 字母 + 数字的边界合法密码
+    const validAtMin = 'a1' + 'x'.repeat(Math.max(0, min - 2));
+    const validAtMax = 'a1' + 'y'.repeat(Math.max(0, max - 2));
+
+    await expect(service.setPrivacyPassword('x'.repeat(min - 1))).rejects.toThrow();
+    await expect(service.setPrivacyPassword('x'.repeat(max + 1))).rejects.toThrow();
+    await expect(service.setPrivacyPassword('aaaa')).rejects.toThrow('密码需同时包含字母和数字');
+    await expect(service.setPrivacyPassword('1234')).rejects.toThrow('密码需同时包含字母和数字');
+
+    await expect(service.setPrivacyPassword(validAtMin)).resolves.toBeUndefined();
+    mockStoredCredential = null;
+    await expect(service.setPrivacyPassword(validAtMax)).resolves.toBeUndefined();
+  });
+
   it('serializes concurrent failures and enforces the lockout window', async () => {
     const service = loadService();
-    await service.setPrivacyPassword('correct-password');
+    await service.setPrivacyPassword('pass1234');
     const now = jest.spyOn(Date, 'now').mockReturnValue(1_000);
 
     const attempts = await Promise.allSettled(
-      Array.from({ length: 6 }, () => service.verifyPrivacyPassword('wrong-password')),
+      Array.from({ length: 6 }, () => service.verifyPrivacyPassword('bad1234')),
     );
 
     expect(attempts.slice(0, 5).every(result => result.status === 'fulfilled' && result.value === false)).toBe(true);
@@ -76,7 +94,7 @@ describe('PrivacyPasswordService', () => {
     });
 
     now.mockReturnValue(31_001);
-    await expect(service.verifyPrivacyPassword('correct-password')).resolves.toBe(true);
+    await expect(service.verifyPrivacyPassword('pass1234')).resolves.toBe(true);
   });
 
   it('verifies a legacy version 1 record and migrates it to version 2', async () => {
@@ -88,7 +106,7 @@ describe('PrivacyPasswordService', () => {
     });
     const service = loadService();
 
-    await expect(service.verifyPrivacyPassword('correct-password')).resolves.toBe(true);
+    await expect(service.verifyPrivacyPassword('pass1234')).resolves.toBe(true);
     expect(JSON.parse(mockStoredCredential!)).toMatchObject({
       version: 2,
       salt: 'legacy-salt',

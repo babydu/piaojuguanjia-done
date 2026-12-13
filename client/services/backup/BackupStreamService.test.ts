@@ -18,7 +18,7 @@ import {
 
 jest.setTimeout(60_000);
 
-const PASSWORD = 'correct-stream-password';
+const PASSWORD = 'pass1234';
 const CORRUPT = '备份密码错误或备份已损坏';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -538,7 +538,7 @@ describe('BackupStreamService', () => {
 
   it('校验源大小、单图限制、密码必选和失败清理', async () => {
     const adapter = new MemoryAdapter();
-    await expect(createBackupWriter(adapter, '/short.tkb3', 'short')).rejects.toThrow('备份密码长度需为 8 至 1024 个字符');
+    await expect(createBackupWriter(adapter, '/short.tkb3', 'ab')).rejects.toThrow('备份密码长度需为 4 至 8 个字符');
     const writer = await createBackupWriter(adapter, '/limits.tkb3', PASSWORD);
     await expect(writer.addFileFromPath('images/huge.jpg', '/missing', 20 * 1024 * 1024 + 1)).rejects.toThrow('单张备份图片超出大小限制');
     adapter.put('/wrong-size.jpg', pattern(3, 1));
