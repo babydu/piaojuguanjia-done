@@ -10,9 +10,10 @@ const KDF_ITERATIONS = 210_000;
 const MIN_ACCEPTED_KDF_ITERATIONS = 10_000;
 const MAX_ACCEPTED_KDF_ITERATIONS = 1_000_000;
 
-export const MIN_BACKUP_PASSWORD_LENGTH = 8;
+export const MIN_BACKUP_PASSWORD_LENGTH = 4;
 export const MIN_IMPORT_BACKUP_PASSWORD_LENGTH = 1;
-const MAX_BACKUP_PASSWORD_LENGTH = 1024;
+export const MAX_BACKUP_PASSWORD_LENGTH = 8;
+export const MAX_IMPORT_BACKUP_PASSWORD_LENGTH = 1024;
 const SALT_LENGTH = 32;
 const NONCE_LENGTH = 12;
 const KEY_LENGTH = 32;
@@ -69,9 +70,9 @@ export function wrapPlainBackupPayload(payload: string): PlainBackupEnvelope {
   return { format: 'ticketkeeper-plain-backup', version: 1, payload };
 }
 
-function ensurePassword(password: string, minimumLength: number): void {
-  if (password.length < minimumLength || password.length > MAX_BACKUP_PASSWORD_LENGTH) {
-    throw new Error(`备份密码长度需为 ${minimumLength} 至 ${MAX_BACKUP_PASSWORD_LENGTH} 个字符`);
+function ensurePassword(password: string, minimumLength: number, maximumLength: number): void {
+  if (password.length < minimumLength || password.length > maximumLength) {
+    throw new Error(`备份密码长度需为 ${minimumLength} 至 ${maximumLength} 个字符`);
   }
 }
 
@@ -107,7 +108,7 @@ function getCipher(algorithm: string, key: Uint8Array, nonce: Uint8Array): AeadC
 }
 
 export async function encryptBackupPayload(payload: string, password: string): Promise<EncryptedBackupEnvelope> {
-  ensurePassword(password, MIN_BACKUP_PASSWORD_LENGTH);
+  ensurePassword(password, MIN_BACKUP_PASSWORD_LENGTH, MAX_BACKUP_PASSWORD_LENGTH);
   const [salt, nonce] = await Promise.all([
     Crypto.getRandomBytesAsync(SALT_LENGTH),
     Crypto.getRandomBytesAsync(NONCE_LENGTH),
@@ -135,7 +136,7 @@ export async function encryptBackupPayload(payload: string, password: string): P
 }
 
 export async function decryptBackupPayload(envelope: EncryptedBackupEnvelope, password: string): Promise<string> {
-  ensurePassword(password, MIN_IMPORT_BACKUP_PASSWORD_LENGTH);
+  ensurePassword(password, MIN_IMPORT_BACKUP_PASSWORD_LENGTH, MAX_IMPORT_BACKUP_PASSWORD_LENGTH);
   const { version, encryption } = envelope;
   if (envelope.format !== 'ticketkeeper-encrypted-backup' ||
       (version !== 1 && version !== 2) ||

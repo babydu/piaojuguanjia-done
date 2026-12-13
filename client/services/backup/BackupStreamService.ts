@@ -11,7 +11,7 @@ import {
   validateBackupExportEntrySize,
   validateBackupExportSourceSize,
 } from './BackupRestoreValidation';
-import { MIN_BACKUP_PASSWORD_LENGTH, MIN_IMPORT_BACKUP_PASSWORD_LENGTH } from './BackupCryptoService';
+import { MIN_BACKUP_PASSWORD_LENGTH, MIN_IMPORT_BACKUP_PASSWORD_LENGTH, MAX_BACKUP_PASSWORD_LENGTH, MAX_IMPORT_BACKUP_PASSWORD_LENGTH } from './BackupCryptoService';
 import { nativePrivacyCrypto } from '../security/NativePrivacyCrypto';
 
 export type MaybePromise<T> = T | Promise<T>;
@@ -559,8 +559,8 @@ export class BackupStreamWriter {
     password: string | undefined,
     options?: BackupStreamOptions,
   ): Promise<BackupStreamWriter> {
-    if (password !== undefined && (typeof password !== 'string' || password.length < MIN_BACKUP_PASSWORD_LENGTH || password.length > 1024)) {
-      throw new Error(`备份密码长度需为 ${MIN_BACKUP_PASSWORD_LENGTH} 至 1024 个字符`);
+    if (password !== undefined && (typeof password !== 'string' || password.length < MIN_BACKUP_PASSWORD_LENGTH || password.length > MAX_BACKUP_PASSWORD_LENGTH)) {
+      throw new Error(`备份密码长度需为 ${MIN_BACKUP_PASSWORD_LENGTH} 至 ${MAX_BACKUP_PASSWORD_LENGTH} 个字符`);
     }
     const writer = new BackupStreamWriter(adapter, destinationPath, password, options);
     try {
@@ -896,7 +896,7 @@ export class BackupStreamReader {
         source = new HandleByteSource(handle, header.plaintextBytes, 8 + headerLength);
       } else {
         assertStream(header.format === 'ticketkeeper-encrypted-stream');
-        assertStream(typeof password === 'string' && password.length >= MIN_IMPORT_BACKUP_PASSWORD_LENGTH && password.length <= 1024);
+        assertStream(typeof password === 'string' && password.length >= MIN_IMPORT_BACKUP_PASSWORD_LENGTH && password.length <= MAX_IMPORT_BACKUP_PASSWORD_LENGTH);
         const parsed = parseHeader(headerBytes);
         encryptedSource = await EncryptedByteSource.create(handle, fileSize, headerBytes, parsed.header, parsed.salt, password, options);
         source = encryptedSource;

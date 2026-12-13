@@ -37,10 +37,10 @@ describe('BackupCryptoService native PBKDF2 path', () => {
     const pbkdf2 = jest.fn(async () => Base64.fromUint8Array(new Uint8Array(32).fill(9)));
     NativeModules.TicketKeeperPrivacyCrypto = { pbkdf2Sha256: pbkdf2 };
 
-    const envelope = await service.encryptBackupPayload('backup content', 'a-strong-backup-password');
+    const envelope = await service.encryptBackupPayload('backup content', 'backup12');
 
     expect(pbkdf2).toHaveBeenCalledTimes(1);
-    expect(pbkdf2).toHaveBeenCalledWith('a-strong-backup-password', expect.any(String), 210_000, 32);
+    expect(pbkdf2).toHaveBeenCalledWith('backup12', expect.any(String), 210_000, 32);
     expect(Base64.toUint8Array(pbkdf2.mock.calls[0][1] as string).length).toBe(32);
     expect(pbkdf2Async).not.toHaveBeenCalled();
     expect(envelope.version).toBe(2);
@@ -53,8 +53,8 @@ describe('BackupCryptoService native PBKDF2 path', () => {
       pbkdf2Sha256: jest.fn(async () => Base64.fromUint8Array(new Uint8Array(32).fill(5))),
     };
 
-    const envelope = await service.encryptBackupPayload('round-trip content', 'a-strong-backup-password');
-    await expect(service.decryptBackupPayload(envelope, 'a-strong-backup-password')).resolves.toBe('round-trip content');
+    const envelope = await service.encryptBackupPayload('round-trip content', 'backup12');
+    await expect(service.decryptBackupPayload(envelope, 'backup12')).resolves.toBe('round-trip content');
   });
 
   it('falls back to the JS KDF when the native bridge rejects', async () => {
@@ -63,7 +63,7 @@ describe('BackupCryptoService native PBKDF2 path', () => {
       pbkdf2Sha256: jest.fn(async () => { throw new Error('native boom'); }),
     };
 
-    const envelope = await service.encryptBackupPayload('backup content', 'a-strong-backup-password');
+    const envelope = await service.encryptBackupPayload('backup content', 'backup12');
     expect(pbkdf2Async).toHaveBeenCalled();
     expect(envelope.encryption.kdf.iterations).toBe(210_000);
   });
@@ -71,7 +71,7 @@ describe('BackupCryptoService native PBKDF2 path', () => {
   it('falls back to the JS KDF when the native module is absent', async () => {
     const { pbkdf2Async, service } = load();
 
-    const envelope = await service.encryptBackupPayload('backup content', 'a-strong-backup-password');
+    const envelope = await service.encryptBackupPayload('backup content', 'backup12');
     expect(pbkdf2Async).toHaveBeenCalled();
     expect(envelope.encryption.kdf.iterations).toBe(210_000);
   });

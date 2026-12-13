@@ -22,7 +22,7 @@ import {
 
 jest.setTimeout(30_000);
 
-const PASSWORD = 'a-strong-stream-password';
+const PASSWORD = 'stream12';
 
 type MemoryFile = {
   bytes: Uint8Array;
