@@ -25,6 +25,7 @@ import { parseLocalDate, ticketDateTimestamp } from '@/utils/dateParser';
 import { subscribePrivacySession } from '@/services/security/PrivacySession';
 import { PressableScale, MotionModal } from '@/components/Motion';
 import { Card, Chip, EmptyState, TicketListSkeleton } from '@/components/ui';
+import { matchesTicketFilters, shouldRefreshSearchOnFocus } from '@/services/local-storage/ticket-filter';
 import { createStyles } from './styles';
 
 interface Ticket {
@@ -140,8 +141,7 @@ export default function SearchScreen() {
       const visibleResults: Ticket[] = candidates
         .map((item): Ticket | null => {
           const tagRefs = item.tagRefs ?? [];
-          if (selectedTagId && !tagRefs.some(ref => ref.id === selectedTagId)) return null;
-          if (selectedCollectionId && item.collectionId !== selectedCollectionId) return null;
+          if (!matchesTicketFilters(item, { tagId: selectedTagId, collectionId: selectedCollectionId })) return null;
           const collection = item.collectionId
             ? { id: item.collectionId, name: item.collectionName || '' }
             : undefined;
@@ -260,14 +260,22 @@ export default function SearchScreen() {
   // 用 ref 读取最新查询条件，同时保持 focus 回调稳定；否则每次输入都会触发聚焦刷新。
   const searchTextRef = useRef(searchText);
   const hasSearchedRef = useRef(hasSearched);
+  const filterSelectionRef = useRef({ tagId: selectedTagId, collectionId: selectedCollectionId });
   const handleSearchRef = useRef(handleSearch);
   searchTextRef.current = searchText;
   hasSearchedRef.current = hasSearched;
+  filterSelectionRef.current = { tagId: selectedTagId, collectionId: selectedCollectionId };
   handleSearchRef.current = handleSearch;
 
   // 从详情页编辑/删除后返回时静默重查；handleSearch 内部有序号保护，旧响应不会覆盖新结果。
   useFocusEffect(useCallback(() => {
-    if (hasSearchedRef.current && searchTextRef.current.trim()) void handleSearchRef.current();
+    if (shouldRefreshSearchOnFocus(
+      hasSearchedRef.current,
+      searchTextRef.current,
+      filterSelectionRef.current,
+    )) {
+      void handleSearchRef.current();
+    }
   }, []));
 
   // 隐私会话切后台即锁定：清空结果并在回到前台时按当前条件重新搜索，

@@ -3074,14 +3074,23 @@ export class LocalTicketService {
 
     // 有界并发读取，避免上千张票串行 IO；同时防止一次性打开全部文件造成内存峰值。
     let nextIndex = 0;
+    const failures: unknown[] = [];
     const workerCount = Math.min(6, candidates.length);
     await Promise.all(Array.from({ length: workerCount }, async () => {
-      while (nextIndex < candidates.length) {
+      // 失败后不再派发新候选，但每个 worker 都必须等当前 inspect 结束。
+      // 否则 Promise.all 提前 reject 会让外层读屏障在其余 IO 仍在途时释放。
+      while (nextIndex < candidates.length && failures.length === 0) {
         const candidateIndex = nextIndex++;
         const item = candidates[candidateIndex];
-        await inspect(item, candidateIndex);
+        try {
+          await inspect(item, candidateIndex);
+        } catch (error) {
+          failures.push(error);
+          return;
+        }
       }
     }));
+    if (failures.length > 0) throw failures[0];
     for (const item of matched) {
       if (item) results.push(item);
     }

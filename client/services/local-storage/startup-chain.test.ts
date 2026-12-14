@@ -1082,6 +1082,64 @@ describe('启动链集成（内存文件系统）', () => {
   );
 
   it(
+    '搜索读取失败时等待其余在途读取结束，再释放独占操作读屏障',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const service = new LocalTicketService();
+      const failing = await service.createTicket({
+        title: 'AAA 失败票据', summary: '共享搜索词', isPrivate: false,
+      }, []);
+      const pending = await service.createTicket({
+        title: 'ZZZ 挂起票据', summary: '共享搜索词', isPrivate: false,
+      }, []);
+      await service.flushTicketIndex();
+      let releaseFailure!: () => void;
+      let releasePending!: () => void;
+      let markFailingStarted!: () => void;
+      let markPendingStarted!: () => void;
+      const failureGate = new Promise<void>(resolve => { releaseFailure = resolve; });
+      const pendingGate = new Promise<void>(resolve => { releasePending = resolve; });
+      const failingStarted = new Promise<void>(resolve => { markFailingStarted = resolve; });
+      const pendingStarted = new Promise<void>(resolve => { markPendingStarted = resolve; });
+      const originalRead = (service as any).readTicketMetadata.bind(service);
+      jest.spyOn(service as any, 'readTicketMetadata').mockImplementation(async (...args: unknown[]) => {
+        const ticketPath = String(args[0]);
+        if (ticketPath.includes(failing.id)) {
+          markFailingStarted();
+          await failureGate;
+          throw new Error('metadata read failed');
+        }
+        if (ticketPath.includes(pending.id)) {
+          markPendingStarted();
+          await pendingGate;
+        }
+        return originalRead(...args);
+      });
+
+      const search = service.searchTickets('共享搜索词');
+      await Promise.all([failingStarted, pendingStarted]);
+      let searchSettled = false;
+      void search.catch(() => undefined).then(() => { searchSettled = true; });
+      releaseFailure();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      // 搜索也要等待在途 worker，不能因首个失败提前结束并释放外层读屏障。
+      expect(searchSettled).toBe(false);
+
+      let exclusiveStarted = false;
+      const exclusive = service.runExclusiveOperation('恢复', async () => {
+        exclusiveStarted = true;
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(exclusiveStarted).toBe(false);
+      releasePending();
+      await expect(search).rejects.toThrow('metadata read failed');
+      await exclusive;
+      expect(exclusiveStarted).toBe(true);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
     '独占操作内保存 WebDAV 状态复用写队列，不死锁',
     async () => {
       const { UnifiedStorageService } = await freshModules();

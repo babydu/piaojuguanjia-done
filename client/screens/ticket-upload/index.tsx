@@ -436,6 +436,8 @@ export default function TicketUploadScreen() {
 
   // 删除图片；若它是本次编辑生成的缓存，立即清理明文副本。
   const handleRemoveImage = (index: number) => {
+    // createTicket 尚未完成复制前，不能删除编辑器生成的源缓存。
+    if (isSubmittingRef.current) return;
     const removedUri = images[index];
     if (removedUri) cleanupGeneratedDraftImages([removedUri]);
     setImages(prev => prev.filter((_, i) => i !== index));
@@ -1024,18 +1026,21 @@ export default function TicketUploadScreen() {
           <View style={styles.imageRow}>
             {images.map((uri, index) => (
               <View key={`${index}-${uri}`} style={styles.imageWrapper}>
-                <TouchableOpacity onPress={() => handleEditImage(index)}>
+                <TouchableOpacity onPress={() => handleEditImage(index)} disabled={isSubmitting}>
                   <Image source={{ uri }} style={styles.previewImage} contentFit="cover" />
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.editBtn}
                   onPress={() => handleEditImage(index)}
+                  disabled={isSubmitting}
                 >
                   <FontAwesome6 name="pen" size={10} color={theme.onAccent} />
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.removeBtn}
+                  testID={`remove-image-${index}`}
                   onPress={() => handleRemoveImage(index)}
+                  disabled={isSubmitting}
                 >
                   <FontAwesome6 name="xmark" size={10} color={theme.backgroundDefault} />
                 </TouchableOpacity>

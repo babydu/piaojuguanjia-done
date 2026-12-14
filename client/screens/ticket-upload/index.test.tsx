@@ -33,7 +33,7 @@ jest.mock('expo-image-picker', () => ({
   launchImageLibraryAsync: jest.fn(async () => ({ canceled: false, assets: [{ uri: 'file:///original.jpg' }] })),
 }));
 jest.mock('expo-location', () => ({ requestForegroundPermissionsAsync: jest.fn(), getCurrentPositionAsync: jest.fn(), reverseGeocodeAsync: jest.fn() }));
-jest.mock('expo-file-system/legacy', () => ({ getInfoAsync: jest.fn(async () => ({ exists: true, size: 1024 })), deleteAsync: jest.fn() }));
+jest.mock('expo-file-system/legacy', () => ({ getInfoAsync: jest.fn(async () => ({ exists: true, size: 1024 })), deleteAsync: jest.fn(async () => undefined) }));
 jest.mock('@/components/ImageEditor', () => ({
   ImageEditorModal: ({ visible, onSave }: { visible: boolean; onSave: (uri: string) => void }) => visible
     ? require('react').createElement(require('react-native').TouchableOpacity, { accessibilityLabel: 'mock-save-image', onPress: () => onSave('file:///edited.jpg') })
@@ -143,6 +143,30 @@ describe('TicketUploadScreen 提交与草稿保护', () => {
     });
     expect(createTicket).toHaveBeenCalledTimes(1);
     expect(mockRouter.replace).toHaveBeenCalledWith('/');
+    await act(async () => tree.unmount());
+  });
+
+  it('提交复制完成前禁止删除已编辑草稿，避免清理源图导致保存失败', async () => {
+    let resolveCreate!: (value: { id: string }) => void;
+    createTicket.mockReturnValue(new Promise(resolve => { resolveCreate = resolve; }));
+    const fileSystem = jest.requireMock('expo-file-system/legacy');
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<TicketUploadScreen />); });
+    await prepareDraft(tree);
+
+    let submission!: Promise<void>;
+    act(() => { submission = button(tree, '保存票据').props.onPress(); });
+    await act(async () => { await Promise.resolve(); });
+    const remove = tree.root.find(node => node.props.testID === 'remove-image-0');
+    expect(remove.props.disabled).toBe(true);
+    await act(async () => { remove.props.onPress(); });
+    expect(fileSystem.deleteAsync).not.toHaveBeenCalled();
+    expect(createTicket).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveCreate({ id: 'created' });
+      await submission;
+    });
     await act(async () => tree.unmount());
   });
 
