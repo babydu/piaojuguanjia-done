@@ -1159,6 +1159,87 @@ describe('启动链集成（内存文件系统）', () => {
   );
 
   it(
+    '重复正文搜索命中内存缓存，索引标题命中与结果顺序保持不变',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const fileSystem = jest.requireMock('expo-file-system/legacy') as typeof import('expo-file-system/legacy');
+      const service = new LocalTicketService();
+      const first = await service.createTicket({
+        title: '第一张',
+        summary: '包含独特缓存关键词的正文',
+        isPrivate: false,
+      }, []);
+      const second = await service.createTicket({
+        title: '标题命中缓存关键词',
+        summary: '无关正文',
+        isPrivate: false,
+      }, []);
+      await service.flushTicketIndex();
+      const readSpy = jest.spyOn(fileSystem, 'readAsStringAsync');
+      const metaReads = () => readSpy.mock.calls.filter(([path]) =>
+        String(path).includes('/tickets/') && String(path).endsWith('/meta.json')).length;
+
+      const firstResults = await service.searchTickets('缓存关键词');
+      const readsAfterFirst = metaReads();
+      const secondResults = await service.searchTickets('缓存关键词');
+
+      expect(firstResults.map(item => item.id)).toEqual([second.id, first.id]);
+      expect(secondResults.map(item => item.id)).toEqual(firstResults.map(item => item.id));
+      expect(readsAfterFirst).toBeGreaterThan(0);
+      expect(metaReads()).toBe(readsAfterFirst);
+      readSpy.mockRestore();
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    '删除合集清理公共及已解锁私密元数据，锁定私密票不解密且索引无悬空关联',
+    async () => {
+      const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');
+      const { unlockPrivacySession, lockPrivacySession } = require('../security/PrivacySession') as typeof import('../security/PrivacySession');
+      const cryptoService = require('../security/PrivateStorageCryptoService') as typeof import('../security/PrivateStorageCryptoService');
+      const service = new LocalTicketService();
+      const lockedCollection = await service.createCollection('锁定时删除的合集');
+      const unlockedCollection = await service.createCollection('解锁后删除的合集');
+      const lockedPublic = await service.createTicket({
+        title: '锁定场景公共票', isPrivate: false,
+        collectionId: lockedCollection.id, collectionName: lockedCollection.name,
+      }, []);
+      unlockPrivacySession();
+      const lockedPrivate = await service.createTicket({
+        title: '锁定场景私密票', isPrivate: true,
+        collectionId: lockedCollection.id, collectionName: lockedCollection.name,
+      }, []);
+      const unlockedPrivate = await service.createTicket({
+        title: '解锁场景私密票', isPrivate: true,
+        collectionId: unlockedCollection.id, collectionName: unlockedCollection.name,
+      }, []);
+      lockPrivacySession();
+      const decryptSpy = jest.spyOn(cryptoService, 'decryptFile');
+
+      expect(await service.deleteCollection(lockedCollection.id)).toBe(true);
+      expect(JSON.parse(mockFiles.get(`file:///docs/TicketManager/tickets/${lockedPublic.id}/meta.json`)!).collectionId).toBeUndefined();
+      expect(decryptSpy).not.toHaveBeenCalled();
+      let index = JSON.parse(mockFiles.get('file:///docs/TicketManager/tickets/index.json')!);
+      expect(index.tickets.find((item: { id: string }) => item.id === lockedPrivate.id)).not.toHaveProperty('collectionId');
+
+      unlockPrivacySession();
+      expect(await service.deleteCollection(unlockedCollection.id)).toBe(true);
+      expect(decryptSpy).toHaveBeenCalled();
+      const rawUnlockedPrivate = await (service as any).readTicketMetadata(
+        `file:///docs/TicketManager/tickets/${unlockedPrivate.id}`,
+      );
+      expect(rawUnlockedPrivate.collectionId).toBeUndefined();
+      expect(rawUnlockedPrivate.collectionName).toBeUndefined();
+      index = JSON.parse(mockFiles.get('file:///docs/TicketManager/tickets/index.json')!);
+      expect(index.tickets.find((item: { id: string }) => item.id === unlockedPrivate.id)).not.toHaveProperty('collectionId');
+      decryptSpy.mockRestore();
+      lockPrivacySession();
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
     '私密图片解密期间锁定：拒绝返回明文并等待解密结束后清理缓存',
     async () => {
       const { LocalTicketService } = require('./LocalTicketService') as typeof import('./LocalTicketService');

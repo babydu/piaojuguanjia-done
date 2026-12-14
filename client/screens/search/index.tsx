@@ -10,6 +10,7 @@ import {
   Platform,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useFocusEffect } from '@react-navigation/native';
 import { FontAwesome6 } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { useTheme } from '@/hooks/useTheme';
@@ -255,6 +256,19 @@ export default function SearchScreen() {
   React.useEffect(() => {
     loadFilterOptions();
   }, [loadFilterOptions]);
+
+  // 用 ref 读取最新查询条件，同时保持 focus 回调稳定；否则每次输入都会触发聚焦刷新。
+  const searchTextRef = useRef(searchText);
+  const hasSearchedRef = useRef(hasSearched);
+  const handleSearchRef = useRef(handleSearch);
+  searchTextRef.current = searchText;
+  hasSearchedRef.current = hasSearched;
+  handleSearchRef.current = handleSearch;
+
+  // 从详情页编辑/删除后返回时静默重查；handleSearch 内部有序号保护，旧响应不会覆盖新结果。
+  useFocusEffect(useCallback(() => {
+    if (hasSearchedRef.current && searchTextRef.current.trim()) void handleSearchRef.current();
+  }, []));
 
   // 隐私会话切后台即锁定：清空结果并在回到前台时按当前条件重新搜索，
   // 避免已解锁私密票据的标题残留在屏幕上

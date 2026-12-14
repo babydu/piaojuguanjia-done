@@ -96,6 +96,20 @@ describe('SqliteTicketIndexStore', () => {
     await store.close();
   });
 
+  it('差分更新顺序并删除消失项，不依赖全表清空', async () => {
+    const store = new SqliteTicketIndexStore('file:///docs/TicketManager');
+    const a = createItem('a');
+    const b = createItem('b');
+    await store.replaceAll(createIndex([a, b]));
+
+    await store.replaceAll(createIndex([b, a]));
+    expect((await store.getAll()).tickets.map(item => item.id)).toEqual(['b', 'a']);
+
+    await store.replaceAll(createIndex([a]));
+    expect((await store.getAll()).tickets.map(item => item.id)).toEqual(['a']);
+    await store.close();
+  });
+
   it('串行执行连续替换，最终状态与最后一次快照一致', async () => {
     const store = new SqliteTicketIndexStore('file:///docs/TicketManager');
 

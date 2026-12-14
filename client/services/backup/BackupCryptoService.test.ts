@@ -12,6 +12,7 @@ import {
   MAX_BACKUP_PASSWORD_LENGTH,
 } from './BackupCryptoService';
 import { gcm } from '@noble/ciphers/aes.js';
+import { chacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { pbkdf2 } from '@noble/hashes/pbkdf2.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Base64 } from 'js-base64';
@@ -25,6 +26,7 @@ describe('BackupCryptoService', () => {
     expect(envelope.version).toBe(2);
     expect(envelope.encryption.algorithm).toBe('ChaCha20-Poly1305');
     expect(envelope.encryption.kdf.iterations).toBe(210_000);
+    expect(envelope.encryption.kdf.saltEncoding).toBe('base64-text');
     await expect(decryptBackupPayload(envelope, 'backup12')).resolves.toBe('backup content');
   });
 
@@ -69,6 +71,39 @@ describe('BackupCryptoService', () => {
 
     await expect(decryptBackupPayload(legacyEnvelope, 'legacy-password')).resolves.toBe('legacy backup content');
     await expect(decryptBackupPayload(legacyEnvelope, 'wrong-password')).rejects.toThrow('备份密码错误或备份已损坏');
+  });
+
+  it.each(['raw', 'base64-text'] as const)('兼容无 saltEncoding 的历史 v2 备份：%s', async saltEncoding => {
+    const salt = new Uint8Array(32).fill(11);
+    const nonce = new Uint8Array(12).fill(12);
+    const password = 'legacy-pass';
+    const iterations = 50_000;
+    const saltBytes = saltEncoding === 'base64-text'
+      ? new TextEncoder().encode(Base64.fromUint8Array(salt))
+      : salt;
+    const key = pbkdf2(sha256, password, saltBytes, { c: iterations, dkLen: 32 });
+    const aad = new TextEncoder().encode('ticketkeeper-backup:v2');
+    const ciphertext = chacha20poly1305(key, nonce, aad)
+      .encrypt(new TextEncoder().encode(`legacy ${saltEncoding} payload`));
+    const legacyEnvelope = {
+      format: 'ticketkeeper-encrypted-backup' as const,
+      version: 2 as const,
+      encryption: {
+        algorithm: 'ChaCha20-Poly1305' as const,
+        kdf: {
+          algorithm: 'PBKDF2-SHA-256' as const,
+          iterations,
+          salt: Base64.fromUint8Array(salt),
+          // 历史包没有 saltEncoding，解密端必须依次尝试 raw 与 base64-text。
+        },
+        nonce: Base64.fromUint8Array(nonce),
+        aad: 'ticketkeeper-backup:v2',
+      },
+      ciphertext: Base64.fromUint8Array(ciphertext),
+    };
+
+    await expect(decryptBackupPayload(legacyEnvelope, password))
+      .resolves.toBe(`legacy ${saltEncoding} payload`);
   });
 
   it('拒绝迭代次数低于下限的备份', async () => {

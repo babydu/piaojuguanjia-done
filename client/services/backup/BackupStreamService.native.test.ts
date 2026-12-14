@@ -1,4 +1,6 @@
-jest.mock('react-native', () => ({ Platform: { OS: 'android' }, NativeModules: {} }), { virtual: true });
+jest.mock('../security/NativePrivacyCrypto', () => ({
+  nativePrivacyCrypto: jest.fn(),
+}));
 
 jest.mock('@noble/hashes/pbkdf2.js', () => ({
   pbkdf2Async: jest.fn(async () => new Uint8Array(32).fill(7)),
@@ -78,31 +80,29 @@ class MemoryAdapter implements BackupFileAdapter {
 
 type Service = typeof import('./BackupStreamService');
 
-/**
- * 与 PrivacyPasswordService.native.test.ts 相同的模式：在同一模块作用域里取 react-native、
- * noble mock 与 service，对 NativeModules 的注入才能命中 service 实际使用的实例。
- */
 function load(): {
-  NativeModules: Record<string, unknown>;
+  nativePrivacyCrypto: jest.Mock;
   pbkdf2Async: jest.Mock;
   service: Service;
 } {
-  const rn = require('react-native');
+  const native = require('../security/NativePrivacyCrypto');
   const noble = require('@noble/hashes/pbkdf2.js');
   const service = require('./BackupStreamService') as Service;
-  return { NativeModules: rn.NativeModules, pbkdf2Async: noble.pbkdf2Async, service };
+  return { nativePrivacyCrypto: native.nativePrivacyCrypto, pbkdf2Async: noble.pbkdf2Async, service };
 }
 
 describe('BackupStreamService native PBKDF2 path', () => {
   beforeEach(() => {
-    jest.resetModules();
+    jest.clearAllMocks();
+    const { nativePrivacyCrypto } = load();
+    nativePrivacyCrypto.mockReturnValue(null);
     mockRandomCall = 0;
   });
 
   it('uses the native bridge to derive the encryption key and skips the JS KDF', async () => {
-    const { NativeModules, pbkdf2Async, service } = load();
+    const { nativePrivacyCrypto, pbkdf2Async, service } = load();
     const pbkdf2 = jest.fn(async () => Base64.fromUint8Array(new Uint8Array(32).fill(9)));
-    NativeModules.TicketKeeperPrivacyCrypto = { pbkdf2Sha256: pbkdf2 };
+    nativePrivacyCrypto.mockReturnValue({ pbkdf2Sha256: pbkdf2 });
 
     const adapter = new MemoryAdapter();
     const writer = await service.createBackupWriter(adapter, '/tmp/backup.tkb', PASSWORD);
@@ -117,10 +117,10 @@ describe('BackupStreamService native PBKDF2 path', () => {
   });
 
   it('round-trips an encrypted stream through the native bridge on both encrypt and decrypt', async () => {
-    const { NativeModules, service } = load();
-    NativeModules.TicketKeeperPrivacyCrypto = {
+    const { nativePrivacyCrypto, service } = load();
+    nativePrivacyCrypto.mockReturnValue({
       pbkdf2Sha256: jest.fn(async () => Base64.fromUint8Array(new Uint8Array(32).fill(5))),
-    };
+    });
 
     const adapter = new MemoryAdapter();
     const writer = await service.createBackupWriter(adapter, '/tmp/backup.tkb', PASSWORD);
@@ -134,10 +134,10 @@ describe('BackupStreamService native PBKDF2 path', () => {
   });
 
   it('falls back to the JS KDF when the native bridge rejects', async () => {
-    const { NativeModules, pbkdf2Async, service } = load();
-    NativeModules.TicketKeeperPrivacyCrypto = {
+    const { nativePrivacyCrypto, pbkdf2Async, service } = load();
+    nativePrivacyCrypto.mockReturnValue({
       pbkdf2Sha256: jest.fn(async () => { throw new Error('native boom'); }),
-    };
+    });
 
     const adapter = new MemoryAdapter();
     const writer = await service.createBackupWriter(adapter, '/tmp/backup.tkb', PASSWORD);

@@ -1,6 +1,7 @@
 const mockFiles = new Map<string, string>();
 const mockDirs = new Set<string>();
-const mockSqliteStores: Array<{ close: jest.Mock; replaceAll: jest.Mock }> = [];
+const mockSqliteStores: Array<{ close: jest.Mock; replaceAll: jest.Mock; getAll: jest.Mock }> = [];
+let mockSqliteSnapshot: unknown = { tickets: [], lastUpdated: '2026-01-01T00:00:00.000Z', version: 1 };
 let mockUuidCounter = 0;
 
 const mockNorm = (path: string): string => path.replace(/\/+$/, '') || '/';
@@ -123,6 +124,7 @@ jest.mock('./SqliteTicketIndexStore', () => ({
   SqliteTicketIndexStore: class {
     close = jest.fn(async () => undefined);
     replaceAll = jest.fn(async () => undefined);
+    getAll = jest.fn(async () => mockSqliteSnapshot);
     constructor() { mockSqliteStores.push(this); }
   },
 }));
@@ -146,6 +148,7 @@ describe('LocalTicketService 数据恢复故障注入', () => {
     mockFiles.clear();
     mockDirs.clear();
     mockSqliteStores.length = 0;
+    mockSqliteSnapshot = { tickets: [], lastUpdated: '2026-01-01T00:00:00.000Z', version: 1 };
     testServices.length = 0;
     mockUuidCounter = 0;
     jest.clearAllMocks();
@@ -330,5 +333,54 @@ describe('LocalTicketService 数据恢复故障注入', () => {
     expect(readJson(`${root}/tags.json`).tags.some((tag: { id: string }) => tag.id === createdTagId)).toBe(false);
     expect(mockFiles.has(`${root}/.restore-journal.json`)).toBe(false);
     expect(mockDirs.has(stagingRoot)).toBe(false);
+  });
+
+  it('主索引 JSON 损坏时从 SQLite 恢复，过滤已不存在目录并保留点开头现场文件', async () => {
+    const original = createService();
+    const ticket = await original.createTicket({ title: '仍存在的票据', isPrivate: false }, []);
+    await original.flushTicketIndex();
+    const indexPath = `${root}/tickets/index.json`;
+    const validIndex = readJson(indexPath);
+    const ghost = {
+      id: 'permanently-deleted-id', title: '不应复活', createdAt: ticket.createdAt,
+      updatedAt: ticket.updatedAt, isCloudSynced: false, isPrivate: false, imageCount: 0,
+    };
+    mockSqliteSnapshot = { ...validIndex, tickets: [...validIndex.tickets, ghost] };
+    mockFiles.set(indexPath, '{"tickets":[broken-json');
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const restarted = createService();
+    await restarted.initialize();
+    const restored = await restarted.getTicketIndex();
+
+    expect(restored.tickets.map(item => item.id)).toEqual([ticket.id]);
+    expect(restored.tickets.some(item => item.id === ghost.id)).toBe(false);
+    expect([...mockFiles.keys()].some(path => /\/tickets\/\.index-corrupt-\d+$/.test(path))).toBe(true);
+    expect(await restarted.getTickets()).toHaveLength(1);
+    expect(mockSqliteStores[mockSqliteStores.length - 1].getAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('主索引正常缺失时不读取旧 SQLite 快照，仍按目录自愈', async () => {
+    const indexPath = `${root}/tickets/index.json`;
+    mockEnsureDir(`${root}/tickets/existing-ticket`);
+    mockFiles.set(`${root}/tickets/existing-ticket/meta.json`, JSON.stringify({
+      id: 'existing-ticket', title: '目录自愈票据', isPrivate: false, isCloudSynced: false,
+      images: [], tags: [], createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    }));
+    mockSqliteSnapshot = {
+      tickets: [{
+        id: 'stale-snapshot', title: '旧快照', createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z', isCloudSynced: false, isPrivate: false, imageCount: 0,
+      }],
+      lastUpdated: '2026-01-01T00:00:00.000Z', version: 1,
+    };
+
+    const service = createService();
+    await service.initialize();
+    const index = await service.getTicketIndex();
+
+    expect(mockFiles.has(indexPath)).toBe(true);
+    expect(index.tickets.map(item => item.id)).toEqual(['existing-ticket']);
+    for (const store of mockSqliteStores) expect(store.getAll).not.toHaveBeenCalled();
   });
 });

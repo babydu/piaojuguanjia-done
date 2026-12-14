@@ -18,10 +18,22 @@ __pycache__/
 .coze
 .cozeproj/reduction
 .codegraph
+# 环境变量与部署密钥：根目录和各端都只提交 example
+.env
+.env.*
+!.env.example
 server/.env
 server/.env.*
-!.env.example
+!server/.env.example
+client/.env
+client/.env.*
+!client/.env.example
+nginx/ssl/
+server/**/*.pem
+server/**/*.key
 client/android/keystore/
+*.p12
+*.jks
 client/package-lock.json
 .monkeycode/
 

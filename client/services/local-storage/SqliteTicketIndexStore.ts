@@ -12,6 +12,8 @@ interface IndexMetaRow {
 }
 
 interface TicketIndexRow {
+  id?: string;
+  position?: number;
   payload: string;
 }
 
@@ -80,7 +82,10 @@ export class SqliteTicketIndexStore {
     };
   }
 
-  /** 调用时立即冻结快照，确保后续内存索引变更不会混入本次数据库事务。 */
+  /**
+   * 与上一份快照做差分，只删除消失项、写入新增/位置或内容变化项。
+   * 仍在同一事务内完成；调用时冻结快照，避免后续内存变更混入本次写入。
+   */
   replaceAll(index: TicketIndex): Promise<void> {
     const snapshot: TicketIndex = {
       tickets: index.tickets.map(item => SqliteTicketIndexStore.sanitizeItem(item)),
@@ -91,16 +96,34 @@ export class SqliteTicketIndexStore {
     return this.enqueue(async () => {
       const database = await this.getDatabase();
       await database.withExclusiveTransactionAsync(async transaction => {
-        await transaction.runAsync('DELETE FROM ticket_index');
-        for (let offset = 0; offset < snapshot.tickets.length; offset += INSERT_BATCH_SIZE) {
-          const batch = snapshot.tickets.slice(offset, offset + INSERT_BATCH_SIZE);
+        const existingRows = await transaction.getAllAsync<TicketIndexRow>(
+          'SELECT id, position, payload FROM ticket_index',
+        );
+        const existing = new Map(existingRows.map(row => [String(row.id), row]));
+        const nextIds = new Set(snapshot.tickets.map(item => item.id));
+
+        for (const id of existing.keys()) {
+          if (!nextIds.has(id)) {
+            await transaction.runAsync('DELETE FROM ticket_index WHERE id = ?', [id]);
+          }
+        }
+
+        const changed: Array<{ id: string; position: number; payload: string }> = [];
+        for (const [position, item] of snapshot.tickets.entries()) {
+          const payload = JSON.stringify(item);
+          const previous = existing.get(item.id);
+          if (previous?.position === position && previous.payload === payload) continue;
+          changed.push({ id: item.id, position, payload });
+        }
+
+        for (let offset = 0; offset < changed.length; offset += INSERT_BATCH_SIZE) {
+          const batch = changed.slice(offset, offset + INSERT_BATCH_SIZE);
           const placeholders = batch.map(() => '(?, ?, ?)').join(', ');
           const parameters: (string | number)[] = [];
-          for (const [position, item] of batch.entries()) {
-            parameters.push(item.id, offset + position, JSON.stringify(item));
-          }
+          for (const item of batch) parameters.push(item.id, item.position, item.payload);
           await transaction.runAsync(
-            `INSERT INTO ticket_index (id, position, payload) VALUES ${placeholders}`,
+            `INSERT INTO ticket_index (id, position, payload) VALUES ${placeholders}
+             ON CONFLICT(id) DO UPDATE SET position = excluded.position, payload = excluded.payload`,
             parameters,
           );
         }
@@ -120,7 +143,7 @@ export class SqliteTicketIndexStore {
     });
   }
 
-  /** 仅供校验与后续查询迁移使用；当前业务读取仍以 JSON 为准。 */
+  /** 返回最近一次成功写入的脱敏快照；仅用于 JSON 主索引损坏后的恢复与测试校验。 */
   getAll(): Promise<TicketIndex> {
     return this.enqueue(async () => {
       const database = await this.getDatabase();

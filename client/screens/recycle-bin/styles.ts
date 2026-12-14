@@ -70,5 +70,17 @@ export const createStyles = (theme: Theme) => {
       paddingHorizontal: Spacing.xl,
       paddingBottom: Spacing.lg,
     },
+    unlockPanel: {
+      borderRadius: BorderRadius.xl,
+      padding: Spacing.xl,
+      gap: Spacing.lg,
+    },
+    unlockActions: {
+      flexDirection: 'row',
+      gap: Spacing.md,
+    },
+    unlockButton: {
+      flex: 1,
+    },
   });
 };

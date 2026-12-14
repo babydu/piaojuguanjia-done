@@ -65,6 +65,12 @@ describe('NativePdfWriter', () => {
     NativeModules.TicketKeeperPdf = originalNativeWriter;
   });
 
+  afterEach(() => {
+    // 平台对象可能被其他原生桥测试共享，失败用例也必须还原。
+    mutablePlatform.OS = 'android';
+    NativeModules.TicketKeeperPdf = originalNativeWriter;
+  });
+
   it('calls TicketKeeperPdf.writePdf with the original file name and pages', async () => {
     const pages = [createPage()];
     const result: PdfWriteResult = {

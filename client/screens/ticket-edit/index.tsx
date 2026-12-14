@@ -16,7 +16,7 @@ import {
   AppState,
   BackHandler,
 } from 'react-native';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useNavigation } from 'expo-router';
 import { FontAwesome6 } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import DateTimePickerModal from 'react-native-modal-datetime-picker';
@@ -71,6 +71,8 @@ export default function TicketEditScreen() {
   const { theme, isDark } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const router = useSafeRouter();
+  const navigation = useNavigation();
+  const allowExitRef = useRef(false);
   const goBack = router.back;
   const params = useSafeSearchParams<{ id: string }>();
 
@@ -149,6 +151,7 @@ export default function TicketEditScreen() {
     if (backTimerRef.current) clearTimeout(backTimerRef.current);
     backTimerRef.current = setTimeout(() => {
       backTimerRef.current = null;
+      allowExitRef.current = true;
       router.back();
     }, 500);
   }, [router]);
@@ -396,8 +399,19 @@ export default function TicketEditScreen() {
     return () => subscription.remove();
   }, [handleBackPress]));
 
+  // 统一拦截 iOS 侧滑、头部返回和 Android 返回，避免手势绕过未保存确认。
+  useEffect(() => {
+    const unsubscribe = navigation.addListener('beforeRemove', event => {
+      if (allowExitRef.current || !hasChanges) return;
+      event.preventDefault();
+      setShowExitConfirm(true);
+    });
+    return unsubscribe;
+  }, [navigation, hasChanges]);
+
   const confirmExit = () => {
     setShowExitConfirm(false);
+    allowExitRef.current = true;
     router.back();
   };
 

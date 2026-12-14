@@ -29,6 +29,7 @@ import { useAppOperation } from '@/contexts/AppOperationContext';
 import { parseLocalDate } from '@/utils/dateParser';
 import { createStyles } from './styles';
 import { intersectSelectedIds } from './selection';
+import { matchesTicketFilters } from '@/services/local-storage/ticket-filter';
 import { PressableScale } from '@/components/Motion';
 import { Chip, ConfirmDialog, EmptyState, TicketListSkeleton } from '@/components/ui';
 
@@ -233,7 +234,17 @@ export default function HomeScreen() {
       const results = await unifiedStorageService.searchTickets(keyword);
       if (requestId !== latestTicketRequestRef.current) return;
 
-      const ticketsData: Ticket[] = results.map(item => ({
+      const ticketsData: Ticket[] = results
+        .filter(item => matchesTicketFilters(item, {
+          tagId: selectedTag,
+          collectionId: selectedCollection,
+        }))
+        .sort((left, right) => {
+          const timeLeft = new Date(left.createdAt).getTime();
+          const timeRight = new Date(right.createdAt).getTime();
+          return sortBy === 'oldest' ? timeLeft - timeRight : timeRight - timeLeft;
+        })
+        .map(item => ({
         id: item.id,
         title: item.title,
         ticketDate: item.ticketDate,
@@ -254,8 +265,8 @@ export default function HomeScreen() {
           : undefined,
         location: null,
         notes: null,
-        isPrivate: item.isPrivate || false,
-      }));
+          isPrivate: item.isPrivate || false,
+        }));
 
        setTickets(ticketsData);
 
@@ -269,7 +280,16 @@ export default function HomeScreen() {
     } finally {
       if (requestId === latestTicketRequestRef.current) setIsSearching(false);
     }
-  }, [fetchTickets, searchText, t]);
+  }, [fetchTickets, searchText, selectedTag, selectedCollection, sortBy, t]);
+
+  // 筛选/排序变化时，若正在搜索则沿用关键词重新查询，避免结果与当前筛选不一致。
+  useEffect(() => {
+    if (!hasInitializedRef.current) return;
+    if (searchText.trim()) void handleSearch();
+    else fetchTickets(true);
+    // 仅在筛选/排序变化时触发；输入关键词由搜索按钮提交。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedTag, selectedCollection, sortBy]);
 
   // 清除搜索
   const clearSearch = () => {
@@ -352,14 +372,6 @@ export default function HomeScreen() {
     });
     return () => subscription.remove();
   }, [refreshList]);
-
-  // 筛选条件变化时重新加载
-  useEffect(() => {
-    if (hasInitializedRef.current) {
-      fetchTickets(true);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedTag, selectedCollection, sortBy]);
 
   const visibleSelectedIds = useMemo(
     () => intersectSelectedIds(selectedIds, tickets),

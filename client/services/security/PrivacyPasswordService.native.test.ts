@@ -1,6 +1,8 @@
 let mockStoredCredential: string | null = null;
 
-jest.mock('react-native', () => ({ Platform: { OS: 'android' }, NativeModules: {} }), { virtual: true });
+jest.mock('./NativePrivacyCrypto', () => ({
+  nativePrivacyCrypto: jest.fn(),
+}));
 
 jest.mock('./SecureCredentialStore', () => ({
   getCredential: jest.fn(async () => mockStoredCredential),
@@ -22,32 +24,29 @@ jest.mock('expo-crypto', () => ({
 
 type Service = typeof import('./PrivacyPasswordService');
 
-/**
- * 在同一个模块作用域里取出 react-native、noble mock 与 service：
- * 只有这样，对 NativeModules 的注入、对 pbkdf2Async 的断言才能命中 service 实际使用的同一实例。
- * （jest.isolateModules 会创建独立注册表，跨边界断言 mock 调用次数会拿到 0。）
- */
 function load(): {
-  NativeModules: Record<string, unknown>;
+  nativePrivacyCrypto: jest.Mock;
   pbkdf2Async: jest.Mock;
   service: Service;
 } {
-  const rn = require('react-native');
+  const native = require('./NativePrivacyCrypto');
   const noble = require('@noble/hashes/pbkdf2.js');
   const service = require('./PrivacyPasswordService') as Service;
-  return { NativeModules: rn.NativeModules, pbkdf2Async: noble.pbkdf2Async, service };
+  return { nativePrivacyCrypto: native.nativePrivacyCrypto, pbkdf2Async: noble.pbkdf2Async, service };
 }
 
 describe('PrivacyPasswordService native PBKDF2 path', () => {
   beforeEach(() => {
-    jest.resetModules();
+    jest.clearAllMocks();
+    const { nativePrivacyCrypto } = load();
+    nativePrivacyCrypto.mockReturnValue(null);
     mockStoredCredential = null;
   });
 
   it('uses the native bridge and stores its verifier when available', async () => {
-    const { NativeModules, pbkdf2Async, service } = load();
+    const { nativePrivacyCrypto, pbkdf2Async, service } = load();
     const pbkdf2 = jest.fn(async () => 'native-derived-verifier');
-    NativeModules.TicketKeeperPrivacyCrypto = { pbkdf2Sha256: pbkdf2 };
+    nativePrivacyCrypto.mockReturnValue({ pbkdf2Sha256: pbkdf2 });
 
     await service.setPrivacyPassword('pass1234');
 
@@ -57,10 +56,10 @@ describe('PrivacyPasswordService native PBKDF2 path', () => {
   });
 
   it('falls back to JS PBKDF2 when the native bridge rejects', async () => {
-    const { NativeModules, pbkdf2Async, service } = load();
-    NativeModules.TicketKeeperPrivacyCrypto = {
+    const { nativePrivacyCrypto, pbkdf2Async, service } = load();
+    nativePrivacyCrypto.mockReturnValue({
       pbkdf2Sha256: jest.fn(async () => { throw new Error('native boom'); }),
-    };
+    });
 
     await service.setPrivacyPassword('pass1234');
 

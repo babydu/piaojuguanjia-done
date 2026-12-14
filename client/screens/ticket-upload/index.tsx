@@ -213,6 +213,17 @@ export default function TicketUploadScreen() {
   const [ocrProgress, setOcrProgress] = useState({ current: 0, total: 0 });
   // 是否已尝试过OCR识别
   const [hasOcrAttempted, setHasOcrAttempted] = useState(false);
+  // 仅跟踪本次在编辑器中生成的缓存图；图库原图/外部 URI 不得删除。
+  const generatedDraftImagesRef = useRef<Set<string>>(new Set());
+  const cleanupGeneratedDraftImages = useCallback((uris?: Iterable<string>) => {
+    const targets = uris ? [...uris].filter(uri => generatedDraftImagesRef.current.has(uri)) : [...generatedDraftImagesRef.current];
+    for (const uri of targets) {
+      generatedDraftImagesRef.current.delete(uri);
+      void Promise.resolve()
+        .then(() => FileSystem.deleteAsync(uri, { idempotent: true }))
+        .catch(() => undefined);
+    }
+  }, []);
   // AI推荐的标签（待选中状态，需要用户点击添加）
   const [suggestedTags, setSuggestedTags] = useState<string[]>([]);
 
@@ -261,21 +272,23 @@ export default function TicketUploadScreen() {
   }, [loadCollections, loadTags, loadUserSettings]);
 
   useEffect(() => () => {
+    cleanupGeneratedDraftImages();
     recognitionRunRef.current += 1;
     activeRecognitionAbortRef.current?.abort();
     activeRecognitionAbortRef.current = null;
     organizeAbortRef.current?.abort();
     organizeAbortRef.current = null;
     visionConfirmationPendingRef.current = false;
-  }, []);
+  }, [cleanupGeneratedDraftImages]);
 
   const hasUnsavedDraft = images.length > 0 || Boolean(
     title || summary || location || notes || ocrText || tagInput || tagNames.length || collectionId || ticketDate || expiryDate,
   );
   const leaveUpload = useCallback(() => {
+    cleanupGeneratedDraftImages();
     if (router.canGoBack()) router.back();
     else router.replace('/');
-  }, [router]);
+  }, [router, cleanupGeneratedDraftImages]);
   const requestLeaveUpload = useCallback(() => {
     if (isSubmittingRef.current) return;
     if (!hasUnsavedDraft) {
@@ -367,24 +380,28 @@ export default function TicketUploadScreen() {
 
   // 从相册选择 - 选择后直接进入编辑器
   const handlePickImage = async () => {
-    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (status !== 'granted') {
-      Toast.show({ type: 'error', text1: t("权限不足"), text2: t("需要相册权限才能选择图片") });
-      return;
-    }
+    try {
+      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (status !== 'granted') {
+        Toast.show({ type: 'error', text1: t("权限不足"), text2: t("需要相册权限才能选择图片") });
+        return;
+      }
 
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      allowsMultipleSelection: false, // 改为单选，每张图片单独编辑
-      allowsEditing: false,
-      quality: 0.9,
-    });
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsMultipleSelection: false, // 改为单选，每张图片单独编辑
+        allowsEditing: false,
+        quality: 0.9,
+      });
 
-    if (!result.canceled && result.assets[0]) {
-      // 直接进入编辑器，自动扫描
-      setPendingImageUri(result.assets[0].uri);
-      setEditingImageIndex(null);
-      setImageEditorVisible(true);
+      if (!result.canceled && result.assets[0]) {
+        // 直接进入编辑器，自动扫描
+        setPendingImageUri(result.assets[0].uri);
+        setEditingImageIndex(null);
+        setImageEditorVisible(true);
+      }
+    } catch {
+      Toast.show({ type: 'error', text1: t("无法选择图片"), text2: t("请检查相册权限后重试") });
     }
   };
 
@@ -397,6 +414,7 @@ export default function TicketUploadScreen() {
 
   // 图片编辑完成回调
   const handleImageEditSave = (editedUri: string) => {
+    generatedDraftImagesRef.current.add(editedUri);
     if (editingImageIndex !== null) {
       // 更新现有图片
       setImages(prev => prev.map((uri, i) => i === editingImageIndex ? editedUri : uri));
@@ -416,8 +434,10 @@ export default function TicketUploadScreen() {
     setEditingImageIndex(null);
   };
 
-  // 删除图片
+  // 删除图片；若它是本次编辑生成的缓存，立即清理明文副本。
   const handleRemoveImage = (index: number) => {
+    const removedUri = images[index];
+    if (removedUri) cleanupGeneratedDraftImages([removedUri]);
     setImages(prev => prev.filter((_, i) => i !== index));
   };
 
@@ -963,6 +983,8 @@ export default function TicketUploadScreen() {
           text1: t("保存成功"),
           text2: t("已保存到本地"),
         });
+        // 入库时已复制到票据目录，这里只清理本次编辑生成的临时明文图。
+        cleanupGeneratedDraftImages(images);
         // 保存成功后立即离开，避免延迟导航窗口内再次点击造成重复创建。
         router.replace('/');
       } else {

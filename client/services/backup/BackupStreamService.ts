@@ -75,6 +75,8 @@ type StreamHeader = {
     algorithm: 'PBKDF2-SHA-256';
     iterations: number;
     salt: string;
+    /** 缺失表示历史格式，读取时兼容 raw 与 base64-text 两种盐字节口径。 */
+    saltEncoding?: 'raw' | 'base64-text';
   };
   plaintextBytes: number;
   chunkBytes: number;
@@ -212,17 +214,23 @@ function frameAad(headerBytes: Uint8Array, index: number): Uint8Array {
   return concat(AAD_PREFIX, headerBytes, uint32BE(index));
 }
 
-async function deriveKey(password: string, salt: Uint8Array): Promise<Uint8Array> {
+async function deriveKey(
+  password: string,
+  salt: Uint8Array,
+  encoding: 'raw' | 'base64-text' = 'base64-text',
+): Promise<Uint8Array> {
+  const saltText = Base64.fromUint8Array(salt);
   const native = nativePrivacyCrypto();
-  if (native) {
+  if (native && encoding === 'base64-text') {
     try {
-      const derived = await native.pbkdf2Sha256(password, Base64.fromUint8Array(salt), KDF_ITERATIONS, KEY_BYTES);
+      const derived = await native.pbkdf2Sha256(password, saltText, KDF_ITERATIONS, KEY_BYTES);
       return Base64.toUint8Array(derived);
     } catch {
       // 回退到纯 JS 实现。
     }
   }
-  return pbkdf2Async(sha256, password, salt, { c: KDF_ITERATIONS, dkLen: KEY_BYTES, asyncTick: 8 });
+  const kdfSalt = encoding === 'base64-text' ? new TextEncoder().encode(saltText) : salt;
+  return pbkdf2Async(sha256, password, kdfSalt, { c: KDF_ITERATIONS, dkLen: KEY_BYTES, asyncTick: 8 });
 }
 
 async function report(options: BackupStreamOptions | undefined, progress: BackupProgress): Promise<void> {
@@ -268,6 +276,7 @@ function parseHeader(headerBytes: Uint8Array): { header: StreamHeader; salt: Uin
   const kdf = header.kdf as Record<string, unknown>;
   assertStream(kdf.algorithm === 'PBKDF2-SHA-256' && kdf.iterations === KDF_ITERATIONS);
   const salt = parseSalt(kdf.salt);
+  assertStream(kdf.saltEncoding === undefined || kdf.saltEncoding === 'raw' || kdf.saltEncoding === 'base64-text');
   assertStream(validInteger(header.plaintextBytes, 1, UINT32_MAX));
   // v3 是本项目新格式，固定分块大小；拒绝极小分块造成数百万帧的 CPU/内存放大。
   assertStream(header.chunkBytes === BACKUP_STREAM_CHUNK_BYTES);
@@ -286,6 +295,7 @@ function makeHeader(plaintextBytes: number, chunkBytes: number, chunkCount: numb
       algorithm: 'PBKDF2-SHA-256',
       iterations: KDF_ITERATIONS,
       salt: Base64.fromUint8Array(salt),
+      saltEncoding: 'base64-text',
     },
     plaintextBytes,
     chunkBytes,
@@ -448,7 +458,37 @@ class EncryptedByteSource implements ByteSource {
     const frameCount = header.chunkCount + 1;
     assertStream(validInteger(frameCount, 2, Math.floor(fileSize / 20)));
     assertStream(baseOffset + frameCount * 20 + header.ciphertextBytes === fileSize);
-    const key = await deriveKey(password, salt);
+    // 历史 v3 头部没有 saltEncoding：原生产物是 base64-text，JS 产物是 raw。
+    // 先验证首帧再完整扫描，避免用错误密钥把整份备份解密一遍。
+    const encodings: Array<'raw' | 'base64-text'> = header.kdf.saltEncoding
+      ? [header.kdf.saltEncoding]
+      : ['base64-text', 'raw'];
+    let lastError: unknown;
+    for (const encoding of encodings) {
+      try {
+        return await EncryptedByteSource.createWithSaltEncoding(
+          handle, fileSize, headerBytes, header, salt, password, options, encoding,
+        );
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError ?? new Error('decrypt failed');
+  }
+
+  private static async createWithSaltEncoding(
+    handle: BackupFileHandle,
+    fileSize: number,
+    headerBytes: Uint8Array,
+    header: StreamHeader,
+    salt: Uint8Array,
+    password: string,
+    options: BackupStreamOptions | undefined,
+    encoding: 'raw' | 'base64-text',
+  ): Promise<EncryptedByteSource> {
+    const baseOffset = 8 + headerBytes.length;
+    const frameCount = header.chunkCount + 1;
+    const key = await deriveKey(password, salt, encoding);
     const frameOffsets: number[] = [];
     const source = new EncryptedByteSource(handle, header.plaintextBytes, baseOffset, header, headerBytes, key, frameOffsets);
     const nonces = new Set<string>();

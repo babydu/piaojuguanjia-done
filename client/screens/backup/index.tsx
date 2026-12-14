@@ -47,9 +47,17 @@ import {
   readRestoredLegacyCloudFields,
   readRestoredLegacyImageFields,
   readRestoredLegacyTicketFields,
-  MAX_BACKUP_TICKETS,
-  MAX_BACKUP_IMAGES,
 } from '@/services/backup/BackupRestoreValidation';
+import {
+  BACKUP_VERSION,
+  BackupData,
+  BackupManifest,
+  expectedBackupPaths,
+  getExpectedImagePath,
+  resolveBackupTimestamp,
+  safeBackupTimestamp,
+  validateBackup,
+} from '@/services/backup/backupValidation';
 import {
   preserveWebDavUploadAfterFailure,
   shouldAttemptAutoBackup,
@@ -64,28 +72,9 @@ const EncodingType = FileSystem.EncodingType;
 const cacheDirectory = FileSystem.cacheDirectory;
 const nativeBackupFileAdapter = new NativeBackupFileAdapter();
 
-// 备份文件版本（升级版本号以支持备份范围标识）
-const BACKUP_VERSION = 2;
 const BACKUP_FILE_EXTENSION = '.ticketbackup';
 
 type BackupSource = 'local';
-
-interface BackupManifest {
-  version: number;
-  appName: string;
-  exportedAt: string;
-  ticketCount: number;
-  imageCount: number;
-  platform: string;
-  backupSource: BackupSource;
-  backupTimeRange: BackupTimeRange;
-}
-
-interface BackupData {
-  tickets: LocalTicket[];
-  collections: LocalCollection[];
-  tags: LocalTag[];
-}
 
 type PendingWebDavUpload = {
   fileName: string;
@@ -110,33 +99,9 @@ type PendingRestoreConfirmation = {
   sourceUri?: string;
 };
 
-const BACKUP_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const MAX_BACKUP_COLLECTIONS = 10_000;
-const MAX_BACKUP_TAGS = 20_000;
-
 const yieldToUi = () => new Promise<void>(resolve => {
   setTimeout(resolve, 0);
 });
-
-/** 仅接受合法且不晚于当前时间的 ISO 时间，未来时间视为伪造。 */
-function safeTimestamp(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const parsed = Date.parse(value);
-  if (!Number.isFinite(parsed) || parsed > Date.now()) return null;
-  return new Date(parsed).toISOString();
-}
-
-/**
- * 增量恢复的基准时间：只接受合法且不晚于当前时间的 updatedAt / createdAt。
- * 两者都不可信时返回 null，调用方据此跳过对已有票据的覆盖，避免伪造时间改写本地数据。
- */
-function resolveBackupTimestamp(ticket: LocalTicket): number | null {
-  const updated = safeTimestamp(ticket.updatedAt);
-  if (updated) return Date.parse(updated);
-  const created = safeTimestamp(ticket.createdAt);
-  if (created) return Date.parse(created);
-  return null;
-}
 
 function asOptionalString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
@@ -165,65 +130,6 @@ function getWebDavFailureDetails(
     return t("远端备份文件: {name}。上传状态未知，请先在 WebDAV 服务端确认该文件是否已存在，再决定是否重试，避免重复上传。本地副本已保留，请重启应用后再操作。", { name: fileName });
   }
   return t("远端备份文件: {name}。可稍后重试上传。", { name: fileName });
-}
-
-function getExpectedImagePath(ticket: LocalTicket, imageIndex: number): string {
-  return `images/local/${ticket.id}/${imageIndex}.jpg`;
-}
-
-function validateBackup(manifest: unknown, data: unknown): asserts manifest is BackupManifest & { version: number } & Record<string, unknown> {
-  if (!manifest || typeof manifest !== 'object' || !data || typeof data !== 'object') {
-    throw new Error('备份文件内容无效');
-  }
-
-  const typedManifest = manifest as Record<string, unknown>;
-  const typedData = data as Partial<BackupData>;
-  if (typedManifest.version !== BACKUP_VERSION || typedManifest.backupSource !== 'local') {
-    throw new Error('备份版本或来源不受支持');
-  }
-  if (!Array.isArray(typedData.tickets) || !Array.isArray(typedData.collections) || !Array.isArray(typedData.tags)) {
-    throw new Error('备份数据结构无效');
-  }
-  if (
-    typedData.tickets.length > MAX_BACKUP_TICKETS ||
-    typedData.collections.length > MAX_BACKUP_COLLECTIONS ||
-    typedData.tags.length > MAX_BACKUP_TAGS ||
-    !Number.isInteger(typedManifest.imageCount) || Number(typedManifest.imageCount) > MAX_BACKUP_IMAGES
-  ) {
-    throw new Error('备份文件超出容量限制');
-  }
-  if (typedData.tickets.length !== typedManifest.ticketCount) {
-    throw new Error('备份票据数量与清单不一致');
-  }
-  if (typedData.tickets.some(ticket => !ticket || !BACKUP_ID_PATTERN.test(ticket.id) || typeof ticket.title !== 'string' || ticket.title.length > 500 || !Array.isArray(ticket.images) || !Array.isArray(ticket.tags))) {
-    throw new Error('备份包含无效票据');
-  }
-  const ticketIds = new Set<string>();
-  for (const ticket of typedData.tickets) {
-    if (ticketIds.has(ticket.id)) throw new Error('备份包含重复票据');
-    ticketIds.add(ticket.id);
-    if (ticket.tags.some(tag => typeof tag !== 'string' || tag.length > 200)) {
-      throw new Error('备份包含无效标签');
-    }
-  }
-  if (typedData.collections.some(collection => !collection || typeof collection.name !== 'string' || !collection.name.trim() || collection.name.length > 200)) {
-    throw new Error('备份包含无效合集');
-  }
-  if (typedData.tags.some(tag => !tag || typeof tag.name !== 'string' || !tag.name.trim() || tag.name.length > 200)) {
-    throw new Error('备份包含无效标签');
-  }
-  const imageCount = typedData.tickets.reduce((total, ticket) => total + ticket.images.length, 0);
-  if (imageCount !== typedManifest.imageCount) {
-    throw new Error('备份图片数量与清单不一致');
-  }
-}
-
-function expectedBackupPaths(data: BackupData): Set<string> {
-  const expectedPaths = new Set(['manifest.json', 'data.json']);
-  for (const ticket of data.tickets) {
-    ticket.images.forEach((_, imageIndex) => expectedPaths.add(getExpectedImagePath(ticket, imageIndex)));
-  }
-  return expectedPaths;
 }
 
 function validateBackupArchive(zip: JSZip, data: BackupData): void {
@@ -1430,8 +1336,8 @@ export default function BackupScreen() {
     // 保存票据元数据：只接受已知字段，外部时间与未知字段一律丢弃，
     // 防止伪造的 updatedAt 或超大字段污染本地数据
     const nowIso = new Date().toISOString();
-    const createdAt = safeTimestamp(ticket.createdAt) ?? nowIso;
-    const updatedAt = safeTimestamp(ticket.updatedAt) ?? createdAt;
+    const createdAt = safeBackupTimestamp(ticket.createdAt) ?? nowIso;
+    const updatedAt = safeBackupTimestamp(ticket.updatedAt) ?? createdAt;
     const ticketData: LocalTicket = {
       id: ticket.id,
       title: typeof ticket.title === 'string' ? ticket.title : '',

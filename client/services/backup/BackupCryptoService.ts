@@ -30,6 +30,12 @@ export interface BackupEncryptionMetadata {
     algorithm: 'PBKDF2-SHA-256';
     iterations: number;
     salt: string;
+    /**
+     * raw: salt 字段 Base64 解码后的字节参与 PBKDF2（旧 JS/noble 路径）。
+     * base64-text: salt 字符串的 UTF-8 字节参与 PBKDF2（Android 原生桥历史行为）。
+     * 缺省视为两种历史实现都可能生成，解密时按 raw -> base64-text 尝试。
+     */
+    saltEncoding?: 'raw' | 'base64-text';
   };
   nonce: string;
   aad: string;
@@ -76,9 +82,23 @@ function ensurePassword(password: string, minimumLength: number, maximumLength: 
   }
 }
 
-async function deriveKey(password: string, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
+function kdfSaltBytes(salt: Uint8Array, encoding: 'raw' | 'base64-text'): Uint8Array {
+  // Android 原生桥历史实现直接把 salt 字符串按 UTF-8 输入 PBKDF2；
+  // raw 则是 noble/Web 实现使用 Base64 解码后的盐字节。
+  return encoding === 'base64-text'
+    ? new TextEncoder().encode(Base64.fromUint8Array(salt))
+    : salt;
+}
+
+async function deriveKey(
+  password: string,
+  salt: Uint8Array,
+  iterations: number,
+  encoding: 'raw' | 'base64-text',
+): Promise<Uint8Array> {
   const native = nativePrivacyCrypto();
-  if (native) {
+  // 原生桥只接受文本盐语义；raw 必须走 JS，否则会把两种盐再次混淆。
+  if (native && encoding === 'base64-text') {
     try {
       const derived = await native.pbkdf2Sha256(password, Base64.fromUint8Array(salt), iterations, KEY_LENGTH);
       return Base64.toUint8Array(derived);
@@ -86,7 +106,7 @@ async function deriveKey(password: string, salt: Uint8Array, iterations: number)
       // 回退到纯 JS 实现。
     }
   }
-  return pbkdf2Async(sha256, password, salt, {
+  return pbkdf2Async(sha256, password, kdfSaltBytes(salt, encoding), {
     c: iterations,
     dkLen: KEY_LENGTH,
     asyncTick: 8,
@@ -115,7 +135,7 @@ export async function encryptBackupPayload(payload: string, password: string): P
   ]);
   // KDF 和 AEAD 都是同步 CPU 密集操作，yield 一次让 UI 刷新进度
   await new Promise(resolve => setTimeout(resolve, 0));
-  const key = await deriveKey(password, salt, KDF_ITERATIONS);
+  const key = await deriveKey(password, salt, KDF_ITERATIONS, 'base64-text');
   const ciphertext = cipherV2(key, nonce).encrypt(new TextEncoder().encode(payload));
 
   return {
@@ -127,6 +147,7 @@ export async function encryptBackupPayload(payload: string, password: string): P
         algorithm: 'PBKDF2-SHA-256',
         iterations: KDF_ITERATIONS,
         salt: Base64.fromUint8Array(salt),
+        saltEncoding: 'base64-text',
       },
       nonce: Base64.fromUint8Array(nonce),
       aad: AAD_V2,
@@ -144,7 +165,10 @@ export async function decryptBackupPayload(envelope: EncryptedBackupEnvelope, pa
       encryption.kdf.algorithm !== 'PBKDF2-SHA-256' ||
       !Number.isInteger(encryption.kdf.iterations) ||
       encryption.kdf.iterations < MIN_ACCEPTED_KDF_ITERATIONS ||
-      encryption.kdf.iterations > MAX_ACCEPTED_KDF_ITERATIONS) {
+      encryption.kdf.iterations > MAX_ACCEPTED_KDF_ITERATIONS ||
+      (encryption.kdf.saltEncoding !== undefined
+        && encryption.kdf.saltEncoding !== 'raw'
+        && encryption.kdf.saltEncoding !== 'base64-text')) {
     throw new Error('备份加密格式不受支持');
   }
 
@@ -165,9 +189,22 @@ export async function decryptBackupPayload(envelope: EncryptedBackupEnvelope, pa
     }
     // 解密侧 KDF 同样是同步 CPU 密集操作，yield 一次让 UI 有机会刷新
     await new Promise(resolve => setTimeout(resolve, 0));
-    const key = await deriveKey(password, salt, encryption.kdf.iterations);
-    const plaintext = getCipher(encryption.algorithm, key, nonce).decrypt(ciphertext);
-    return new TextDecoder().decode(plaintext);
+    // 无 saltEncoding 的是历史备份：JS 用 raw、Android 原生用 base64-text，
+    // 两种都尝试一次，不能因为实现差异让用户的旧备份无法恢复。
+    const encodings: Array<'raw' | 'base64-text'> = encryption.kdf.saltEncoding
+      ? [encryption.kdf.saltEncoding]
+      : ['raw', 'base64-text'];
+    let lastError: unknown;
+    for (const encoding of encodings) {
+      try {
+        const key = await deriveKey(password, salt, encryption.kdf.iterations, encoding);
+        const plaintext = getCipher(encryption.algorithm, key, nonce).decrypt(ciphertext);
+        return new TextDecoder().decode(plaintext);
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError ?? new Error('decrypt failed');
   } catch {
     throw new Error('备份密码错误或备份已损坏');
   }

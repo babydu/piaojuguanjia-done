@@ -1,6 +1,6 @@
 import { useI18n } from '@/contexts/I18nProvider';
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect } from 'expo-router';
 import {
   View,
   FlatList,
@@ -15,33 +15,35 @@ import AppHeader from '@/components/AppHeader';
 import { Image } from 'expo-image';
 import { IconSize, Spacing } from '@/constants/theme';
 import { localTicketService, type LocalTicket } from '@/services/local-storage';
-import { isPrivacySessionUnlocked, subscribePrivacySession } from '@/services/security/PrivacySession';
-import { PressableScale } from '@/components/Motion';
-import { ConfirmDialog, EmptyState, TicketListSkeleton } from '@/components/ui';
+import { isPrivacySessionUnlocked, subscribePrivacySession, unlockPrivacySession } from '@/services/security/PrivacySession';
+import { verifyPrivacyPassword } from '@/services/security/PrivacyPasswordService';
+import { PressableScale, MotionModal } from '@/components/Motion';
+import { Button, ConfirmDialog, EmptyState, TextField, TicketListSkeleton } from '@/components/ui';
 import { createStyles } from './styles';
 
 export default function RecycleBinScreen() {
   const { t, formatDate } = useI18n();
   const { theme, isDark } = useTheme();
-  const router = useRouter();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [deletedTickets, setDeletedTickets] = useState<LocalTicket[]>([]);
   const [loading, setLoading] = useState(true);
   const [actioningId, setActioningId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<LocalTicket | null>(null);
-  const [unlockPromptVisible, setUnlockPromptVisible] = useState(false);
+  const [pendingPrivacyAction, setPendingPrivacyAction] = useState<{ item: LocalTicket; type: 'restore' | 'delete' } | null>(null);
+  const [privacyPassword, setPrivacyPassword] = useState('');
+  const [verifyingPrivacy, setVerifyingPrivacy] = useState(false);
   const [, setPrivacyRevision] = useState(0);
 
   useEffect(() => subscribePrivacySession(() => {
     setPrivacyRevision(revision => revision + 1);
   }), []);
 
-  // 未解锁的私密票据需要先前往隐私箱解锁
-  const requirePrivacyUnlock = (item: LocalTicket): boolean =>
-    item.isPrivate && !isPrivacySessionUnlocked();
-
-  const promptUnlock = () => {
-    setUnlockPromptVisible(true);
+  // 未解锁的私密票据在当前页验证，避免跳转隐私箱后失焦自动锁定形成死循环。
+  const requirePrivacyUnlock = (item: LocalTicket, type: 'restore' | 'delete'): boolean => {
+    if (!item.isPrivate || isPrivacySessionUnlocked()) return false;
+    setPrivacyPassword('');
+    setPendingPrivacyAction({ item, type });
+    return true;
   };
 
   // 获取回收站数据
@@ -63,10 +65,11 @@ export default function RecycleBinScreen() {
 
   // 恢复票据
   const handleRestore = async (item: LocalTicket) => {
-    if (requirePrivacyUnlock(item)) {
-      promptUnlock();
-      return;
-    }
+    if (requirePrivacyUnlock(item, 'restore')) return;
+    await performRestore(item);
+  };
+
+  const performRestore = async (item: LocalTicket) => {
     try {
       setActioningId(item.id);
       if (await localTicketService.restoreTicket(item.id)) {
@@ -84,11 +87,32 @@ export default function RecycleBinScreen() {
 
   // 彻底删除
   const handlePermanentDelete = (item: LocalTicket) => {
-    if (requirePrivacyUnlock(item)) {
-      promptUnlock();
+    if (requirePrivacyUnlock(item, 'delete')) return;
+    setPendingDelete(item);
+  };
+
+  const handlePrivacyVerified = async () => {
+    const pending = pendingPrivacyAction;
+    if (!pending || !privacyPassword) {
+      Toast.show({ type: 'error', text1: t("请输入密码") });
       return;
     }
-    setPendingDelete(item);
+    setVerifyingPrivacy(true);
+    try {
+      if (!(await verifyPrivacyPassword(privacyPassword))) {
+        Toast.show({ type: 'error', text1: t("密码错误") });
+        return;
+      }
+      unlockPrivacySession();
+      setPendingPrivacyAction(null);
+      setPrivacyPassword('');
+      if (pending.type === 'restore') await performRestore(pending.item);
+      else setPendingDelete(pending.item);
+    } catch {
+      Toast.show({ type: 'error', text1: t("无法验证隐私箱密码") });
+    } finally {
+      setVerifyingPrivacy(false);
+    }
   };
 
   const confirmPermanentDelete = async () => {
@@ -125,7 +149,7 @@ export default function RecycleBinScreen() {
   };
 
   const renderTicketItem = ({ item }: { item: LocalTicket }) => {
-    const locked = requirePrivacyUnlock(item);
+    const locked = item.isPrivate && !isPrivacySessionUnlocked();
     const busy = actioningId === item.id;
     return (
       <View style={styles.ticketCard}>
@@ -234,19 +258,44 @@ export default function RecycleBinScreen() {
         onCancel={() => setPendingDelete(null)}
       />
 
-      {/* 私密票据需先解锁 */}
-      <ConfirmDialog
-        visible={unlockPromptVisible}
-        title={t("请先解锁隐私箱")}
-        message={t("恢复或彻底删除私密票据前，请先前往隐私箱完成解锁。")}
-        confirmLabel={t("去解锁")}
-        cancelLabel={t("取消")}
-        onConfirm={() => {
-          setUnlockPromptVisible(false);
-          router.push('/privacy-box');
+      {/* 私密票据在当前页解锁，验证成功后继续用户刚才的操作。 */}
+      <MotionModal
+        visible={pendingPrivacyAction !== null}
+        onRequestClose={() => {
+          if (!verifyingPrivacy) setPendingPrivacyAction(null);
         }}
-        onCancel={() => setUnlockPromptVisible(false)}
-      />
+        panelStyle={[styles.unlockPanel, { backgroundColor: theme.surfaceRaised }]}
+      >
+        <ThemedText variant="h4" color={theme.textPrimary}>{t("验证隐私箱")}</ThemedText>
+        <ThemedText variant="small" color={theme.textSecondary}>
+          {t("请先验证隐私箱密码，验证成功后将继续当前操作。")}
+        </ThemedText>
+        <TextField
+          value={privacyPassword}
+          onChangeText={setPrivacyPassword}
+          placeholder={t("请输入隐私箱密码")}
+          secureTextEntry
+          editable={!verifyingPrivacy}
+          onSubmitEditing={() => { void handlePrivacyVerified(); }}
+        />
+        <View style={styles.unlockActions}>
+          <Button
+            label={t("取消")}
+            onPress={() => setPendingPrivacyAction(null)}
+            variant="secondary"
+            size="md"
+            style={styles.unlockButton}
+            disabled={verifyingPrivacy}
+          />
+          <Button
+            label={t("解锁")}
+            onPress={() => { void handlePrivacyVerified(); }}
+            size="md"
+            style={styles.unlockButton}
+            loading={verifyingPrivacy}
+          />
+        </View>
+      </MotionModal>
     </Screen>
   );
 }

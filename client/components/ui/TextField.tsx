@@ -19,6 +19,7 @@ interface TextFieldProps {
   autoCapitalize?: 'none' | 'sentences' | 'words' | 'characters';
   autoFocus?: boolean;
   maxLength?: number;
+  editable?: boolean;
   onSubmitEditing?: () => void;
   style?: StyleProp<ViewStyle>;
   testID?: string;
@@ -37,6 +38,7 @@ export function TextField({
   autoCapitalize = 'none',
   autoFocus = false,
   maxLength,
+  editable = true,
   onSubmitEditing,
   style,
   testID,
@@ -80,6 +82,7 @@ export function TextField({
           autoCapitalize={autoCapitalize}
           autoFocus={autoFocus}
           maxLength={maxLength}
+          editable={editable}
           autoCorrect={false}
           onSubmitEditing={onSubmitEditing}
           onFocus={() => setFocused(true)}

@@ -1,20 +1,17 @@
-jest.mock('react-native', () => ({ Platform: { OS: 'android' }, NativeModules: {} }), { virtual: true });
+jest.mock('react-native', () => ({
+  NativeModules: {},
+}), { virtual: true });
 
-import { NativeModules } from 'react-native';
-import { nativePrivacyCrypto } from './NativePrivacyCrypto';
+import { resolveNativePrivacyCrypto } from './NativePrivacyCrypto';
 
-describe('nativePrivacyCrypto', () => {
-  afterEach(() => {
-    delete (NativeModules as { TicketKeeperPrivacyCrypto?: unknown }).TicketKeeperPrivacyCrypto;
-  });
-
+describe('resolveNativePrivacyCrypto', () => {
   it('returns null when the native module is absent', () => {
-    expect(nativePrivacyCrypto()).toBeNull();
+    expect(resolveNativePrivacyCrypto({})).toBeNull();
+    expect(resolveNativePrivacyCrypto(null)).toBeNull();
   });
 
-  it('returns the bridge when the native module is present on Android', () => {
+  it('returns the bridge when the native module is present', () => {
     const bridge = { pbkdf2Sha256: jest.fn() };
-    (NativeModules as { TicketKeeperPrivacyCrypto?: typeof bridge }).TicketKeeperPrivacyCrypto = bridge;
-    expect(nativePrivacyCrypto()).toBe(bridge);
+    expect(resolveNativePrivacyCrypto({ TicketKeeperPrivacyCrypto: bridge })).toBe(bridge);
   });
 });

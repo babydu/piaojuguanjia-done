@@ -7,6 +7,10 @@ jest.mock('expo-crypto', () => ({
 }), { virtual: true });
 
 import JSZip from 'jszip';
+import { chacha20poly1305 } from '@noble/ciphers/chacha.js';
+import { pbkdf2 } from '@noble/hashes/pbkdf2.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { Base64 } from 'js-base64';
 import {
   BACKUP_STREAM_CHUNK_BYTES,
   BackupFileAdapter,
@@ -121,6 +125,10 @@ function plainBackup(zip: Uint8Array): Uint8Array {
 
 function uint32LE(value: number): Uint8Array {
   return new Uint8Array([value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff]);
+}
+
+function uint32BE(value: number): Uint8Array {
+  return new Uint8Array([(value >>> 24) & 0xff, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff]);
 }
 
 function concat(...parts: Uint8Array[]): Uint8Array {
@@ -274,6 +282,52 @@ describe('BackupStreamService', () => {
     for (const file of adapter.files.values()) expect(file.closed).toBe(true);
     for (const image of images) expect(adapter.files.get(`/source/${image.name}`)?.maxRead).toBeLessThanOrEqual(BACKUP_STREAM_CHUNK_BYTES);
     expect(adapter.files.get('/backup.tkb3')?.maxRead).toBeLessThanOrEqual(BACKUP_STREAM_CHUNK_BYTES + 16);
+  });
+
+  it('兼容无 saltEncoding 的 raw 盐历史流式备份', async () => {
+    const adapter = new MemoryAdapter();
+    const uri = '/legacy-raw-salt.tkb3';
+    const writer = await createBackupWriter(adapter, uri, PASSWORD);
+    await writer.addText('manifest.json', '{"format":3}');
+    await writer.addText('data.json', '{"legacy":"raw-salt"}');
+    await writer.closeAndVerify();
+
+    const modern = adapter.bytes(uri);
+    const oldHeader = { ...headerJson(modern) };
+    delete oldHeader.kdf.saltEncoding;
+    // 旧实现保留固定长度 header，并用空格填充 JSON 后的区域；认证覆盖的是实际 headerLength。
+    const oldJson = encoder.encode(JSON.stringify(oldHeader));
+    const paddedHeaderLength = headerLength(modern);
+    expect(oldJson.length).toBeLessThanOrEqual(paddedHeaderLength);
+    const oldHeaderBytes = new Uint8Array(paddedHeaderLength).fill(0x20);
+    oldHeaderBytes.set(oldJson);
+
+    const salt = Base64.toUint8Array(oldHeader.kdf.salt);
+    const iterations = oldHeader.kdf.iterations;
+    const key = pbkdf2(sha256, PASSWORD, salt, { c: iterations, dkLen: 32 });
+    const modernKey = pbkdf2(sha256, PASSWORD, encoder.encode(oldHeader.kdf.salt), { c: iterations, dkLen: 32 });
+    const aadPrefix = encoder.encode('ticketkeeper-backup:v3:');
+    const modernHeaderBytes = modern.subarray(8, 8 + paddedHeaderLength);
+    const frames: Uint8Array[] = [];
+    let position = 8 + paddedHeaderLength;
+    for (let index = 0; index < oldHeader.chunkCount + 1; index += 1) {
+      const prefix = modern.subarray(position, position + 20);
+      const ciphertextLength = view(modern).getUint32(position + 4, false);
+      const nonce = prefix.subarray(8, 20);
+      const ciphertext = modern.subarray(position + 20, position + 20 + ciphertextLength);
+      const modernAad = concat(aadPrefix, modernHeaderBytes, uint32BE(index));
+      const plaintext = chacha20poly1305(modernKey, nonce, modernAad).decrypt(ciphertext);
+      const aad = concat(aadPrefix, oldHeaderBytes, uint32BE(index));
+      const reencrypted = chacha20poly1305(key, nonce, aad).encrypt(plaintext);
+      frames.push(concat(uint32BE(index), uint32BE(reencrypted.length), nonce, reencrypted));
+      position += 20 + ciphertextLength;
+    }
+    expect(position).toBe(modern.length);
+    adapter.put(uri, concat(modern.subarray(0, 8), oldHeaderBytes, ...frames));
+
+    const reader = await openBackupFile(adapter, uri, PASSWORD);
+    await expect(reader.readText('data.json')).resolves.toBe('{"legacy":"raw-salt"}');
+    await reader.close();
   });
 
   it('无密码 roundtrip，写定长明文 header 且文件大小正好 header+ZIP', async () => {

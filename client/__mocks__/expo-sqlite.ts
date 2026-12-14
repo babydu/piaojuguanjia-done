@@ -28,6 +28,10 @@ class MockDatabase {
       this.rows.clear();
       return;
     }
+    if (source === 'DELETE FROM ticket_index WHERE id = ?') {
+      this.rows.delete(String(parameters[0]));
+      return;
+    }
     if (source.startsWith('INSERT INTO ticket_index') && failNextInsert) {
       failNextInsert = false;
       throw new Error('simulated SQLite insert failure');
@@ -48,6 +52,9 @@ class MockDatabase {
 
   async getAllAsync<T>(source: string): Promise<T[]> {
     if (this.closed) throw new Error('database is closed');
+    if (source.startsWith('SELECT id, position, payload')) {
+      return [...this.rows.entries()].map(([id, row]) => ({ id, ...row }) as T);
+    }
     if (source.startsWith('SELECT payload')) {
       return [...this.rows.values()]
         .sort((left, right) => left.position - right.position)

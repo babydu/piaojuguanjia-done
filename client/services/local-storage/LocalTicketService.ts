@@ -161,6 +161,10 @@ export class LocalTicketService {
   // 票据索引内存缓存：读操作直接命中缓存，写操作更新缓存后防抖合并落盘，
   // 避免每次增删改都全量读+全量写 index.json（批量操作 O(N²) 写放大）
   private ticketIndexCache: TicketIndex | null = null;
+  /** 非私密票据的正文搜索缓存；以 updatedAt 为版本，索引变更/切换账号时整体失效。 */
+  private ticketSearchCache = new Map<string, { updatedAt: string; haystack: string }>();
+  private ticketSearchCacheChars = 0;
+  private static readonly SEARCH_CACHE_MAX_CHARS = 4_000_000;
   private indexFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private indexWriteChain: Promise<void> = Promise.resolve();
   private static readonly INDEX_FLUSH_DEBOUNCE_MS = 150;
@@ -921,6 +925,7 @@ export class LocalTicketService {
     // 用户切换后设置与索引缓存必须失效，否则会读到上一用户的数据
     this.cachedSettings = null;
     this.ticketIndexCache = null;
+    this.clearTicketSearchCache();
     this.sqliteIndexDisabled = false;
     this.sqliteIndexFailureLogged = false;
     this.privateFlagRepairDone = false;
@@ -990,8 +995,9 @@ export class LocalTicketService {
       // 进程重启后隐私会话必然锁定，先清除上一进程可能遗留的明文图片/元数据缓存。
       await this.clearPrivateImageCache();
 
-      // 先恢复可能残留的索引写入中间态，再初始化索引文件
+      // 先恢复可能残留的索引写入中间态；主 JSON 与备份都损坏时再尝试 SQLite 快照。
       await this.recoverIndexFile();
+      await this.restoreCorruptIndexFromSqlite();
       await Promise.all([
         this.recoverAtomicFile(`${this.baseDir}/${COLLECTIONS_FILE}`),
         this.recoverAtomicFile(`${this.baseDir}/${TAGS_FILE}`),
@@ -1245,6 +1251,65 @@ export class LocalTicketService {
     return this.readTicketIndexRaw();
   }
 
+  private static isTicketIndexSnapshot(value: unknown): value is TicketIndex {
+    if (!value || typeof value !== 'object') return false;
+    const snapshot = value as Partial<TicketIndex>;
+    return Array.isArray(snapshot.tickets)
+      && snapshot.tickets.every(item => item && typeof item.id === 'string' && typeof item.title === 'string');
+  }
+
+  /**
+   * 仅在 index.json 已存在但无法解析时，使用最近一次成功写入的 SQLite 快照。
+   * 正常缺失/空库不读取旧副本；恢复项必须对应仍存在的票据目录，避免复活永久删除的数据。
+   */
+  private async restoreCorruptIndexFromSqlite(): Promise<void> {
+    if (Platform.OS === 'web' || this.sqliteIndexDisabled) return;
+    const indexPath = `${this.baseDir}/${TICKETS_DIR}/${INDEX_FILE}`;
+    const info = await FileSystem.getInfoAsync(indexPath);
+    if (!info.exists) return;
+
+    let content: string;
+    try {
+      content = await FileSystem.readAsStringAsync(indexPath);
+    } catch {
+      // IO 读取失败不等于 JSON 损坏，保留原错误语义，避免用旧快照掩盖存储故障。
+      return;
+    }
+    try {
+      JSON.parse(content);
+      return;
+    } catch {
+      // 只有解析失败才进入快照恢复。
+    }
+
+    try {
+      if (!this.sqliteIndexStore) this.sqliteIndexStore = new SqliteTicketIndexStore(this.baseDir);
+      const snapshot = await this.sqliteIndexStore.getAll();
+      if (!LocalTicketService.isTicketIndexSnapshot(snapshot)) {
+        throw new Error('SQLite 索引快照无效');
+      }
+      const ticketsDir = `${this.baseDir}/${TICKETS_DIR}`;
+      const entries = await FileSystem.readDirectoryAsync(ticketsDir);
+      const activeIds = new Set(entries.filter(id => !id.startsWith('.') && id !== INDEX_FILE));
+      const restored: TicketIndex = {
+        ...snapshot,
+        tickets: snapshot.tickets.filter(item => activeIds.has(item.id)),
+        lastUpdated: new Date().toISOString(),
+      };
+      // 保留原损坏文件供人工排查；原子写回会把它移动为 .bak，因此先复制到独立现场文件。
+      // 点开头的现场文件会被票据目录扫描忽略，避免被 reconciliation 当成异常票据。
+      const quarantinePath = `${this.baseDir}/${TICKETS_DIR}/.index-corrupt-${Date.now()}`;
+      await FileSystem.copyAsync({ from: indexPath, to: quarantinePath }).catch(() => undefined);
+      await this.writeJsonFile(indexPath, restored, true);
+      this.ticketIndexCache = restored;
+      console.warn('[LocalStorage] 已从 SQLite 快照恢复损坏的 JSON 索引');
+    } catch (error) {
+      this.sqliteIndexDisabled = true;
+      await this.closeSqliteIndexStore();
+      console.error('[LocalStorage] SQLite 索引恢复失败，保留损坏现场:', error);
+    }
+  }
+
   /**
    * 直接读取索引文件，不触发 ensureInitialized。
    * 优先命中内存缓存；仅用于初始化流程内部（reconcileTicketIndex/addToIndex），
@@ -1269,9 +1334,48 @@ export class LocalTicketService {
     return this.withMutation(() => this.updateTicketIndexInternal(index));
   }
 
+  private clearTicketSearchCache(): void {
+    this.ticketSearchCache.clear();
+    this.ticketSearchCacheChars = 0;
+  }
+
+  private cacheTicketSearchText(ticket: LocalTicket, haystack: string): string {
+    const previous = this.ticketSearchCache.get(ticket.id);
+    if (previous) this.ticketSearchCacheChars -= previous.haystack.length;
+    this.ticketSearchCache.set(ticket.id, { updatedAt: ticket.updatedAt, haystack });
+    this.ticketSearchCacheChars += haystack.length;
+    while (this.ticketSearchCacheChars > LocalTicketService.SEARCH_CACHE_MAX_CHARS && this.ticketSearchCache.size > 0) {
+      const oldestKey = this.ticketSearchCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.ticketSearchCache.get(oldestKey);
+      if (oldest) this.ticketSearchCacheChars -= oldest.haystack.length;
+      this.ticketSearchCache.delete(oldestKey);
+    }
+    return haystack;
+  }
+
+  private async getTicketSearchData(
+    item: TicketIndexItem,
+  ): Promise<{ haystack: string; ticket?: LocalTicket } | null> {
+    const cached = this.ticketSearchCache.get(item.id);
+    if (cached && cached.updatedAt === item.updatedAt) return { haystack: cached.haystack };
+    const ticket = await this.getTicketInternal(item.id);
+    if (!ticket) return null;
+    const haystack = [
+      ticket.summary,
+      ticket.notes,
+      ticket.location,
+      ticket.ocrText,
+      ...ticket.tags,
+    ].filter(Boolean).join('\n').toLowerCase();
+    this.cacheTicketSearchText(ticket, haystack);
+    return { haystack, ticket };
+  }
+
   private async updateTicketIndexInternal(index: TicketIndex): Promise<void> {
     index.lastUpdated = new Date().toISOString();
     this.ticketIndexCache = index;
+    this.clearTicketSearchCache();
     this.scheduleIndexFlush();
   }
 
@@ -1778,11 +1882,11 @@ export class LocalTicketService {
           `${this.baseDir}/${COLLECTIONS_FILE}`,
           DEFAULT_COLLECTIONS_DATA,
         );
-        // 合集名称以合集表为准，避免重命名/删除后票据元数据残留旧名称。
-        resolvedTicket = {
-          ...resolvedTicket,
-          collectionName: collections.collections.find(item => item.id === resolvedTicket.collectionId)?.name,
-        };
+        // 合集以合集表为准：重命名同步名称；合集已删除时清除悬空关联。
+        const collection = collections.collections.find(item => item.id === resolvedTicket.collectionId);
+        resolvedTicket = collection
+          ? { ...resolvedTicket, collectionName: collection.name }
+          : { ...resolvedTicket, collectionId: undefined, collectionName: undefined };
       } else {
         resolvedTicket = { ...resolvedTicket, collectionName: undefined };
       }
@@ -2545,24 +2649,42 @@ export class LocalTicketService {
     const collectionsPath = `${this.baseDir}/${COLLECTIONS_FILE}`;
     const data = await this.readJsonFile<LocalCollectionsData>(collectionsPath, DEFAULT_COLLECTIONS_DATA);
 
-    const index = data.collections.findIndex(c => c.id === collectionId);
-    if (index < 0) {
+    const collectionIndex = data.collections.findIndex(c => c.id === collectionId);
+    if (collectionIndex < 0) {
       return false;
     }
 
-    data.collections.splice(index, 1);
+    data.collections.splice(collectionIndex, 1);
     data.lastUpdated = new Date().toISOString();
     await this.writeJsonFile(collectionsPath, data);
 
-    for (const indexItem of (await this.getTicketIndexInternal()).tickets) {
-      const ticket = await this.getTicketInternal(indexItem.id);
-      if (ticket?.collectionId !== collectionId) continue;
+    const ticketIndex = await this.getTicketIndexInternal();
+    const now = new Date().toISOString();
+    const privacyUnlocked = isPrivacySessionUnlocked();
+    let indexChanged = false;
+    for (const [position, indexItem] of ticketIndex.tickets.entries()) {
+      // 索引无需解密即可解绑；私密占位项本身不含合集字段，公共索引可在这里直接清理。
+      if (indexItem.collectionId === collectionId) {
+        indexItem.collectionId = undefined;
+        indexItem.collectionName = undefined;
+        indexItem.updatedAt = now;
+        indexChanged = true;
+      }
+      if (indexItem.isPrivate && !privacyUnlocked) continue;
+      // 必须读原始元数据：getTicketInternal 会因合集表已删除而提前清空关联，
+      // 导致这里无法判断是否需要把解绑结果写回票据文件。
+      const ticket = await this.readTicketMetadata(`${this.baseDir}/${TICKETS_DIR}/${indexItem.id}`);
+      if (!ticket || ticket.collectionId !== collectionId) continue;
       ticket.collectionId = undefined;
       ticket.collectionName = undefined;
-      ticket.updatedAt = new Date().toISOString();
+      ticket.updatedAt = now;
       await this.writeTicketMetadata(`${this.baseDir}/${TICKETS_DIR}/${ticket.id}`, ticket);
-      await this.addToIndex(ticket);
+      if (!indexItem.isPrivate) {
+        ticketIndex.tickets[position] = this.createTicketIndexItem(ticket);
+        indexChanged = true;
+      }
     }
+    if (indexChanged) await this.updateTicketIndexInternal(ticketIndex);
     await this.flushTicketIndexInternal();
 
     return true;
@@ -2913,39 +3035,55 @@ export class LocalTicketService {
       ? index.tickets
       : index.tickets.filter(item => item.isPrivate === false);
 
-    for (const item of candidates) {
-      // 标题和索引内的标签名可直接命中，避免为常见关键词逐张读取票据元数据文件。
+    const matched = new Array<TicketIndexItem | null>(candidates.length).fill(null);
+    const inspect = async (item: TicketIndexItem, candidateIndex: number): Promise<void> => {
+      // 标题和索引内的标签名可直接命中，避免为常见关键词读取票据元数据。
       const indexedHit = item.title.toLowerCase().includes(keywordLower)
         || (item.tagRefs ?? []).some(ref => ref.name.toLowerCase().includes(keywordLower));
 
-      if (indexedHit) {
-        if (!item.isPrivate) {
-          results.push(item);
-          continue;
-        }
-        // 私密票据的索引项可能是待补全占位，命中后仍以密文元数据为准。
+      if (indexedHit && !item.isPrivate) {
+        matched[candidateIndex] = item;
+        return;
+      }
+
+      // 私密票据不缓存正文，且命中索引后仍以解密元数据为准。
+      if (item.isPrivate) {
         const privateTicket = await this.getTicketInternal(item.id);
-        if (privateTicket) results.push(this.createTicketIndexItem(privateTicket, true));
-        continue;
-      }
-
-      // 检查完整票据数据
-      const ticket = await this.getTicketInternal(item.id);
-      if (ticket) {
-        const searchFields = [
-          ticket.summary,
-          ticket.notes,
-          ticket.location,
-          ticket.ocrText,
-          ...ticket.tags,
-        ].filter(Boolean);
-
-        if (searchFields.some(field =>
-          field!.toLowerCase().includes(keywordLower)
-        )) {
-          results.push(this.createTicketIndexItem(ticket, true));
+        if (!privateTicket) return;
+        if (!indexedHit) {
+          const searchFields = [
+            privateTicket.summary,
+            privateTicket.notes,
+            privateTicket.location,
+            privateTicket.ocrText,
+            ...privateTicket.tags,
+          ].filter(Boolean);
+          if (!searchFields.some(field => field!.toLowerCase().includes(keywordLower))) return;
         }
+        matched[candidateIndex] = this.createTicketIndexItem(privateTicket, true);
+        return;
       }
+
+      const data = await this.getTicketSearchData(item);
+      if (data?.haystack.includes(keywordLower)) {
+        matched[candidateIndex] = data.ticket
+          ? this.createTicketIndexItem(data.ticket, true)
+          : item;
+      }
+    };
+
+    // 有界并发读取，避免上千张票串行 IO；同时防止一次性打开全部文件造成内存峰值。
+    let nextIndex = 0;
+    const workerCount = Math.min(6, candidates.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (nextIndex < candidates.length) {
+        const candidateIndex = nextIndex++;
+        const item = candidates[candidateIndex];
+        await inspect(item, candidateIndex);
+      }
+    }));
+    for (const item of matched) {
+      if (item) results.push(item);
     }
 
     return results;
@@ -3099,6 +3237,7 @@ export class LocalTicketService {
     this.initialized = false;
     this.cachedSettings = null;
     this.ticketIndexCache = null;
+    this.clearTicketSearchCache();
     await this.initialize();
     
     console.log('[LocalStorage] 已清空所有数据');
