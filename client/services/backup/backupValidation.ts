@@ -1,8 +1,9 @@
-import type { LocalCollection, LocalTag, LocalTicket } from '@/services/local-storage';
+import type { LocalCollection, LocalSettings, LocalTag, LocalTicket, TicketFieldDefinition } from '@/services/local-storage';
 import {
   MAX_BACKUP_IMAGES,
   MAX_BACKUP_TICKETS,
 } from './BackupRestoreValidation';
+import { readBackupFieldDefinitions } from './backupFields';
 
 export const BACKUP_VERSION = 2;
 export const MAX_BACKUP_COLLECTIONS = 10_000;
@@ -20,10 +21,18 @@ export interface BackupManifest {
   backupTimeRange: string;
 }
 
+/** 备份只携带可迁移偏好；不得加入 WebDAV 凭据、LLM 密钥等敏感配置。 */
+export type BackupSettings = Pick<Partial<LocalSettings>, 'ticketFieldDefinitions'> & {
+  ticketFieldDefinitions?: TicketFieldDefinition[];
+};
+
 export interface BackupData {
   tickets: LocalTicket[];
   collections: LocalCollection[];
   tags: LocalTag[];
+  /** 可选以兼容 version 2 的旧备份；与 settings.ticketFieldDefinitions 等价。 */
+  fieldDefinitions?: TicketFieldDefinition[];
+  settings?: BackupSettings;
 }
 
 /** 仅接受合法且不晚于当前时间的 ISO 时间，未来时间视为伪造。 */
@@ -94,6 +103,21 @@ export function validateBackup(
   if (typedData.tags.some(tag => !tag || typeof tag.name !== 'string' || !tag.name.trim() || tag.name.length > 200)) {
     throw new Error('备份包含无效标签');
   }
+
+  // 新增设置键全部可选：旧备份缺键照常恢复，新备份的畸形定义在恢复边界逐条清洗。
+  if (typedData.fieldDefinitions !== undefined && !Array.isArray(typedData.fieldDefinitions)) {
+    throw new Error('备份字段定义结构无效');
+  }
+  if (typedData.settings !== undefined && (!typedData.settings || typeof typedData.settings !== 'object' || Array.isArray(typedData.settings))) {
+    throw new Error('备份设置结构无效');
+  }
+  const rawSettings = typedData.settings as Record<string, unknown> | undefined;
+  if (rawSettings?.ticketFieldDefinitions !== undefined && !Array.isArray(rawSettings.ticketFieldDefinitions)) {
+    throw new Error('备份字段定义结构无效');
+  }
+  // 即使其他调用方直接传入未知对象，也在这里执行一次有界扫描；不把清洗结果伪装成原对象。
+  readBackupFieldDefinitions(data);
+
   const imageCount = typedData.tickets.reduce((total, ticket) => total + ticket.images.length, 0);
   if (imageCount !== typedManifest.imageCount) {
     throw new Error('备份图片数量与清单不一致');

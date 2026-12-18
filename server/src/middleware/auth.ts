@@ -1,5 +1,7 @@
 import { type Request, type Response, type NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
+import type { PostgresClient } from '../storage/database/postgres-client.js';
+import type { UserPreferences } from '../services/user-preferences.js';
 
 const defaultSecret = 'ticketkeeper-jwt-secret-key-change-in-production';
 
@@ -96,7 +98,7 @@ declare global {
   namespace Express {
     interface Request {
       userId?: string;
-      userPreferences?: any; // 用户偏好设置缓存，避免重复查询
+      userPreferences?: UserPreferences; // 用户偏好设置缓存，避免重复查询
     }
   }
 }
@@ -191,26 +193,32 @@ export function getAuthenticatedUserId(req: Request): string {
  * @param client 数据库客户端
  * @returns 用户偏好设置对象
  */
-export async function getUserPreferences(req: Request, client: any): Promise<any> {
+export async function getUserPreferences(
+  req: Request,
+  client: PostgresClient,
+): Promise<UserPreferences> {
   // 如果已经缓存，直接返回
   if (req.userPreferences) {
     return req.userPreferences;
   }
-  
+
   const userId = getAuthenticatedUserId(req);
-  
-  // 查询用户偏好设置
+
+  // 查询用户偏好设置；异常或缺失数据按未授权的安全默认值处理。
   const { data: userData } = await client
-    .from("users")
+    .from<{ preferences?: unknown }>("users")
     .select("preferences")
     .eq("id", userId)
     .single();
-  
-  const preferences = (userData?.preferences as any) || {};
-  
+
+  const stored = !Array.isArray(userData) ? userData?.preferences : undefined;
+  const preferences: UserPreferences = typeof stored === 'object' && stored !== null && !Array.isArray(stored)
+    ? Object.fromEntries(Object.entries(stored))
+    : {};
+
   // 缓存到请求对象
   req.userPreferences = preferences;
-  
+
   return preferences;
 }
 /**

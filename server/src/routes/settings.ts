@@ -7,6 +7,7 @@ import { mergeUserPreferences } from "../services/user-preferences.js";
 import { authMiddleware, getAuthenticatedUserId } from "../middleware/auth.js";
 import { passwordResetLimiter, privacyPasswordLimiter, verificationCodeLimiter } from "../middleware/rate-limit.js";
 import { issuePrivacyAccessToken } from "../services/privacy-access.js";
+import { parseFieldDefinitions, TicketFieldValidationError } from "../services/ticket-fields.js";
 import crypto from "crypto";
 import { logger, maskPhone } from "../utils/logger.js";
 
@@ -18,6 +19,7 @@ const preferencesSchema = z.object({
   allowPrivateCloudStorage: z.boolean().optional(),
   aiServiceEnabled: z.boolean().optional(),
   theme: z.string().trim().max(32).optional(),
+  ticketFieldDefinitions: z.unknown().optional(),
 });
 
 // 加密函数（用于隐私箱密码）- 使用 PBKDF2 算法增强安全性
@@ -143,7 +145,19 @@ router.put("/preferences", authMiddleware, async (req: Request, res: Response) =
     const userId = getAuthenticatedUserId(req);
     const parsed = preferencesSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "偏好设置参数无效" });
-    const { ocrMode, cloudBackup, cloudOcrEnabled, allowPrivateCloudStorage, aiServiceEnabled, theme } = parsed.data;
+    const { ocrMode, cloudBackup, cloudOcrEnabled, allowPrivateCloudStorage, aiServiceEnabled, theme, ticketFieldDefinitions } = parsed.data;
+    let normalizedFieldDefinitions;
+    try {
+      normalizedFieldDefinitions = ticketFieldDefinitions !== undefined
+        ? parseFieldDefinitions(ticketFieldDefinitions)
+        : undefined;
+    } catch (error) {
+      if (error instanceof TicketFieldValidationError) {
+        res.status(400).json({ error: error.message });
+        return;
+      }
+      throw error;
+    }
 
     const newPreferences = await mergeUserPreferences(userId, {
       ...(ocrMode && { ocrMode }),
@@ -152,6 +166,7 @@ router.put("/preferences", authMiddleware, async (req: Request, res: Response) =
       ...(allowPrivateCloudStorage !== undefined && { allowPrivateCloudStorage }),
       ...(aiServiceEnabled !== undefined && { aiServiceEnabled }),
       ...(theme && { theme }),
+      ...(normalizedFieldDefinitions !== undefined && { ticketFieldDefinitions: normalizedFieldDefinitions }),
     });
 
     res.json({ success: true, preferences: newPreferences });
@@ -171,7 +186,19 @@ router.put("/", authMiddleware, async (req: Request, res: Response) => {
     const userId = getAuthenticatedUserId(req);
     const parsed = preferencesSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "偏好设置参数无效" });
-    const { ocrMode, cloudBackup, cloudOcrEnabled, allowPrivateCloudStorage, aiServiceEnabled, theme } = parsed.data;
+    const { ocrMode, cloudBackup, cloudOcrEnabled, allowPrivateCloudStorage, aiServiceEnabled, theme, ticketFieldDefinitions } = parsed.data;
+    let normalizedFieldDefinitions;
+    try {
+      normalizedFieldDefinitions = ticketFieldDefinitions !== undefined
+        ? parseFieldDefinitions(ticketFieldDefinitions)
+        : undefined;
+    } catch (error) {
+      if (error instanceof TicketFieldValidationError) {
+        res.status(400).json({ error: error.message });
+        return;
+      }
+      throw error;
+    }
 
     const newPreferences = await mergeUserPreferences(userId, {
       ...(ocrMode && { ocrMode }),
@@ -180,6 +207,7 @@ router.put("/", authMiddleware, async (req: Request, res: Response) => {
       ...(allowPrivateCloudStorage !== undefined && { allowPrivateCloudStorage }),
       ...(aiServiceEnabled !== undefined && { aiServiceEnabled }),
       ...(theme && { theme }),
+      ...(normalizedFieldDefinitions !== undefined && { ticketFieldDefinitions: normalizedFieldDefinitions }),
     });
 
     res.json({ success: true, preferences: newPreferences });

@@ -335,6 +335,44 @@ describe('LocalTicketService 数据恢复故障注入', () => {
     expect(mockDirs.has(stagingRoot)).toBe(false);
   });
 
+  it('只更新币种时保留并重算金额，清空金额时同时移除币种', async () => {
+    const service = createService();
+    const created = await service.createTicket({
+      title: '金额更新',
+      amount: '12.00',
+      currency: 'CNY',
+    }, []);
+
+    const currencyUpdated = await service.updateTicket(created.id, { currency: 'USD' });
+    expect(currencyUpdated).toMatchObject({ amount: '12.00', currency: 'USD' });
+
+    const cleared = await service.updateTicket(created.id, { amount: null });
+    expect(cleared).not.toBeNull();
+    expect(cleared).not.toHaveProperty('amount');
+    expect(cleared).not.toHaveProperty('currency');
+    expect(readJson(`${root}/tickets/${created.id}/meta.json`)).not.toHaveProperty('amount');
+    expect(readJson(`${root}/tickets/${created.id}/meta.json`)).not.toHaveProperty('currency');
+  });
+
+  it('字段改名后搜索缓存立即使用新名称，旧名称不再命中', async () => {
+    const service = createService();
+    const now = '2026-01-01T00:00:00.000Z';
+    await service.updateSettings({
+      ticketFieldDefinitions: [{ id: 'merchant', name: '商户', type: 'text', enabled: true, sortOrder: 0, createdAt: now, updatedAt: now }],
+    });
+    const created = await service.createTicket({
+      title: '搜索缓存票据',
+      customFields: { merchant: '测试值' },
+    }, []);
+
+    expect(await service.searchTickets('商户')).toHaveLength(1);
+    await service.updateSettings({
+      ticketFieldDefinitions: [{ id: 'merchant', name: '销售方', type: 'text', enabled: true, sortOrder: 0, createdAt: now, updatedAt: now }],
+    });
+    expect(await service.searchTickets('销售方')).toHaveLength(1);
+    expect((await service.searchTickets('商户')).filter(item => item.id === created.id)).toHaveLength(0);
+  });
+
   it('主索引 JSON 损坏时从 SQLite 恢复，过滤已不存在目录并保留点开头现场文件', async () => {
     const original = createService();
     const ticket = await original.createTicket({ title: '仍存在的票据', isPrivate: false }, []);

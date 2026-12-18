@@ -1,0 +1,142 @@
+/**
+ * 票据搜索服务。
+ * 负责关键词搜索的有界并发编排，并缓存非私密票据的正文搜索文本。
+ * 缓存以 updatedAt 为版本，索引变更、字段定义变更或切换账号时由宿主整体失效。
+ */
+
+import { isPrivacySessionUnlocked } from '@/services/security/PrivacySession';
+import { type TicketFieldDefinition } from '@/services/ticket-fields/ticketFields';
+
+import { type LocalSettings, type LocalTicket, type TicketIndex, type TicketIndexItem } from './types';
+import { buildTicketSearchHaystack, createTicketIndexItem } from './ticketIndexMapping';
+
+/** 正文搜索缓存上限，超出后按插入顺序淘汰最早的票据。 */
+const SEARCH_CACHE_MAX_CHARS = 4_000_000;
+/** 有界并发读取数：避免上千张票串行 IO，也防止一次性打开全部文件造成内存峰值。 */
+const SEARCH_WORKER_COUNT = 6;
+
+export interface TicketSearchServiceOptions {
+  ensureInitialized: () => Promise<void>;
+  getSettings: () => Promise<LocalSettings>;
+  getIndex: () => Promise<TicketIndex>;
+  loadTicket: (ticketId: string) => Promise<LocalTicket | null>;
+}
+
+export class TicketSearchService {
+  private readonly cache = new Map<string, { updatedAt: string; haystack: string }>();
+  private cacheChars = 0;
+  private readonly options: TicketSearchServiceOptions;
+
+  constructor(options: TicketSearchServiceOptions) {
+    this.options = options;
+  }
+
+  clear(): void {
+    this.cache.clear();
+    this.cacheChars = 0;
+  }
+
+  /** 写入/更新某张票据的正文搜索文本，并按容量上限淘汰最早条目。 */
+  cacheHaystack(ticket: LocalTicket, haystack: string): string {
+    const previous = this.cache.get(ticket.id);
+    if (previous) this.cacheChars -= previous.haystack.length;
+    this.cache.set(ticket.id, { updatedAt: ticket.updatedAt, haystack });
+    this.cacheChars += haystack.length;
+    while (this.cacheChars > SEARCH_CACHE_MAX_CHARS && this.cache.size > 0) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.cache.get(oldestKey);
+      if (oldest) this.cacheChars -= oldest.haystack.length;
+      this.cache.delete(oldestKey);
+    }
+    return haystack;
+  }
+
+  /** 索引项的正文搜索文本：命中缓存直接返回，否则读取元数据后回填。 */
+  async getSearchData(
+    item: TicketIndexItem,
+    definitions: readonly TicketFieldDefinition[],
+  ): Promise<{ haystack: string; ticket?: LocalTicket } | null> {
+    const cached = this.cache.get(item.id);
+    if (cached && cached.updatedAt === item.updatedAt) return { haystack: cached.haystack };
+    const ticket = await this.options.loadTicket(item.id);
+    if (!ticket) return null;
+    const haystack = buildTicketSearchHaystack(ticket, definitions);
+    this.cacheHaystack(ticket, haystack);
+    return { haystack, ticket };
+  }
+
+  async search(keyword: string): Promise<TicketIndexItem[]> {
+    await this.options.ensureInitialized();
+
+    const keywordLower = keyword.trim().toLowerCase();
+    if (!keywordLower) return [];
+
+    // 字段名只影响扩展关键词；设置损坏时仍保留原有标题/OCR/标签搜索能力。
+    const settings = await this.options.getSettings().catch(() => null);
+    const fieldDefinitions = settings?.ticketFieldDefinitions ?? [];
+    const index = await this.options.getIndex();
+    const results: TicketIndexItem[] = [];
+
+    // 隐私箱锁定态下，私密票据的标题与内容均不参与搜索，避免泄露存在性
+    const privacyUnlocked = isPrivacySessionUnlocked();
+    const candidates = privacyUnlocked
+      ? index.tickets
+      : index.tickets.filter(item => item.isPrivate === false);
+
+    const matched = new Array<TicketIndexItem | null>(candidates.length).fill(null);
+    const inspect = async (item: TicketIndexItem, candidateIndex: number): Promise<void> => {
+      // 标题和索引内的标签名可直接命中，避免为常见关键词读取票据元数据。
+      const indexedHit = item.title.toLowerCase().includes(keywordLower)
+        || (item.tagRefs ?? []).some(ref => ref.name.toLowerCase().includes(keywordLower));
+
+      if (indexedHit && !item.isPrivate) {
+        matched[candidateIndex] = item;
+        return;
+      }
+
+      // 私密票据不缓存正文，且命中索引后仍以解密元数据为准。
+      if (item.isPrivate) {
+        const privateTicket = await this.options.loadTicket(item.id);
+        if (!privateTicket) return;
+        if (!indexedHit) {
+          const haystack = buildTicketSearchHaystack(privateTicket, fieldDefinitions);
+          if (!haystack.includes(keywordLower)) return;
+        }
+        matched[candidateIndex] = createTicketIndexItem(privateTicket, true);
+        return;
+      }
+
+      const data = await this.getSearchData(item, fieldDefinitions);
+      if (data?.haystack.includes(keywordLower)) {
+        matched[candidateIndex] = data.ticket
+          ? createTicketIndexItem(data.ticket, true)
+          : item;
+      }
+    };
+
+    let nextIndex = 0;
+    const failures: unknown[] = [];
+    const workerCount = Math.min(SEARCH_WORKER_COUNT, candidates.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      // 失败后不再派发新候选，但每个 worker 都必须等当前 inspect 结束。
+      // 否则 Promise.all 提前 reject 会让外层读屏障在其余 IO 仍在途时释放。
+      while (nextIndex < candidates.length && failures.length === 0) {
+        const candidateIndex = nextIndex++;
+        const item = candidates[candidateIndex];
+        try {
+          await inspect(item, candidateIndex);
+        } catch (error) {
+          failures.push(error);
+          return;
+        }
+      }
+    }));
+    if (failures.length > 0) throw failures[0];
+    for (const item of matched) {
+      if (item) results.push(item);
+    }
+
+    return results;
+  }
+}

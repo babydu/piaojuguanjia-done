@@ -1,41 +1,41 @@
 import { useI18n } from '@/contexts/I18nProvider';
-import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef, useReducer } from 'react';
 import {
   ScrollView,
   TouchableOpacity,
   View,
-  TextInput,
   ActivityIndicator,
-  Modal,
-  Pressable,
-  FlatList,
   Keyboard,
-  Platform,
   BackHandler,
 } from 'react-native';
 import { FontAwesome6 } from '@expo/vector-icons';
 import Toast from 'react-native-toast-message';
-import DateTimePickerModal from 'react-native-modal-datetime-picker';
 import { useTheme } from '@/hooks/useTheme';
 import { Screen } from '@/components/Screen';
 import { ThemedText } from '@/components/ThemedText';
 import { useSafeRouter } from '@/hooks/useSafeRouter';
-import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
 import * as FileSystem from 'expo-file-system/legacy';
-import { Spacing, BorderRadius } from '@/constants/theme';
-import { COMMON_TAGS, getPresetTagLabel } from '@/constants/tags';
 import { ImageEditorModal } from '@/components/ImageEditor';
 import { ConfirmDialog } from '@/components/ui';
+import { TicketImageSection } from './TicketImageSection';
+import { TicketBasicInfoSection, TicketDatePickers } from './TicketBasicInfoSection';
+import { TicketTagsSection } from './TicketTagsSection';
+import { TicketCollectionSection } from './TicketCollectionSection';
 import { unifiedStorageService, type UserLlmConfig } from '@/services/local-storage';
+import type { TicketFieldDefinition } from '@/services/ticket-fields/ticketFields';
 import { createStyles } from './styles';
-import { getLlmEndpointHost, recognizeTicketWithCloudVision } from '@/services/ai/CloudTicketRecognitionService';
+import {
+  createInitialTicketFormState,
+  ticketFormReducer,
+  validateStructuredTicketFields,
+  type TicketFormUpdate,
+  type ValidatedTicketStructuredFields,
+} from './ticketFormReducer';
 import { requestLlmTicketOrganization } from '@/services/ai/UserAiService';
-import { recognizeLocalOcrText } from '@/services/ai/LocalOcrService';
-import { suggestTagsFromText } from '@/services/ai/LocalTagSuggester';
 import { getPrivacyPasswordStatus } from '@/services/security/PrivacyPasswordService';
-import { parseLocalDate } from '@/utils/dateParser';
+import { useTicketOcr } from './hooks/useTicketOcr';
 
 interface Collection {
   id: string;
@@ -46,96 +46,6 @@ interface Tag {
   id: string;
   name: string;
 }
-
-interface OcrResult {
-  text: string;
-  ticketType: string;
-  suggestedTitle: string;  // AI提炼的标题
-  summary: string;  // AI生成的票据简介
-  suggestedTags: string[];
-  keyInfo: {
-    title?: string;
-    date?: string;
-    location?: string;
-    amount?: string;
-    number?: string;
-  };
-}
-
-// OCR识别超时时间（毫秒）
-const OCR_TIMEOUT = 40000; // 40秒
-
-// 常用标签推荐
-
-/**
- * 解析OCR识别出的日期字符串，返回Date对象
- * 支持多种日期格式：
- * - YYYY年MM月DD日
- * - YYYY-MM-DD
- * - YYYY/MM/DD
- * - MM月DD日（默认当年）
- * - 其他常见格式
- */
-const createStrictLocalDate = (year: number, month: number, day: number): Date | null => {
-  const date = new Date(year, month - 1, day);
-  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
-    return null;
-  }
-  return date;
-};
-
-const parseDateFromOcr = (dateStr: string): Date | null => {
-  if (!dateStr || typeof dateStr !== 'string') return null;
-
-  const str = dateStr.trim();
-
-  // 匹配 YYYY年MM月DD日 格式
-  const chineseFormat = str.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日?/);
-  if (chineseFormat) {
-    const year = parseInt(chineseFormat[1], 10);
-    const month = parseInt(chineseFormat[2], 10);
-    const day = parseInt(chineseFormat[3], 10);
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return createStrictLocalDate(year, month, day);
-    }
-  }
-
-  // 匹配 YYYY-MM-DD 或 YYYY/MM/DD 格式
-  const isoFormat = str.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
-  if (isoFormat) {
-    const year = parseInt(isoFormat[1], 10);
-    const month = parseInt(isoFormat[2], 10);
-    const day = parseInt(isoFormat[3], 10);
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return createStrictLocalDate(year, month, day);
-    }
-  }
-
-  // 匹配 MM月DD日 格式（默认当年）
-  const shortChineseFormat = str.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*日?/);
-  if (shortChineseFormat) {
-    const currentYear = new Date().getFullYear();
-    const month = parseInt(shortChineseFormat[1], 10);
-    const day = parseInt(shortChineseFormat[2], 10);
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return createStrictLocalDate(currentYear, month, day);
-    }
-  }
-
-  // 匹配 MM-DD 或 MM/DD 格式（默认当年）
-  const shortFormat = str.match(/^(\d{1,2})[-/](\d{1,2})$/);
-  if (shortFormat) {
-    const currentYear = new Date().getFullYear();
-    const month = parseInt(shortFormat[1], 10);
-    const day = parseInt(shortFormat[2], 10);
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return createStrictLocalDate(currentYear, month, day);
-    }
-  }
-
-  // 仅接受严格的本地日期格式，避免 ISO 日期被按 UTC 解析后偏移一天。
-  return parseLocalDate(str);
-};
 
 export default function TicketUploadScreen() {
   const { t } = useI18n();
@@ -150,18 +60,41 @@ export default function TicketUploadScreen() {
   const [aiServiceEnabled, setAiServiceEnabled] = useState(true); // AI服务开关（默认开启）
   const [llmConfig, setLlmConfig] = useState<UserLlmConfig | null>(null);
 
-  // 表单
-  const [title, setTitle] = useState('');
-  const [summary, setSummary] = useState('');  // 票据简介（AI生成）
-  const [ticketDate, setTicketDate] = useState<Date | null>(null);
-  const [expiryDate, setExpiryDate] = useState<Date | null>(null);
-  const [location, setLocation] = useState('');
-  const [notes, setNotes] = useState('');
-  const [ocrText, setOcrText] = useState<string | null>(null);
-  const [tagNames, setTagNames] = useState<string[]>([]);
-  const [tagInput, setTagInput] = useState('');
-  const [collectionId, setCollectionId] = useState<string | null>(null);
-  const [isPrivate, setIsPrivate] = useState(false); // 隐私票据开关
+  // 基础票据表单统一由纯 reducer 更新；图片、识别流程和弹窗仍保留独立状态。
+  const [form, dispatchForm] = useReducer(ticketFormReducer, undefined, () => createInitialTicketFormState());
+  const {
+    title,
+    summary,
+    ticketDate,
+    expiryDate,
+    location,
+    notes,
+    ocrText,
+    tagNames,
+    tagInput,
+    collectionId,
+    isPrivate,
+    amount,
+    currency,
+    customValues,
+  } = form;
+  const updateForm = useCallback((patch: TicketFormUpdate) => {
+    dispatchForm({ type: 'update', patch });
+  }, []);
+  const setTitle = useCallback((value: string) => updateForm({ title: value }), [updateForm]);
+  const setSummary = useCallback((value: string) => updateForm({ summary: value }), [updateForm]);
+  const setLocation = useCallback((value: string) => updateForm({ location: value }), [updateForm]);
+  const setNotes = useCallback((value: string) => updateForm({ notes: value }), [updateForm]);
+  const setOcrText = useCallback((value: string | null) => updateForm({ ocrText: value }), [updateForm]);
+  const setTagNames = useCallback((value: string[] | ((current: string[]) => string[])) => {
+    updateForm(current => ({
+      tagNames: typeof value === 'function' ? value(current.tagNames) : value,
+    }));
+  }, [updateForm]);
+  const setTagInput = useCallback((value: string) => updateForm({ tagInput: value }), [updateForm]);
+  const setCollectionId = useCallback((value: string | null) => updateForm({ collectionId: value }), [updateForm]);
+  const setIsPrivate = useCallback((value: boolean) => updateForm({ isPrivate: value }), [updateForm]);
+  const [fieldDefinitions, setFieldDefinitions] = useState<TicketFieldDefinition[]>([]);
   const isPrivateRef = useRef(isPrivate);
 
   // 合集列表
@@ -194,25 +127,14 @@ export default function TicketUploadScreen() {
   // 状态
   const [isSubmitting, setIsSubmitting] = useState(false);
   const isSubmittingRef = useRef(false);
-  const [isOcrLoading, setIsOcrLoading] = useState(false);
-  const [isCloudRecognition, setIsCloudRecognition] = useState(false);
-  const [isConfirmingVision, setIsConfirmingVision] = useState(false);
-  const [visionConfirm, setVisionConfirm] = useState<{ config: UserLlmConfig; images: string[]; host: string } | null>(null);
   const [leaveConfirmVisible, setLeaveConfirmVisible] = useState(false);
-  const visionConfirmationPendingRef = useRef(false);
   const [isOrganizing, setIsOrganizing] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
-  const recognitionRunRef = useRef(0);
-  const activeRecognitionAbortRef = useRef<AbortController | null>(null);
   const organizeAbortRef = useRef<AbortController | null>(null);
 
   // 设备ID（用于云端存储过滤）
   const [deviceId, setDeviceId] = useState<string | null>(null);
 
-  // 当前OCR识别进度
-  const [ocrProgress, setOcrProgress] = useState({ current: 0, total: 0 });
-  // 是否已尝试过OCR识别
-  const [hasOcrAttempted, setHasOcrAttempted] = useState(false);
   // 仅跟踪本次在编辑器中生成的缓存图；图库原图/外部 URI 不得删除。
   const generatedDraftImagesRef = useRef<Set<string>>(new Set());
   const cleanupGeneratedDraftImages = useCallback((uris?: Iterable<string>) => {
@@ -226,6 +148,35 @@ export default function TicketUploadScreen() {
   }, []);
   // AI推荐的标签（待选中状态，需要用户点击添加）
   const [suggestedTags, setSuggestedTags] = useState<string[]>([]);
+
+  // 识别协调：本地 OCR、云端多模态确认、重试与进度均由 hook 管理
+  const {
+    isOcrLoading,
+    isCloudRecognition,
+    isConfirmingVision,
+    visionConfirm,
+    ocrProgress,
+    hasOcrAttempted,
+    isRecognitionBusy,
+    handleOcrStart,
+    handleOcrRecognize,
+    handleOcrRetry,
+    closeVisionConfirmation,
+    confirmVisionRecognition,
+  } = useTicketOcr({
+    images,
+    llmConfig,
+    isPrivateRef,
+    organizeAbortRef,
+    collections,
+    existingTagNames: existingTags.map(item => item.name),
+    tagNames,
+    suggestedTags,
+    setSuggestedTags,
+    draft: { title, summary, location, notes, ocrText },
+    dispatchForm,
+    setOcrText,
+  });
 
   // 初始化统一存储服务
   useEffect(() => {
@@ -259,6 +210,7 @@ export default function TicketUploadScreen() {
       const settings = await unifiedStorageService.getSettings();
       setAiServiceEnabled(settings.aiServiceEnabled !== false);
       setLlmConfig(settings.llm ?? null);
+      setFieldDefinitions(settings.ticketFieldDefinitions ?? []);
       // 本地优先版的云端备份由 WebDAV 设置独立管理。
     } catch (error) {
       console.error('加载用户设置失败:', error);
@@ -273,16 +225,13 @@ export default function TicketUploadScreen() {
 
   useEffect(() => () => {
     cleanupGeneratedDraftImages();
-    recognitionRunRef.current += 1;
-    activeRecognitionAbortRef.current?.abort();
-    activeRecognitionAbortRef.current = null;
     organizeAbortRef.current?.abort();
     organizeAbortRef.current = null;
-    visionConfirmationPendingRef.current = false;
   }, [cleanupGeneratedDraftImages]);
 
   const hasUnsavedDraft = images.length > 0 || Boolean(
-    title || summary || location || notes || ocrText || tagInput || tagNames.length || collectionId || ticketDate || expiryDate,
+    title || summary || location || notes || ocrText || tagInput || tagNames.length || collectionId
+    || ticketDate || expiryDate || amount.trim() || Object.keys(customValues).length,
   );
   const leaveUpload = useCallback(() => {
     cleanupGeneratedDraftImages();
@@ -443,338 +392,9 @@ export default function TicketUploadScreen() {
     setImages(prev => prev.filter((_, i) => i !== index));
   };
 
-  // OCR识别单张图片（仅设备端本地识别）
-  const recognizeSingleImage = async (
-    imageUri: string,
-    abortSignal?: AbortSignal
-  ): Promise<OcrResult | null> => {
-    if (abortSignal?.aborted) return null;
-    const text = await recognizeLocalOcrText(imageUri, abortSignal);
-    if (abortSignal?.aborted) return null;
-    return { text, ticketType: t("票据"), suggestedTitle: '', summary: '', suggestedTags: [], keyInfo: {} };
-  };
-
-  // OCR识别票据
-  const handleOcrRecognize = async () => {
-    if (images.length === 0) {
-      Toast.show({ type: 'info', text1: t("提示"), text2: t("请先选择一张图片") });
-      return;
-    }
-    if (activeRecognitionAbortRef.current) return;
-    if (organizeAbortRef.current) {
-      Toast.show({ type: 'info', text1: t("LLM 正在整理"), text2: t("整理完成后可继续识别") });
-      return;
-    }
-
-    const runId = recognitionRunRef.current + 1;
-    recognitionRunRef.current = runId;
-
-    setIsOcrLoading(true);
-    setHasOcrAttempted(true);
-    setOcrProgress({ current: 0, total: images.length });
-
-    const abortController = new AbortController();
-    activeRecognitionAbortRef.current = abortController;
-    const isCurrentRun = () => recognitionRunRef.current === runId && !abortController.signal.aborted;
-    let timeoutId: ReturnType<typeof setTimeout> | null = null;
-    let isCancelled = false;
-    let currentRecognitionTask: Promise<OcrResult | null> | null = null;
-
-    const startTimeout = () => {
-      if (timeoutId) clearTimeout(timeoutId);
-      timeoutId = setTimeout(() => {
-        void (async () => {
-          isCancelled = true;
-          abortController.abort();
-          // recognizeLocalOcrText 会透传取消并等待原生任务终态；确认后才允许重试。
-          await currentRecognitionTask?.catch(() => undefined);
-          if (recognitionRunRef.current !== runId) return;
-          Toast.show({ type: 'error', text1: t("识别超时"), text2: t("识别时间过长，已停止本次识别") });
-          setIsOcrLoading(false);
-          setOcrProgress({ current: 0, total: 0 });
-        })();
-      }, OCR_TIMEOUT);
-    };
-
-    const clearTimeout_ = () => {
-      if (timeoutId) {
-        clearTimeout(timeoutId);
-        timeoutId = null;
-      }
-    };
-
-    try {
-      const allResults: OcrResult[] = [];
-
-      for (let i = 0; i < images.length; i++) {
-        if (isCancelled || !isCurrentRun()) break;
-
-        setOcrProgress({ current: i + 1, total: images.length });
-        startTimeout();
-
-        try {
-          currentRecognitionTask = recognizeSingleImage(images[i], abortController.signal);
-          const result = await currentRecognitionTask;
-          if (result) {
-            allResults.push(result);
-          }
-        } catch (error) {
-          console.warn('单张 OCR 识别失败:', error instanceof Error ? error.name : 'unknown');
-        }
-      }
-
-      clearTimeout_();
-
-      if (isCancelled) return;
-      if (!isCurrentRun()) return;
-
-      if (allResults.length === 0) {
-        Toast.show({ type: 'error', text1: t("识别失败"), text2: t("未能识别任何图片") });
-        return;
-      }
-
-      const mergedResult: OcrResult = {
-        text: allResults.map(r => r.text).filter(Boolean).join('\n\n'),
-        ticketType: allResults[0]?.ticketType || t("票据"),
-        suggestedTitle: allResults.find(r => r.suggestedTitle)?.suggestedTitle || '',
-        summary: allResults.find(r => r.summary)?.summary || '',
-        suggestedTags: [...new Set(allResults.flatMap(r => r.suggestedTags || []))],
-        keyInfo: {},
-      };
-
-      if (mergedResult.text) {
-        const localSuggestions = suggestTagsFromText(
-          mergedResult.text,
-          existingTags.map(item => item.name),
-          tagNames,
-        );
-        if (localSuggestions.length > 0) {
-          mergedResult.suggestedTags = [...new Set([...mergedResult.suggestedTags, ...localSuggestions])];
-        }
-      }
-
-      for (const result of allResults) {
-        if (result.keyInfo) {
-          if (!mergedResult.keyInfo.title && result.keyInfo.title) {
-            mergedResult.keyInfo.title = result.keyInfo.title;
-          }
-          if (!mergedResult.keyInfo.date && result.keyInfo.date) {
-            mergedResult.keyInfo.date = result.keyInfo.date;
-          }
-          if (!mergedResult.keyInfo.location && result.keyInfo.location) {
-            mergedResult.keyInfo.location = result.keyInfo.location;
-          }
-          if (!mergedResult.keyInfo.amount && result.keyInfo.amount) {
-            mergedResult.keyInfo.amount = result.keyInfo.amount;
-          }
-        }
-      }
-
-      if (mergedResult.suggestedTitle && !title) {
-        setTitle(mergedResult.suggestedTitle);
-      }
-      if (mergedResult.summary && !summary) {
-        setSummary(mergedResult.summary);
-      }
-      if (mergedResult.keyInfo?.location && !location) {
-        setLocation(mergedResult.keyInfo.location);
-      }
-      if (mergedResult.keyInfo?.date && !ticketDate) {
-        const parsedDate = parseDateFromOcr(mergedResult.keyInfo.date);
-        if (parsedDate) setTicketDate(parsedDate);
-      }
-      if (mergedResult.suggestedTags.length > 0) {
-        const newSuggestedTags = mergedResult.suggestedTags.filter(
-          tag => !tagNames.includes(tag) && !suggestedTags.includes(tag)
-        );
-        if (newSuggestedTags.length > 0) setSuggestedTags(prev => [...prev, ...newSuggestedTags]);
-      }
-      if (mergedResult.text) {
-        setOcrText(mergedResult.text);
-        if (!notes) setNotes(mergedResult.text);
-      }
-
-      if (!isCurrentRun()) return;
-
-      setHasOcrAttempted(true);
-
-      const imageCount = allResults.length;
-      const ocrSummary = t("已识别 {current}/{total} 张图片，识别为{type}", { current: imageCount, total: images.length, type: mergedResult.ticketType });
-      Toast.show({
-        type: 'success',
-        text1: t("识别成功"),
-        text2: ocrSummary,
-      });
-    } catch (error) {
-      if (!isCurrentRun()) return;
-      console.error('OCR识别失败:', error);
-      // 根据错误类型提供不同的提示信息
-      let errorMessage = t("设备端 OCR 无法识别图片");
-      if (error instanceof Error) {
-        if (error.message.includes('timeout')) {
-          errorMessage = t("识别超时，请尝试使用更小的图片");
-        } else if (error.message.includes('Memory') || error.message.includes('memory') || error.message.includes('内存')) {
-          errorMessage = t("内存不足，请尝试使用更小的图片");
-        } else if (error.message.includes('OCR 图片无法读取')) {
-          errorMessage = t("OCR 图片无法读取");
-        } else if (error.message.includes('Network')) {
-          errorMessage = t("网络连接失败，请检查网络");
-        } else if (error.message.includes(t("当前平台不支持"))) {
-          errorMessage = t("当前设备不支持本地 OCR 识别，请改用已识别的文本");
-        }
-      }
-      Toast.show({ type: 'error', text1: t("识别失败"), text2: errorMessage });
-    } finally {
-      clearTimeout_();
-      if (activeRecognitionAbortRef.current === abortController) {
-        activeRecognitionAbortRef.current = null;
-      }
-      if (recognitionRunRef.current === runId) {
-        setIsOcrLoading(false);
-        setOcrProgress({ current: 0, total: 0 });
-      }
-    }
-  };
-
-  const runCloudVisionRecognition = async (config: UserLlmConfig, imageSnapshot: string[]) => {
-    if (activeRecognitionAbortRef.current || organizeAbortRef.current) return;
-    const runId = recognitionRunRef.current + 1;
-    recognitionRunRef.current = runId;
-    const abortController = new AbortController();
-    activeRecognitionAbortRef.current = abortController;
-    const isCurrentRun = () => recognitionRunRef.current === runId && !abortController.signal.aborted;
-    let timeoutId: ReturnType<typeof setTimeout> | null = null;
-    let recognitionTask: Promise<Awaited<ReturnType<typeof recognizeTicketWithCloudVision>>> | null = null;
-
-    setIsOcrLoading(true);
-    setIsCloudRecognition(true);
-    setHasOcrAttempted(true);
-    setOcrProgress({ current: 1, total: imageSnapshot.length });
-    timeoutId = setTimeout(() => {
-      abortController.abort();
-      void recognitionTask?.catch(() => undefined).then(() => {
-        if (recognitionRunRef.current !== runId) return;
-        Toast.show({ type: 'error', text1: t("识别超时"), text2: t("云端识别时间过长，已停止本次识别") });
-      });
-    }, 120_000);
-
-    try {
-      recognitionTask = recognizeTicketWithCloudVision(
-        { ...config, timeoutMs: 120_000 },
-        imageSnapshot,
-        {
-          title,
-          summary,
-          location,
-          notes,
-          tags: tagNames,
-          collectionCandidates: collections.map(collection => collection.name),
-          isPrivate: isPrivateRef.current,
-        },
-        abortController.signal,
-      );
-      const result = await recognitionTask;
-      if (!isCurrentRun()) return;
-
-      setOcrText(result.transcription);
-      setTitle(current => current || result.organization.title || '');
-      setSummary(current => current || result.organization.summary || '');
-      setLocation(current => current || result.organization.location || '');
-      setNotes(current => current || result.organization.notes || result.transcription);
-      if (result.ticketDate) {
-        const parsed = parseDateFromOcr(result.ticketDate);
-        if (parsed) setTicketDate(current => current ?? parsed);
-      }
-      if (result.expiryDate) {
-        const parsed = parseDateFromOcr(result.expiryDate);
-        if (parsed) setExpiryDate(current => current ?? parsed);
-      }
-      const localSuggestions = suggestTagsFromText(result.transcription, existingTags.map(item => item.name), tagNames);
-      const proposedTags = [...new Set([...(result.organization.tags ?? []), ...localSuggestions])];
-      if (proposedTags.length > 0) setSuggestedTags(current => [...new Set([...current, ...proposedTags])]);
-      if (result.organization.collection) {
-        const collection = collections.find(item => item.name === result.organization.collection);
-        if (collection) setCollectionId(current => current ?? collection.id);
-      }
-
-      const uncertainty = result.uncertainFields.length > 0 ? t("部分字段可能不准确，请核对后保存") : undefined;
-      const warning = result.warnings[0];
-      Toast.show({
-        type: result.warnings.length > 0 || result.uncertainFields.length > 0 ? 'info' : 'success',
-        text1: result.warnings.length > 0 || result.uncertainFields.length > 0 ? t("识别完成，请核对") : t("识别成功"),
-        text2: warning ?? uncertainty ?? t("已填充多模态识别结果"),
-      });
-    } catch (error) {
-      if (!isCurrentRun()) return;
-      Toast.show({ type: 'error', text1: t("识别失败"), text2: error instanceof Error ? t(error.message) : t("请检查 LLM 服务配置") });
-    } finally {
-      if (timeoutId) clearTimeout(timeoutId);
-      if (activeRecognitionAbortRef.current === abortController) activeRecognitionAbortRef.current = null;
-      if (recognitionRunRef.current === runId) {
-        setIsOcrLoading(false);
-        setIsCloudRecognition(false);
-        setOcrProgress({ current: 0, total: 0 });
-      }
-    }
-  };
-
-  const handleOcrStart = () => {
-    if (images.length === 0) {
-      Toast.show({ type: 'info', text1: t("提示"), text2: t("请先选择一张图片") });
-      return;
-    }
-    if (visionConfirmationPendingRef.current || activeRecognitionAbortRef.current) return;
-    if (organizeAbortRef.current) {
-      Toast.show({ type: 'info', text1: t("LLM 正在整理"), text2: t("整理完成后可继续识别") });
-      return;
-    }
-    if (!llmConfig?.vision?.enabled || isPrivateRef.current) {
-      void handleOcrRecognize();
-      return;
-    }
-    if (!llmConfig.enabled) {
-      Toast.show({ type: 'info', text1: t("LLM 服务未启用"), text2: t("可关闭多模态识别，或先在设置中启用 LLM 服务") });
-      return;
-    }
-
-    let host: string;
-    try {
-      host = getLlmEndpointHost(llmConfig);
-    } catch (error) {
-      Toast.show({ type: 'error', text1: t("识别失败"), text2: error instanceof Error ? t(error.message) : t("请检查 LLM 服务配置") });
-      return;
-    }
-    visionConfirmationPendingRef.current = true;
-    setIsConfirmingVision(true);
-    const configSnapshot = llmConfig;
-    const imageSnapshot = [...images];
-    setVisionConfirm({ config: configSnapshot, images: imageSnapshot, host });
-  };
-
-  const closeVisionConfirmation = () => {
-    visionConfirmationPendingRef.current = false;
-    setIsConfirmingVision(false);
-    setVisionConfirm(null);
-  };
-
-  const confirmVisionRecognition = () => {
-    const pending = visionConfirm;
-    closeVisionConfirmation();
-    if (!pending) return;
-    if (isPrivateRef.current) {
-      Toast.show({ type: 'info', text1: t("私密票据已锁定多模态识别"), text2: t("私密票据仅使用设备端本地 OCR") });
-      return;
-    }
-    void runCloudVisionRecognition(pending.config, pending.images);
-  };
-
-  const handleOcrRetry = () => {
-    handleOcrStart();
-  };
-
   const handleOrganizeWithLlm = async () => {
     if (organizeAbortRef.current) return;
-    if (activeRecognitionAbortRef.current) {
+    if (isRecognitionBusy()) {
       Toast.show({ type: 'info', text1: t("正在识别图片"), text2: t("识别完成后可使用 LLM 整理") });
       return;
     }
@@ -930,6 +550,18 @@ export default function TicketUploadScreen() {
         return;
       }
 
+      let structuredFields: ValidatedTicketStructuredFields;
+      try {
+        structuredFields = validateStructuredTicketFields(form, fieldDefinitions);
+      } catch (error) {
+        Toast.show({
+          type: 'error',
+          text1: t("请检查金额和自定义字段"),
+          text2: error instanceof Error ? t(error.message) : t("输入格式不正确"),
+        });
+        return;
+      }
+
       if (isPrivate) {
         const privacyStatus = await getPrivacyPasswordStatus();
         if (!privacyStatus.hasPassword) {
@@ -939,7 +571,7 @@ export default function TicketUploadScreen() {
         }
       }
 
-      await doSubmit();
+      await doSubmit(structuredFields);
     } finally {
       isSubmittingRef.current = false;
       setIsSubmitting(false);
@@ -947,7 +579,7 @@ export default function TicketUploadScreen() {
   };
 
   // 实际提交逻辑
-  const doSubmit = async () => {
+  const doSubmit = async (structuredFields: ValidatedTicketStructuredFields) => {
     try {
       // 格式化日期
       const formatDate = (date: Date | null): string | undefined => {
@@ -975,6 +607,8 @@ export default function TicketUploadScreen() {
            collectionName: selectedCollection?.name,
            isPrivate: isPrivate,
            tags: tagNames.length > 0 ? tagNames : undefined,
+          ...structuredFields.money,
+          customFields: structuredFields.customFields,
         },
         images
       );
@@ -992,7 +626,7 @@ export default function TicketUploadScreen() {
       } else {
         Toast.show({ type: 'error', text1: t("保存失败"), text2: t("请重试") });
       }
-    } catch (error: any) {
+    } catch (error) {
       console.error('创建票据异常:', error);
       const errorMessage = error instanceof Error ? t(error.message) : t("创建票据失败，请重试");
       Toast.show({ type: 'error', text1: t("保存失败"), text2: errorMessage });
@@ -1001,6 +635,26 @@ export default function TicketUploadScreen() {
 
   const selectedCollection = collections.find(c => c.id === collectionId);
   const cloudVisionEnabled = llmConfig?.enabled === true && llmConfig.vision?.enabled === true && !isPrivate;
+  const collectionSectionProps: Omit<React.ComponentProps<typeof TicketCollectionSection>, 'mode'> = {
+    theme,
+    collections,
+    selectedCollection,
+    collectionId,
+    collectionModalVisible,
+    newCollectionModalVisible,
+    newCollectionName,
+    isCreatingCollection,
+    onOpenCollectionModal: () => setCollectionModalVisible(true),
+    onCloseCollectionModal: () => setCollectionModalVisible(false),
+    onSelectCollection: setCollectionId,
+    onOpenNewCollectionModal: () => {
+      setCollectionModalVisible(false);
+      setNewCollectionModalVisible(true);
+    },
+    onCloseNewCollectionModal: () => setNewCollectionModalVisible(false),
+    onNewCollectionNameChange: setNewCollectionName,
+    onCreateCollection: handleCreateCollection,
+  };
 
   return (
     <Screen
@@ -1018,347 +672,55 @@ export default function TicketUploadScreen() {
       </View>
 
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-        {/* 图片选择区 */}
-        <View style={styles.section}>
-          <ThemedText variant="bodyMedium" color={theme.textPrimary} style={styles.sectionTitle}>
-            {t("票据图片 *")}</ThemedText>
+        <TicketImageSection
+          theme={theme}
+          images={images}
+          isSubmitting={isSubmitting}
+          isOcrLoading={isOcrLoading}
+          isCloudRecognition={isCloudRecognition}
+          isConfirmingVision={isConfirmingVision}
+          ocrProgress={ocrProgress}
+          cloudVisionEnabled={cloudVisionEnabled}
+          hasOcrAttempted={hasOcrAttempted}
+          onPickImage={handlePickImage}
+          onTakePhoto={handleTakePhoto}
+          onEditImage={handleEditImage}
+          onRemoveImage={handleRemoveImage}
+          onOcrStart={handleOcrStart}
+          onLocalOcr={() => void handleOcrRecognize()}
+          onOcrRetry={handleOcrRetry}
+        />
 
-          <View style={styles.imageRow}>
-            {images.map((uri, index) => (
-              <View key={`${index}-${uri}`} style={styles.imageWrapper}>
-                <TouchableOpacity onPress={() => handleEditImage(index)} disabled={isSubmitting}>
-                  <Image source={{ uri }} style={styles.previewImage} contentFit="cover" />
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.editBtn}
-                  onPress={() => handleEditImage(index)}
-                  disabled={isSubmitting}
-                >
-                  <FontAwesome6 name="pen" size={10} color={theme.onAccent} />
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.removeBtn}
-                  testID={`remove-image-${index}`}
-                  onPress={() => handleRemoveImage(index)}
-                  disabled={isSubmitting}
-                >
-                  <FontAwesome6 name="xmark" size={10} color={theme.backgroundDefault} />
-                </TouchableOpacity>
-              </View>
-            ))}
+        <TicketBasicInfoSection
+          theme={theme}
+          form={form}
+          definitions={fieldDefinitions}
+          isOrganizing={isOrganizing}
+          isOcrLoading={isOcrLoading}
+          isLocating={isLocating}
+          onUpdateForm={updateForm}
+          onOrganize={handleOrganizeWithLlm}
+          onLocate={handleLocate}
+          onShowTicketDatePicker={setShowTicketDatePicker}
+          onShowExpiryDatePicker={setShowExpiryDatePicker}
+        />
 
-            {images.length < 9 && (
-              <>
-                <TouchableOpacity style={styles.addImageBtn} onPress={handlePickImage} accessibilityLabel={t("从相册选择图片")}>
-                  <FontAwesome6 name="images" size={20} color={theme.textMuted} />
-                  <ThemedText variant="small" color={theme.textMuted} style={{ marginTop: 4 }}>{t("相册")}</ThemedText>
-                </TouchableOpacity>
-                <TouchableOpacity style={styles.addImageBtn} onPress={handleTakePhoto}>
-                  <FontAwesome6 name="camera" size={20} color={theme.textMuted} />
-                  <ThemedText variant="small" color={theme.textMuted} style={{ marginTop: 4 }}>{t("拍照")}</ThemedText>
-                </TouchableOpacity>
-              </>
-            )}
-          </View>
+        <TicketTagsSection
+          theme={theme}
+          tagInput={tagInput}
+          tagNames={tagNames}
+          filteredTags={filteredTags}
+          showTagSuggestions={showTagSuggestions}
+          aiServiceEnabled={aiServiceEnabled}
+          suggestedTags={suggestedTags}
+          onTagInputChange={handleTagInputChange}
+          onAddTag={handleAddTag}
+          onRemoveTag={handleRemoveTag}
+          onAddSuggestedTag={handleAddSuggestedTag}
+          onDismissSuggestedTag={handleDismissSuggestedTag}
+        />
 
-          {/* OCR识别按钮 */}
-          {images.length > 0 && (
-            <View style={styles.ocrButtonRow}>
-              <TouchableOpacity
-                style={[styles.ocrBtn, isOcrLoading && styles.ocrBtnLoading]}
-                onPress={isOcrLoading ? undefined : handleOcrStart}
-                disabled={isOcrLoading || isConfirmingVision}
-              >
-                {isOcrLoading ? (
-                  <>
-                    <ActivityIndicator size="small" color={theme.onAccent} />
-                    <ThemedText variant="smallMedium" color={theme.onAccent} style={{ marginLeft: 8 }}>
-                      {isCloudRecognition ? t("云端识别中...") : ocrProgress.total > 0 ? t("识别中 {current}/{total}", { current: ocrProgress.current, total: ocrProgress.total }) : t("识别中...")}
-                    </ThemedText>
-                  </>
-                ) : (
-                  <>
-                    <FontAwesome6 name="wand-magic-sparkles" size={16} color={theme.onAccent} />
-                    <ThemedText variant="smallMedium" color={theme.onAccent} style={{ marginLeft: 8 }}>
-                      {cloudVisionEnabled ? t("云端多模态识别") : t("智能识别")}</ThemedText>
-                  </>
-                )}
-              </TouchableOpacity>
-
-              {cloudVisionEnabled && !isOcrLoading && (
-                <TouchableOpacity
-                  style={styles.retryBtn}
-                  onPress={() => void handleOcrRecognize()}
-                  disabled={isConfirmingVision}
-                >
-                  <FontAwesome6 name="mobile-screen-button" size={14} color={theme.accent} />
-                  <ThemedText variant="smallMedium" color={theme.accent} style={{ marginLeft: 4 }}>
-                    {t("使用本地 OCR")}</ThemedText>
-                </TouchableOpacity>
-              )}
-              {!cloudVisionEnabled && hasOcrAttempted && !isOcrLoading && (
-                <TouchableOpacity
-                  style={styles.retryBtn}
-                  onPress={handleOcrRetry}
-                >
-                  <FontAwesome6 name="rotate" size={14} color={theme.accent} />
-                  <ThemedText variant="smallMedium" color={theme.accent} style={{ marginLeft: 4 }}>
-                    {t("重试")}</ThemedText>
-                </TouchableOpacity>
-              )}
-            </View>
-          )}
-
-          <ThemedText variant="caption" color={theme.textMuted}>
-            {cloudVisionEnabled
-              ? t("点击识别并确认后，图片和已有文字将发送到您配置的服务商；本地 OCR 不上传图片。")
-              : t("本地 OCR 在设备上识别，不上传票据图片。")}</ThemedText>
-          <ThemedText variant="caption" color={theme.textMuted} style={{ marginTop: 4 }}>
-            {t("选择图片后会自动进入编辑器进行扫描和裁剪")}</ThemedText>
-        </View>
-
-        {/* 基本信息 */}
-        <View style={styles.section}>
-          <ThemedText variant="bodyMedium" color={theme.textPrimary} style={styles.sectionTitle}>
-            {t("基本信息")}</ThemedText>
-
-          <TouchableOpacity
-            style={[styles.ocrBtn, (isOrganizing || isOcrLoading) && styles.ocrBtnLoading]}
-            onPress={handleOrganizeWithLlm}
-            disabled={isOrganizing || isOcrLoading}
-          >
-            {isOrganizing ? <ActivityIndicator size="small" color={theme.onAccent} /> : <FontAwesome6 name="brain" size={16} color={theme.onAccent} />}
-            <ThemedText variant="smallMedium" color={theme.onAccent} style={{ marginLeft: 8 }}>
-              {isOrganizing ? t("正在生成整理建议...") : t("使用 LLM 整理票据")}
-            </ThemedText>
-          </TouchableOpacity>
-          <ThemedText variant="caption" color={theme.textMuted} style={{ marginTop: 6 }}>
-            {t("仅在点击后发送 OCR 文字和表单文字，不发送票据图片。")}</ThemedText>
-
-          {/* 标题 */}
-          <View style={styles.field}>
-            <ThemedText variant="small" color={theme.textSecondary}>{t("标题 *")}</ThemedText>
-            <TextInput
-              style={styles.input}
-              value={title}
-              onChangeText={setTitle}
-              placeholder={t("给票据起个名字")}
-              placeholderTextColor={theme.textMuted}
-            />
-          </View>
-
-          {/* 票据简介 */}
-          <View style={styles.field}>
-            <ThemedText variant="small" color={theme.textSecondary}>{t("简介")}</ThemedText>
-            <TextInput
-              style={[styles.input, styles.textArea]}
-              value={summary}
-              onChangeText={setSummary}
-              placeholder={t("票据内容概述（可AI自动生成）")}
-              placeholderTextColor={theme.textMuted}
-              multiline
-              numberOfLines={3}
-              textAlignVertical="top"
-            />
-            <ThemedText variant="caption" color={theme.textMuted} style={{ marginTop: 4 }}>
-              {t("简介是对票据内容的整体梳理，方便快速了解票据信息")}</ThemedText>
-          </View>
-
-          {/* 票据日期 */}
-          <View style={styles.field}>
-            <ThemedText variant="small" color={theme.textSecondary}>{t("票据日期")}</ThemedText>
-            <TouchableOpacity
-              style={styles.datePickerButton}
-              onPress={() => setShowTicketDatePicker(true)}
-            >
-              <FontAwesome6 name="calendar" size={14} color={theme.textMuted} style={styles.datePickerIcon} />
-              <ThemedText variant="body" color={ticketDate ? theme.textPrimary : theme.textMuted}>
-                {ticketDate ? `${ticketDate.getFullYear()}-${String(ticketDate.getMonth() + 1).padStart(2, '0')}-${String(ticketDate.getDate()).padStart(2, '0')}` : t("点击选择日期")}
-              </ThemedText>
-              <FontAwesome6 name="chevron-right" size={12} color={theme.textMuted} />
-            </TouchableOpacity>
-          </View>
-
-          {/* 失效日期 */}
-          <View style={styles.field}>
-            <ThemedText variant="small" color={theme.textSecondary}>{t("有效期至")}</ThemedText>
-            <TouchableOpacity
-              style={styles.datePickerButton}
-              onPress={() => setShowExpiryDatePicker(true)}
-            >
-              <FontAwesome6 name="clock" size={14} color={theme.textMuted} style={styles.datePickerIcon} />
-              <ThemedText variant="body" color={expiryDate ? theme.textPrimary : theme.textMuted}>
-                {expiryDate ? `${expiryDate.getFullYear()}-${String(expiryDate.getMonth() + 1).padStart(2, '0')}-${String(expiryDate.getDate()).padStart(2, '0')}` : t("点击选择有效期（可选）")}
-              </ThemedText>
-              <FontAwesome6 name="chevron-right" size={12} color={theme.textMuted} />
-            </TouchableOpacity>
-          </View>
-
-          {/* 地点 */}
-          <View style={styles.field}>
-            <ThemedText variant="small" color={theme.textSecondary}>{t("地点")}</ThemedText>
-            <View style={styles.locationRow}>
-              <TextInput
-                style={styles.locationInput}
-                value={location}
-                onChangeText={setLocation}
-                placeholder={t("票据上的地点")}
-                placeholderTextColor={theme.textMuted}
-              />
-              <TouchableOpacity
-                style={styles.locateBtn}
-                onPress={handleLocate}
-                disabled={isLocating}
-              >
-                {isLocating ? (
-                  <ActivityIndicator size="small" color={theme.accent} />
-                ) : (
-                  <FontAwesome6 name="location-crosshairs" size={16} color={theme.accent} />
-                )}
-              </TouchableOpacity>
-            </View>
-          </View>
-
-          {/* 备注 */}
-          <View style={styles.field}>
-            <ThemedText variant="small" color={theme.textSecondary}>{t("备注")}</ThemedText>
-            <TextInput
-              style={[styles.input, styles.textArea]}
-              value={notes}
-              onChangeText={setNotes}
-              placeholder={t("添加备注信息...")}
-              placeholderTextColor={theme.textMuted}
-              multiline
-              numberOfLines={3}
-              textAlignVertical="top"
-            />
-          </View>
-        </View>
-
-        {/* 标签 */}
-        <View style={styles.section}>
-          <ThemedText variant="bodyMedium" color={theme.textPrimary} style={styles.sectionTitle}>
-            {t("标签")}</ThemedText>
-
-          <View style={styles.tagInputRow}>
-            <TextInput
-              style={styles.tagInput}
-              value={tagInput}
-              onChangeText={handleTagInputChange}
-              placeholder={t("输入标签")}
-              placeholderTextColor={theme.textMuted}
-              onSubmitEditing={() => handleAddTag()}
-              returnKeyType="done"
-            />
-            <TouchableOpacity style={styles.addTagBtn} onPress={() => handleAddTag()}>
-              <FontAwesome6 name="plus" size={16} color={theme.onAccent} />
-            </TouchableOpacity>
-          </View>
-
-          {/* 标签建议 */}
-          {showTagSuggestions && filteredTags.length > 0 && (
-            <View style={styles.tagSuggestions}>
-              {filteredTags.slice(0, 5).map(tag => (
-                <TouchableOpacity
-                  key={tag.id}
-                  style={styles.tagSuggestionItem}
-                  onPress={() => handleAddTag(tag.name)}
-                >
-                  <ThemedText variant="small" color={theme.accent}>{tag.name}</ThemedText>
-                </TouchableOpacity>
-              ))}
-            </View>
-          )}
-
-          {/* 已选标签 */}
-          {tagNames.length > 0 && (
-            <View style={styles.tagList}>
-              {tagNames.map((tag, index) => (
-                <View key={`${tag}-${index}`} style={styles.tagItem}>
-                  <ThemedText variant="small" color={theme.accent}>{getPresetTagLabel(tag, t)}</ThemedText>
-                  <TouchableOpacity
-                    onPress={() => handleRemoveTag(tag)}
-                    hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                    style={styles.tagRemoveBtn}
-                  >
-                    <FontAwesome6 name="xmark" size={12} color={theme.accent} />
-                  </TouchableOpacity>
-                </View>
-              ))}
-            </View>
-          )}
-
-          {/* AI推荐标签（待选中状态）- 仅在AI服务开启时显示 */}
-          {aiServiceEnabled && suggestedTags.length > 0 && (
-            <View style={styles.suggestedTagsSection}>
-              <View style={styles.suggestedTagsHeader}>
-                <FontAwesome6 name="wand-magic-sparkles" size={12} color={theme.accent} />
-                <ThemedText variant="caption" color={theme.accent} style={{ marginLeft: 4 }}>
-                  {t("AI推荐标签")}</ThemedText>
-              </View>
-              <View style={styles.suggestedTagsList}>
-                {suggestedTags.map((tag, index) => (
-                  <View key={`${tag}-${index}`} style={styles.suggestedTagItem}>
-                    <TouchableOpacity
-                      style={styles.suggestedTagAdd}
-                      onPress={() => handleAddSuggestedTag(tag)}
-                    >
-                      <FontAwesome6 name="plus" size={8} color={theme.accent} style={{ marginRight: 4 }} />
-                      <ThemedText variant="small" color={theme.accent}>{tag}</ThemedText>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.suggestedTagDismiss}
-                      onPress={() => handleDismissSuggestedTag(tag)}
-                    >
-                      <FontAwesome6 name="xmark" size={8} color={theme.textMuted} />
-                    </TouchableOpacity>
-                  </View>
-                ))}
-              </View>
-            </View>
-          )}
-
-          {/* 常用标签 */}
-          <View style={styles.commonTagsRow}>
-            <ThemedText variant="caption" color={theme.textMuted}>{t("常用:")}</ThemedText>
-            {COMMON_TAGS.filter(tag => !tagNames.includes(tag.key)).slice(0, 4).map(tag => (
-              <TouchableOpacity
-                key={tag.id}
-                style={styles.commonTagBtn}
-                onPress={() => handleAddTag(tag.key)}
-              >
-                <ThemedText variant="caption" color={theme.textSecondary}>{getPresetTagLabel(tag.key, t)}</ThemedText>
-              </TouchableOpacity>
-            ))}
-          </View>
-        </View>
-
-        {/* 合集选择 */}
-        <View style={styles.section}>
-          <ThemedText variant="bodyMedium" color={theme.textPrimary} style={styles.sectionTitle}>
-            {t("合集（可选）")}</ThemedText>
-
-          <TouchableOpacity
-            style={styles.collectionSelector}
-            onPress={() => setCollectionModalVisible(true)}
-          >
-            {selectedCollection ? (
-              <>
-                <FontAwesome6 name="folder" size={16} color={theme.accent} />
-                <ThemedText variant="body" color={theme.textPrimary} style={{ marginLeft: 8 }}>
-                  {selectedCollection.name}
-                </ThemedText>
-              </>
-            ) : (
-              <>
-                <FontAwesome6 name="folder-plus" size={16} color={theme.textMuted} />
-                <ThemedText variant="body" color={theme.textMuted} style={{ marginLeft: 8 }}>
-                  {t("选择合集（可选）")}</ThemedText>
-              </>
-            )}
-            <FontAwesome6 name="chevron-right" size={12} color={theme.textMuted} style={{ marginLeft: 'auto' }} />
-          </TouchableOpacity>
-        </View>
+        <TicketCollectionSection mode="selectorOnly" {...collectionSectionProps} />
 
         {/* 隐私设置 */}
         <View style={styles.section}>
@@ -1403,133 +765,15 @@ export default function TicketUploadScreen() {
         </TouchableOpacity>
       </ScrollView>
 
-      {/* 日期选择器 */}
-      <DateTimePickerModal
-        isVisible={showTicketDatePicker}
-        mode="date"
-        display="inline"
-        onConfirm={(date) => {
-          setTicketDate(date);
-          setShowTicketDatePicker(false);
-        }}
-        onCancel={() => setShowTicketDatePicker(false)}
-        accentColor={theme.accent}
+      <TicketDatePickers
+        theme={theme}
+        visible={{ ticket: showTicketDatePicker, expiry: showExpiryDatePicker }}
+        onUpdateForm={updateForm}
+        onCloseTicket={() => setShowTicketDatePicker(false)}
+        onCloseExpiry={() => setShowExpiryDatePicker(false)}
       />
 
-      <DateTimePickerModal
-        isVisible={showExpiryDatePicker}
-        mode="date"
-        display="inline"
-        onConfirm={(date) => {
-          setExpiryDate(date);
-          setShowExpiryDatePicker(false);
-        }}
-        onCancel={() => setShowExpiryDatePicker(false)}
-        accentColor={theme.accent}
-      />
-
-      {/* 合集选择Modal */}
-      <Modal visible={collectionModalVisible} transparent animationType="slide" onRequestClose={() => setCollectionModalVisible(false)}>
-        <Pressable style={styles.modalOverlay} onPress={() => setCollectionModalVisible(false)}>
-          <View style={styles.modalContent}>
-            <View style={styles.modalHeader}>
-              <ThemedText variant="h4" color={theme.textPrimary}>{t("选择合集")}</ThemedText>
-              <TouchableOpacity onPress={() => setCollectionModalVisible(false)}>
-                <FontAwesome6 name="xmark" size={20} color={theme.textPrimary} />
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView>
-              <TouchableOpacity
-                style={styles.collectionItem}
-                onPress={() => {
-                  setCollectionId(null);
-                  setCollectionModalVisible(false);
-                }}
-              >
-                <FontAwesome6 name="folder-minus" size={20} color={theme.textMuted} />
-                <ThemedText variant="body" color={theme.textMuted} style={{ marginLeft: 12 }}>
-                  {t("不选择合集")}</ThemedText>
-              </TouchableOpacity>
-
-              {collections.map(collection => (
-                <TouchableOpacity
-                  key={collection.id}
-                  style={[styles.collectionItem, collectionId === collection.id && styles.collectionItemActive]}
-                  onPress={() => {
-                    setCollectionId(collection.id);
-                    setCollectionModalVisible(false);
-                  }}
-                >
-                  <FontAwesome6
-                    name="folder"
-                    size={20}
-                    color={collectionId === collection.id ? theme.accent : theme.textMuted}
-                  />
-                  <ThemedText
-                    variant="body"
-                    color={collectionId === collection.id ? theme.accent : theme.textPrimary}
-                    style={{ marginLeft: 12 }}
-                  >
-                    {collection.name}
-                  </ThemedText>
-                  {collectionId === collection.id && (
-                    <FontAwesome6 name="check" size={16} color={theme.accent} style={{ marginLeft: 'auto' }} />
-                  )}
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-
-            <TouchableOpacity
-              style={styles.createNewBtn}
-              onPress={() => {
-                setCollectionModalVisible(false);
-                setNewCollectionModalVisible(true);
-              }}
-            >
-              <FontAwesome6 name="plus" size={16} color={theme.onAccent} />
-              <ThemedText variant="bodyMedium" color={theme.onAccent} style={{ marginLeft: 8 }}>
-                {t("创建新合集")}</ThemedText>
-            </TouchableOpacity>
-          </View>
-        </Pressable>
-      </Modal>
-
-      {/* 新建合集Modal */}
-      <Modal visible={newCollectionModalVisible} transparent animationType="fade" onRequestClose={() => setNewCollectionModalVisible(false)}>
-        <Pressable style={styles.modalOverlay} onPress={() => setNewCollectionModalVisible(false)}>
-          <View style={styles.createModalContent}>
-            <ThemedText variant="h4" color={theme.textPrimary}>{t("创建合集")}</ThemedText>
-            <TextInput
-              style={styles.createInput}
-              value={newCollectionName}
-              onChangeText={setNewCollectionName}
-              placeholder={t("输入合集名称")}
-              placeholderTextColor={theme.textMuted}
-              autoFocus
-            />
-            <View style={styles.createModalBtns}>
-              <TouchableOpacity
-                style={styles.createModalCancelBtn}
-                onPress={() => setNewCollectionModalVisible(false)}
-              >
-                <ThemedText variant="body" color={theme.textSecondary}>{t("取消")}</ThemedText>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.createModalConfirmBtn, isCreatingCollection && { opacity: 0.6 }]}
-                onPress={handleCreateCollection}
-                disabled={isCreatingCollection}
-              >
-                {isCreatingCollection ? (
-                  <ActivityIndicator size="small" color={theme.onAccent} />
-                ) : (
-                  <ThemedText variant="bodyMedium" color={theme.onAccent}>{t("创建")}</ThemedText>
-                )}
-              </TouchableOpacity>
-            </View>
-          </View>
-        </Pressable>
-      </Modal>
+      <TicketCollectionSection mode="modalsOnly" {...collectionSectionProps} />
 
       {/* 图片编辑器 */}
       {pendingImageUri && (

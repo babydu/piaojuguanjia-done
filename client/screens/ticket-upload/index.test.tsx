@@ -62,7 +62,9 @@ const passwordStatus = getPrivacyPasswordStatus as jest.Mock;
 const getSettings = unifiedStorageService.getSettings as jest.Mock;
 const recognizeVision = recognizeTicketWithCloudVision as jest.Mock;
 const recognizeLocalOcr = jest.requireMock('@/services/ai/LocalOcrService').recognizeLocalOcrText as jest.Mock;
+const toastShow = jest.requireMock('react-native-toast-message').show as jest.Mock;
 let visionEnabled = false;
+let fieldDefinitions: Array<Record<string, unknown>> = [];
 
 function button(tree: ReactTestRenderer, label: string) {
   const result = tree.root.findAllByType(TouchableOpacity).find(node => node.props.accessibilityLabel === label);
@@ -97,8 +99,10 @@ describe('TicketUploadScreen 提交与草稿保护', () => {
     jest.clearAllMocks();
     mockBackHandler = null;
     visionEnabled = false;
+    fieldDefinitions = [];
     getSettings.mockImplementation(async () => ({
       aiServiceEnabled: true,
+      ticketFieldDefinitions: fieldDefinitions,
       llm: { enabled: true, baseUrl: 'https://api.example.test/v1', model: 'vision-model', timeoutMs: 40_000, vision: { enabled: visionEnabled } },
     }));
     recognizeLocalOcr.mockResolvedValue('本地识别文本');
@@ -261,6 +265,88 @@ describe('TicketUploadScreen 提交与草稿保护', () => {
     await act(async () => { await button(tree, '保存票据').props.onPress(); });
 
     expect(createTicket.mock.calls[0][0].tags).toContain('证件');
+    await act(async () => tree.unmount());
+  });
+
+  it('提交规范化金额、币种和活动自定义字段', async () => {
+    fieldDefinitions = [{
+      id: 'seat', name: '座位', type: 'text', enabled: true, sortOrder: 0,
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    }];
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<TicketUploadScreen />); });
+    await prepareDraft(tree);
+
+    const amount = tree.root.find(node => node.props.testID === 'ticket-amount-input');
+    const seat = tree.root.find(node => node.props.testID === 'custom-field-seat');
+    await act(async () => { amount.props.onChangeText('88.5'); });
+    await act(async () => { seat.props.onChangeText('A区'); });
+    await act(async () => { await button(tree, '保存票据').props.onPress(); });
+
+    expect(createTicket).toHaveBeenCalledTimes(1);
+    expect(createTicket.mock.calls[0][0]).toMatchObject({
+      amount: '88.50',
+      currency: 'CNY',
+      customFields: { seat: 'A区' },
+    });
+    await act(async () => tree.unmount());
+  });
+
+  it('非法金额阻止创建并 Toast 提示，释放提交锁后可修改重试', async () => {
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<TicketUploadScreen />); });
+    await prepareDraft(tree);
+    const amount = tree.root.find(node => node.props.testID === 'ticket-amount-input');
+    await act(async () => { amount.props.onChangeText('-1'); });
+
+    await act(async () => { await button(tree, '保存票据').props.onPress(); });
+    expect(createTicket).not.toHaveBeenCalled();
+    expect(toastShow).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'error',
+      text1: '请检查金额和自定义字段',
+    }));
+    expect(button(tree, '保存票据').props.disabled).toBe(false);
+
+    await act(async () => { amount.props.onChangeText('0'); });
+    await act(async () => { await button(tree, '保存票据').props.onPress(); });
+    expect(createTicket).toHaveBeenCalledTimes(1);
+    expect(createTicket.mock.calls[0][0].amount).toBe('0.00');
+    await act(async () => tree.unmount());
+  });
+
+  it('OCR 金额只填入当时仍为空的金额，不覆盖用户输入', async () => {
+    recognizeVision.mockResolvedValue({
+      transcription: '金额 128.00',
+      documentType: '门票',
+      amount: '128.00',
+      organization: { title: '展览门票' },
+      uncertainFields: [],
+      warnings: [],
+    });
+    visionEnabled = true;
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<TicketUploadScreen />); });
+    await prepareDraft(tree);
+    const amount = tree.root.find(node => node.props.testID === 'ticket-amount-input');
+    await act(async () => { amount.props.onChangeText('66'); });
+
+    const smart = tree.root.findAllByType(TouchableOpacity).find(node => node.findAllByType(Text).some(text => text.props.children === '云端多模态识别'));
+    await act(async () => { await smart!.props.onPress(); });
+    await act(async () => { await pressable(tree, '允许并识别').props.onPress(); });
+    expect(tree.root.find(node => node.props.testID === 'ticket-amount-input').props.value).toBe('66');
+
+    await act(async () => { amount.props.onChangeText(''); });
+    recognizeVision.mockResolvedValue({
+      transcription: '金额 128.00',
+      documentType: '门票',
+      amount: '128.00',
+      organization: { title: '展览门票' },
+      uncertainFields: [],
+      warnings: [],
+    });
+    await act(async () => { await smart!.props.onPress(); });
+    await act(async () => { await pressable(tree, '允许并识别').props.onPress(); });
+    expect(tree.root.find(node => node.props.testID === 'ticket-amount-input').props.value).toBe('128.00');
     await act(async () => tree.unmount());
   });
 

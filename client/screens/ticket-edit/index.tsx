@@ -27,6 +27,7 @@ import { useSafeRouter, useSafeSearchParams } from '@/hooks/useSafeRouter';
 import { unifiedStorageService } from '@/services/local-storage/UnifiedStorageService';
 import AppHeader from '@/components/AppHeader';
 import { DropdownPicker } from '@/components/DropdownPicker';
+import { TicketStructuredFieldsEditor } from '@/components/ticket-fields/TicketStructuredFieldsEditor';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { COMMON_TAGS, getPresetTagLabel } from '@/constants/tags';
 import Toast from 'react-native-toast-message';
@@ -34,6 +35,14 @@ import { createStyles } from './styles';
 import { getPrivacyPasswordStatus, verifyPrivacyPassword } from '@/services/security/PrivacyPasswordService';
 import { isPrivacySessionUnlocked, subscribePrivacySession, unlockPrivacySession } from '@/services/security/PrivacySession';
 import { parseLocalDate } from '@/utils/dateParser';
+import {
+  CREDIT_CURRENCY,
+  mergeCustomValuesForUpdate,
+  normalizeMoneyInput,
+  type TicketCurrency,
+  type TicketCustomFieldValues,
+  type TicketFieldDefinition,
+} from '@/services/ticket-fields/ticketFields';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
 
@@ -53,6 +62,9 @@ interface Ticket {
   notes: string | null;
   ticketDate?: string | null;
   expiryDate?: string | null;
+  amount?: string | null;
+  currency?: TicketCurrency | null;
+  customFields?: TicketCustomFieldValues;
   isPrivate: boolean;
   images: Array<{
     id: string;
@@ -83,6 +95,7 @@ export default function TicketEditScreen() {
 
   // 原始数据（用于判断是否有修改）
   const originalDataRef = useRef<string>('');
+  const originalCustomFieldsRef = useRef<TicketCustomFieldValues>({});
 
   // 表单数据
   const [title, setTitle] = useState('');
@@ -95,6 +108,10 @@ export default function TicketEditScreen() {
   const [selectedCollection, setSelectedCollection] = useState<string | null>(null);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [isPrivate, setIsPrivate] = useState(false);
+  const [amount, setAmount] = useState('');
+  const [currency, setCurrency] = useState<TicketCurrency>(CREDIT_CURRENCY);
+  const [customValues, setCustomValues] = useState<TicketCustomFieldValues>({});
+  const [fieldDefinitions, setFieldDefinitions] = useState<TicketFieldDefinition[]>([]);
   const [images, setImages] = useState<Ticket['images']>([]);
 
   // 自定义标签输入
@@ -122,6 +139,10 @@ export default function TicketEditScreen() {
       setNotes('');
       setLocation('');
       setOcrText('');
+      setAmount('');
+      setCurrency(CREDIT_CURRENCY);
+      setCustomValues({});
+      originalCustomFieldsRef.current = {};
       setImages([]);
       setSelectedTags([]);
       setPrivacyPassword('');
@@ -176,10 +197,10 @@ export default function TicketEditScreen() {
     const currentData = JSON.stringify({
       title, summary, notes, location, ticketDate: formatDate(ticketDate),
       expiryDate: formatDate(expiryDate), ocrText, selectedCollection,
-       selectedTags, isPrivate
+       selectedTags, isPrivate, amount, currency, customValues,
     });
     return currentData !== originalDataRef.current;
-  }, [title, summary, notes, location, ticketDate, expiryDate, ocrText, selectedCollection, selectedTags, isPrivate]);
+  }, [title, summary, notes, location, ticketDate, expiryDate, ocrText, selectedCollection, selectedTags, isPrivate, amount, currency, customValues]);
 
   // 加载票据数据
   useEffect(() => {
@@ -193,6 +214,8 @@ export default function TicketEditScreen() {
 
       setIsLoading(true);
       try {
+        const settings = await unifiedStorageService.getSettings();
+        setFieldDefinitions(settings.ticketFieldDefinitions ?? []);
         const indexItem = (await unifiedStorageService.getTicketIndex()).tickets.find(item => item.id === params.id);
         if (indexItem?.isPrivate && !privacyVerified && !isPrivacySessionUnlocked()) {
           const status = await getPrivacyPasswordStatus();
@@ -223,6 +246,11 @@ export default function TicketEditScreen() {
             setExpiryDate(parseLocalDate(ticket.expiryDate));
             setOcrText(ticket.ocrText || '');
             setSelectedCollection(ticket.collectionId || null);
+            setAmount(ticket.amount ?? '');
+            setCurrency(ticket.currency ?? CREDIT_CURRENCY);
+            const loadedCustomValues = { ...(ticket.customFields ?? {}) };
+            setCustomValues(loadedCustomValues);
+            originalCustomFieldsRef.current = { ...loadedCustomValues };
             setIsPrivate(ticket.isPrivate);
             isPrivateRef.current = ticket.isPrivate;
             // 图片需要转换为本地的 URI
@@ -248,7 +276,10 @@ export default function TicketEditScreen() {
               ocrText: ticket.ocrText || '',
               selectedCollection: ticket.collectionId,
               selectedTags: ticket.tags || [],
-               isPrivate: ticket.isPrivate,
+              isPrivate: ticket.isPrivate,
+              amount: ticket.amount || '',
+              currency: ticket.currency ?? CREDIT_CURRENCY,
+              customValues: loadedCustomValues,
             });
           }
         } else {
@@ -352,6 +383,37 @@ export default function TicketEditScreen() {
       return;
     }
 
+    let money: ReturnType<typeof normalizeMoneyInput>;
+    let mergedCustomFields: TicketCustomFieldValues;
+    try {
+      money = normalizeMoneyInput(amount, currency);
+      // 未知定义可能尚未随备份恢复，不能走严格的“全部 ID 必须存在”校验。
+      // 只提交活动字段的当前值，再由合并逻辑追加停用/删除/未知的原始历史值。
+      const activeIds = new Set(fieldDefinitions
+        .filter(field => field.enabled && !field.deletedAt)
+        .map(field => field.id));
+      const activeValues = Object.fromEntries(
+        Object.entries(customValues).filter(([id]) => activeIds.has(id)),
+      );
+      mergedCustomFields = mergeCustomValuesForUpdate(
+        activeValues,
+        fieldDefinitions,
+        originalCustomFieldsRef.current,
+      );
+      for (const [id, value] of Object.entries(originalCustomFieldsRef.current)) {
+        if (!fieldDefinitions.some(field => field.id === id) && value) {
+          mergedCustomFields[id] = value;
+        }
+      }
+    } catch (error) {
+      Toast.show({
+        type: 'error',
+        text1: t("请检查金额和自定义字段"),
+        text2: error instanceof Error ? t(error.message) : t("输入格式不正确"),
+      });
+      return;
+    }
+
     setIsSaving(true);
     try {
       // 使用统一存储服务更新票据
@@ -368,6 +430,10 @@ export default function TicketEditScreen() {
           collectionId: selectedCollection || undefined,
           tags: selectedTags,
           isPrivate,
+          // 空金额也必须保留自有键：undefined 会覆盖旧值，而不是被存储层当成“未提交”。
+          amount: money.amount,
+          currency: money.currency,
+          customFields: mergedCustomFields,
         }
       );
 
@@ -651,6 +717,17 @@ export default function TicketEditScreen() {
                 textAlignVertical="top"
               />
             </View>
+
+            <TicketStructuredFieldsEditor
+              theme={theme}
+              amount={amount}
+              currency={currency}
+              values={customValues}
+              definitions={fieldDefinitions}
+              onAmountChange={setAmount}
+              onCurrencyChange={setCurrency}
+              onValuesChange={setCustomValues}
+            />
 
             {/* 私密开关 */}
             <View style={styles.switchRow}>

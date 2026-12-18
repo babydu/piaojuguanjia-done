@@ -5,7 +5,8 @@
 
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { localTicketService, type LocalTicketMutationContext } from './LocalTicketService';
+import { localTicketService, type LocalTicketCreateInput, type LocalTicketMutationContext } from './LocalTicketService';
+import type { LocalTicketUpdateInput } from './serviceContracts';
 import { validateWebDavConfig } from '@/services/backup/WebDavBackupService';
 import { validateUserLlmConfig } from '@/services/ai/UserAiService';
 import { cleanupLegacyPrivateTemporaryFiles } from '@/services/security/PrivateStorageCryptoService';
@@ -27,20 +28,7 @@ type TicketOptions = {
   collectionFilter?: string;
 };
 
-type TicketInput = {
-  title: string;
-  summary?: string;
-  ocrText?: string;
-  collectionId?: string;
-  collectionName?: string;
-  location?: string;
-  ticketDate?: string;
-  expiryDate?: string;
-  notes?: string;
-  isPrivate?: boolean;
-  allowLlmProcessing?: boolean;
-  tags?: string[];
-};
+type TicketInput = LocalTicketCreateInput;
 
 export class UnifiedStorageService {
   private initialized = false;
@@ -207,7 +195,7 @@ export class UnifiedStorageService {
 
   async updateTicket(
     ticketId: string,
-    data: Partial<Omit<LocalTicket, 'id' | 'createdAt' | 'images'>>,
+    data: LocalTicketUpdateInput,
   ): Promise<LocalTicket | null> {
     await this.ensureInitialized();
     await this.ensureUserContext();

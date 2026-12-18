@@ -1,4 +1,5 @@
-import type { LocalTicket } from '@/services/local-storage/types';
+import type { LocalTicket, TicketFieldDefinition } from '@/services/local-storage/types';
+import { formatTicketAmount, getDisplayTicketFields } from '@/services/ticket-fields/ticketFields';
 import type { PdfRenderElement, PdfRenderPage, PdfTextElement } from './pdfTypes';
 
 export const PDF_A4_WIDTH = 595;
@@ -26,6 +27,7 @@ export interface PdfLayoutOptions {
   margin: PdfMarginPreset;
   layout: PdfLayoutMode;
   pageNumbers?: boolean;
+  fieldDefinitions?: TicketFieldDefinition[];
 }
 
 export interface PdfTicketSource {
@@ -282,11 +284,16 @@ class PdfLayoutBuilder {
   }
 }
 
-function addBasicInfo(builder: PdfLayoutBuilder, ticket: LocalTicket): void {
+function addBasicInfo(builder: PdfLayoutBuilder, ticket: LocalTicket, definitions: TicketFieldDefinition[] = []): void {
   builder.text(ticket.title || '未命名票据', { fontSize: 17, lineHeight: 23, bold: true, gapAfter: 7, keepTogether: true });
   const fields: string[] = [];
   if (ticket.ticketDate) fields.push(`票据日期：${ticket.ticketDate}`);
   if (ticket.expiryDate) fields.push(`到期日期：${ticket.expiryDate}`);
+  const money = formatTicketAmount(ticket.amount, ticket.currency);
+  if (money) fields.push(`金额：${money}`);
+  for (const field of getDisplayTicketFields(ticket.customFields, definitions)) {
+    fields.push(`${field.name}：${field.value}`);
+  }
   if (ticket.location) fields.push(`地点：${ticket.location}`);
   if (ticket.collectionName) fields.push(`合集：${ticket.collectionName}`);
   const tagNames = ticket.tagRefs?.length ? ticket.tagRefs.map(tag => tag.name) : ticket.tags;
@@ -324,7 +331,7 @@ function buildAutoPages(sources: PdfTicketSource[], options: PdfLayoutOptions): 
       builder.ensureSpace(28);
       builder.line(14);
     }
-    if (options.content.basicInfo) addBasicInfo(builder, source.ticket);
+    if (options.content.basicInfo) addBasicInfo(builder, source.ticket, options.fieldDefinitions);
     if (options.content.images) addImageFlow(builder, source);
     addOptionalText(builder, source.ticket, options.content);
   });
@@ -381,7 +388,7 @@ function buildIdCardPages(sources: PdfTicketSource[], options: PdfLayoutOptions)
   const builder = new PdfLayoutBuilder(PDF_MARGINS[options.margin]);
   sources.forEach(source => {
     builder.newPage();
-    if (options.content.basicInfo) addBasicInfo(builder, source.ticket);
+    if (options.content.basicInfo) addBasicInfo(builder, source.ticket, options.fieldDefinitions);
     const gap = 16;
     const width = (builder.contentWidth - gap) / 2;
     const height = Math.min(300, width * 1.32);

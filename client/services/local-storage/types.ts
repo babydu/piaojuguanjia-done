@@ -2,6 +2,20 @@
  * 本地存储类型定义
  */
 
+import type {
+  TicketCurrency,
+  TicketCustomFieldValues,
+  TicketFieldDefinition,
+} from '@/services/ticket-fields/ticketFields';
+import { sanitizeAmount, sanitizeFieldDefinitions, sanitizeCustomFieldValues } from '@/services/ticket-fields/ticketFields';
+
+export type {
+  TicketCurrency,
+  TicketCustomFieldValues,
+  TicketFieldDefinition,
+  TicketFieldType,
+} from '@/services/ticket-fields/ticketFields';
+
 // 票据与本地标签的稳定引用；名称仅用于展示，重命名不会改变 ID。
 export interface TicketTagRef {
   id: string;
@@ -29,6 +43,9 @@ export interface TicketIndexItem {
   tagRefs?: TicketTagRef[]; // 公开票据的稳定标签引用；私密占位项必须省略
   hasOcr?: boolean; // 是否已识别出 OCR 文本，供统计页免读盘统计；旧索引项可能缺失
   metadataPending?: boolean; // 私密索引占位项，解锁后需要从密文元数据补全
+  // 金额仅用于公开票据列表展示；私密占位项必须省略。
+  amount?: string;
+  currency?: TicketCurrency;
 }
 
 // 票据索引
@@ -61,6 +78,9 @@ export interface LocalTicket {
   ticketDate?: string;       // YYYY-MM-DD
   expiryDate?: string;
   notes?: string;
+  amount?: string;          // 规范化十进制字符串；空值表示未填写
+  currency?: TicketCurrency;
+  customFields?: TicketCustomFieldValues; // key 为字段定义 ID
   isPrivate: boolean;
   allowLlmProcessing?: boolean;
   createdAt: string;
@@ -124,6 +144,7 @@ export interface LocalSettings {
   allowPrivateCloudStorage: boolean;
   webdav?: WebDavBackupConfig;
   llm?: UserLlmConfig;
+  ticketFieldDefinitions?: TicketFieldDefinition[];
   theme?: string;
   avatar?: string;
   lastUpdated: string;
@@ -177,14 +198,32 @@ export const DEFAULT_LOCAL_SETTINGS: LocalSettings = {
  * 个人版始终以设备本地数据为唯一业务数据源。
  */
 export function normalizeLocalSettings(settings: LocalSettings): LocalSettings {
+  const ticketFieldDefinitions = sanitizeFieldDefinitions(settings.ticketFieldDefinitions);
   return {
     ...settings,
     storageMode: 'local-only',
     cloudBackup: false,
     allowPrivateCloudStorage: false,
+    ticketFieldDefinitions,
     ...(settings.llm
       ? { llm: { ...settings.llm, vision: { enabled: settings.llm.vision?.enabled === true } } }
       : {}),
+  };
+}
+
+/** 读取旧元数据/恢复数据的唯一兼容入口；不修改传入对象。 */
+export function normalizeLocalTicket<T extends LocalTicket>(
+  ticket: T,
+  definitions: readonly TicketFieldDefinition[] = [],
+): T {
+  const customFields = sanitizeCustomFieldValues(ticket.customFields, definitions);
+  const money = sanitizeAmount(ticket.amount, ticket.currency);
+  // 显式覆盖，避免畸形旧金额因 sanitizeAmount 返回空对象而原样残留。
+  return {
+    ...ticket,
+    amount: money.amount,
+    currency: money.currency,
+    customFields,
   };
 }
 

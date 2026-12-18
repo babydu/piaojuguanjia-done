@@ -56,6 +56,7 @@ function AppNavigator() {
         <Stack.Screen name="ticket-detail" options={{ title: t("票据详情") }} />
         <Stack.Screen name="ticket-edit" options={{ title: t("编辑票据") }} />
         <Stack.Screen name="tags" options={{ title: t("标签管理") }} />
+        <Stack.Screen name="ticket-fields" options={{ title: t("票据字段") }} />
         <Stack.Screen name="collections" options={{ title: t("合集管理") }} />
         <Stack.Screen name="membership" options={{ title: t("个人版功能") }} />
         <Stack.Screen name="settings" options={{ title: t("设置") }} />

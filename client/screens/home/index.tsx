@@ -32,6 +32,7 @@ import { intersectSelectedIds } from './selection';
 import { matchesTicketFilters } from '@/services/local-storage/ticket-filter';
 import { PressableScale } from '@/components/Motion';
 import { Chip, ConfirmDialog, EmptyState, TicketListSkeleton } from '@/components/ui';
+import { formatTicketAmount } from '@/services/ticket-fields/ticketFields';
 
 interface Ticket {
   id: string;
@@ -42,6 +43,8 @@ interface Ticket {
   location: string | null;
   notes: string | null;
   ticketDate: string | null;
+  amount?: string;
+  currency?: string;
   isPrivate: boolean;
   createdAt: string;
   images: Array<{
@@ -159,6 +162,8 @@ export default function HomeScreen() {
         id: item.id,
         title: item.title,
         ticketDate: item.ticketDate,
+        amount: item.isPrivate ? undefined : item.amount,
+        currency: item.isPrivate ? undefined : item.currency,
         createdAt: item.createdAt,
         thumbnailPath: item.thumbnailPath,
         imageCount: item.imageCount,
@@ -248,6 +253,8 @@ export default function HomeScreen() {
         id: item.id,
         title: item.title,
         ticketDate: item.ticketDate,
+        amount: item.isPrivate ? undefined : item.amount,
+        currency: item.isPrivate ? undefined : item.currency,
         createdAt: item.createdAt,
         thumbnailPath: item.thumbnailPath,
         imageCount: item.imageCount,
@@ -670,6 +677,14 @@ export default function HomeScreen() {
 
         {/* 底部信息 */}
         <View style={styles.ticketMeta}>
+          {!item.isPrivate && item.amount ? (
+            <View style={styles.metaItem}>
+              <FontAwesome6 name="coins" size={IconSize.xs} color={theme.textMuted} />
+              <ThemedText variant="captionMedium" color={theme.textSecondary}>
+                {formatTicketAmount(item.amount, item.currency)}
+              </ThemedText>
+            </View>
+          ) : null}
           {item.ticketDate && (
             <View style={styles.metaItem}>
               <FontAwesome6 name="calendar" size={IconSize.xs} color={theme.textMuted} />

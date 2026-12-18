@@ -79,6 +79,7 @@ export class SqliteTicketIndexStore {
       isPrivate: true,
       imageCount: 0,
       metadataPending: true,
+      // amount/currency 与标题、日期一样属于私密元数据，禁止写入影子索引。
     };
   }
 

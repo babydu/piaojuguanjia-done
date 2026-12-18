@@ -35,6 +35,28 @@ describe('PDF layout', () => {
     expect(text).not.toContain('备注内容');
   });
 
+  it('基本信息输出金额、自定义字段和缺失定义的历史值', () => {
+    const pages = buildPdfPages([source(ticket({
+      amount: '88.50',
+      currency: 'CNY',
+      customFields: { merchant: '测试商户', removed: '历史内容' },
+    }))], {
+      content: { ...DEFAULT_PDF_CONTENT, images: false },
+      margin: 'standard',
+      layout: 'auto',
+      fieldDefinitions: [{
+        id: 'merchant', name: '商户', type: 'text', enabled: true, sortOrder: 0,
+        createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+      }],
+    });
+    const text = pages[0].elements.filter(element => element.type === 'text').map(element => element.text).join('\n');
+    expect(text).toContain('金额：');
+    expect(text).toContain('88.50');
+    expect(text).toContain('商户：测试商户');
+    expect(text).toContain('历史字段：历史内容');
+    expect(text).not.toContain('removed');
+  });
+
   it('仅图片模式不输出票据标题', () => {
     const pages = buildPdfPages([source(ticket(), ['file:///a.jpg'])], {
       content: { images: true, basicInfo: false, ocrText: false, summary: false, notes: false },

@@ -49,6 +49,7 @@ jest.mock('@/services/local-storage', () => ({
   unifiedStorageService: {
     getTicketIndex: jest.fn(),
     getTicket: jest.fn(),
+    getSettings: jest.fn(),
     resolveTicketImageUri: jest.fn(),
     deleteTicket: jest.fn(),
   },
@@ -87,6 +88,7 @@ jest.mock('react-native-reanimated', () => ({
 
 const getTicketIndex = unifiedStorageService.getTicketIndex as jest.Mock;
 const getTicket = unifiedStorageService.getTicket as jest.Mock;
+const getSettings = unifiedStorageService.getSettings as jest.Mock;
 
 function ticket(id: string, title: string, ticketDate: string | null = null) {
   return {
@@ -103,6 +105,7 @@ describe('TicketDetailScreen 加载与日期', () => {
     mockParams = { id: 'ticket-a' };
     mockFocusCallback = null;
     getTicketIndex.mockResolvedValue({ tickets: [] });
+    getSettings.mockResolvedValue({ ticketFieldDefinitions: [] });
   });
 
   it('ID 变化后忽略旧请求的迟到响应', async () => {
@@ -131,6 +134,28 @@ describe('TicketDetailScreen 加载与日期', () => {
     await act(async () => { mockFocusCallback?.(); });
     expect(getTicket).toHaveBeenCalledTimes(2);
     expect(tree.root.findAllByType(Text).map(node => node.props.children)).toContain('编辑后');
+    await act(async () => tree.unmount());
+  });
+
+  it('显示金额、自定义字段及已删除定义的历史值', async () => {
+    getSettings.mockResolvedValue({
+      ticketFieldDefinitions: [{
+        id: 'merchant', name: '商户', type: 'text', enabled: true, sortOrder: 0,
+        createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+      }],
+    });
+    getTicket.mockResolvedValue({
+      ...ticket('ticket-a', '金额票据'),
+      amount: '88.50', currency: 'CNY',
+      customFields: { merchant: '测试商户', removed: '历史内容' },
+    });
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<TicketDetailScreen />); });
+    const text = tree.root.findAllByType(Text).map(node => node.props.children).flat().join('|');
+    expect(text).toContain('88.50');
+    expect(text).toContain('测试商户');
+    expect(text).toContain('历史内容');
+    expect(text).not.toContain('removed');
     await act(async () => tree.unmount());
   });
 

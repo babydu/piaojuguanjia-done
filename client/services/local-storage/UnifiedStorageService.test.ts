@@ -96,6 +96,22 @@ describe('UnifiedStorageService 本地优先入口', () => {
     expect(mockLocalTicketService.searchTickets).toHaveBeenCalledWith('票据');
   });
 
+  it('创建和更新时原样传递金额、币种和自定义字段', async () => {
+    const service = new UnifiedStorageService();
+    const input = {
+      title: '结构化票据',
+      amount: '88.50',
+      currency: 'CNY',
+      customFields: { merchant: '测试商户' },
+    };
+
+    await service.createTicket(input, ['file:///image.jpg']);
+    await service.updateTicket('ticket-1', input);
+
+    expect(mockLocalTicketService.createTicket).toHaveBeenCalledWith(input, ['file:///image.jpg']);
+    expect(mockLocalTicketService.updateTicket).toHaveBeenCalledWith('ticket-1', input);
+  });
+
   it('存储统计等待用户切换完成后才读取新 owner', async () => {
     const service = new UnifiedStorageService();
     await service.initialize();

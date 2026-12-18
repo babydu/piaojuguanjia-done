@@ -1,4 +1,10 @@
-import { DEFAULT_LOCAL_SETTINGS, normalizeLocalSettings, type LocalSettings } from './types';
+import {
+  DEFAULT_LOCAL_SETTINGS,
+  normalizeLocalSettings,
+  normalizeLocalTicket,
+  type LocalSettings,
+  type LocalTicket,
+} from './types';
 
 describe('normalizeLocalSettings', () => {
   it('uses local-only defaults', () => {
@@ -22,6 +28,7 @@ describe('normalizeLocalSettings', () => {
       storageMode: 'local-only',
       cloudBackup: false,
       allowPrivateCloudStorage: false,
+      ticketFieldDefinitions: [],
     });
   });
 
@@ -70,5 +77,35 @@ describe('normalizeLocalSettings', () => {
     });
 
     expect(settings.avatar).toBe('preset:cat');
+  });
+});
+
+describe('normalizeLocalTicket', () => {
+  const base: LocalTicket = {
+    id: 'ticket-1',
+    title: '旧票据',
+    isPrivate: false,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    images: [],
+    tags: [],
+  };
+
+  it('drops malformed legacy money instead of keeping stale values', () => {
+    const normalized = normalizeLocalTicket({ ...base, amount: 'abc', currency: 'CNY' });
+    expect(normalized.amount).toBeUndefined();
+    expect(normalized.currency).toBeUndefined();
+  });
+
+  it('keeps valid money and sanitizes custom values', () => {
+    const normalized = normalizeLocalTicket({
+      ...base,
+      amount: '12.30',
+      currency: 'USD',
+      customFields: { invoice: 'INV-1', 'bad id': 'drop' },
+    });
+    expect(normalized.amount).toBe('12.30');
+    expect(normalized.currency).toBe('USD');
+    expect(normalized.customFields).toEqual({ invoice: 'INV-1' });
   });
 });

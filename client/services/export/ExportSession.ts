@@ -60,6 +60,10 @@ export class ExportSession {
     let retained = false;
     try {
       const tickets = await this.read(mutation);
+      // 旧版测试/兼容上下文可能没有设置读取能力；PDF 仍可导出票据正文。
+      const settings = typeof mutation.getSettings === 'function'
+        ? await mutation.getSettings().catch(() => null)
+        : null;
       const content = effectiveContent(this.options);
       const sources: PdfTicketSource[] = [];
       let totalBytes = 0;
@@ -105,7 +109,11 @@ export class ExportSession {
         }
         sources.push({ ticket, imageUris });
       }
-      const pages = this.options.format === 'pdf' ? buildPdfPages(sources, { ...this.options, pageNumbers: false }) : [];
+      const pages = this.options.format === 'pdf' ? buildPdfPages(sources, {
+        ...this.options,
+        pageNumbers: false,
+        fieldDefinitions: settings?.ticketFieldDefinitions ?? [],
+      }) : [];
       if (pages.length > EXPORT_LIMITS.pdfPages) throw new Error('PDF 最多1000张图片、200页、200张票据');
       this.check();
       await exportBridge().bindSources(this.id);

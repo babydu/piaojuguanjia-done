@@ -239,6 +239,12 @@ export default function SettingsScreen() {
               showChevron={false}
             />
             <ListRow
+              icon="list-check"
+              title={t("票据字段")}
+              subtitle={t("管理金额以外的自定义字段")}
+              onPress={() => router.push('/ticket-fields')}
+            />
+            <ListRow
               icon="lock"
               title={t("隐私箱密码")}
               subtitle={t("使用设备安全存储验证")}

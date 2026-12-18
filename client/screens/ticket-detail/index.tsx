@@ -32,6 +32,8 @@ import { getPrivacyPasswordStatus, verifyPrivacyPassword } from '@/services/secu
 import { isPrivacySessionUnlocked, subscribePrivacySession, unlockPrivacySession } from '@/services/security/PrivacySession';
 import { createStyles } from './styles';
 import { parseLocalDate } from '@/utils/dateParser';
+import { TicketStructuredFieldsView } from '@/components/ticket-fields/TicketStructuredFieldsView';
+import type { TicketCustomFieldValues, TicketFieldDefinition } from '@/services/ticket-fields/ticketFields';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
 const IMAGE_WIDTH = SCREEN_WIDTH - 32; // 减去左右边距
@@ -54,6 +56,9 @@ interface Ticket {
   notes: string | null;
   ticketDate?: string | null;
   expiryDate?: string | null;
+  amount?: string;
+  currency?: string;
+  customFields?: TicketCustomFieldValues;
   isPrivate: boolean;
   createdAt: string;
   images: TicketImage[];
@@ -201,6 +206,7 @@ export default function TicketDetailScreen() {
   }, []);
 
   const [ticket, setTicket] = useState<Ticket | null>(null);
+  const [fieldDefinitions, setFieldDefinitions] = useState<TicketFieldDefinition[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isDeleting, setIsDeleting] = useState(false);
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
@@ -285,8 +291,12 @@ export default function TicketDetailScreen() {
           setNeedPrivacyVerify(true);
           return;
         }
-        const localTicket = await unifiedStorageService.getTicket(ticketId);
+        const [localTicket, settings] = await Promise.all([
+          unifiedStorageService.getTicket(ticketId),
+          unifiedStorageService.getSettings().catch(() => null),
+        ]);
         if (!isCurrent()) return;
+        setFieldDefinitions(settings?.ticketFieldDefinitions ?? []);
 
         if (localTicket) {
           const isLocalTicket = 'localPath' in localTicket && typeof localTicket.localPath === 'string';
@@ -302,6 +312,9 @@ export default function TicketDetailScreen() {
               notes: localData.notes || null,
               ticketDate: localData.ticketDate || null,
               expiryDate: localData.expiryDate || null,
+              amount: localData.amount,
+              currency: localData.currency,
+              customFields: localData.customFields,
               isPrivate: localData.isPrivate,
               createdAt: localData.createdAt,
               images: await Promise.all(localData.images.map(async img => ({
@@ -670,6 +683,14 @@ export default function TicketDetailScreen() {
               </ThemedText>
             </View>
           )}
+
+          <TicketStructuredFieldsView
+            theme={theme}
+            amount={ticket.amount}
+            currency={ticket.currency}
+            customFields={ticket.customFields}
+            definitions={fieldDefinitions}
+          />
 
           {/* 基本信息 */}
           <View style={styles.infoGrid}>
