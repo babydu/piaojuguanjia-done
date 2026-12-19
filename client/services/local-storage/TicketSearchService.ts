@@ -9,6 +9,7 @@ import { type TicketFieldDefinition } from '@/services/ticket-fields/ticketField
 
 import { type LocalSettings, type LocalTicket, type TicketIndex, type TicketIndexItem } from './types';
 import { buildTicketSearchHaystack, createTicketIndexItem } from './ticketIndexMapping';
+import { scoreTicketRelevance } from './ticketRelevance';
 
 /** 正文搜索缓存上限，超出后按插入顺序淘汰最早的票据。 */
 const SEARCH_CACHE_MAX_CHARS = 4_000_000;
@@ -76,7 +77,7 @@ export class TicketSearchService {
     const settings = await this.options.getSettings().catch(() => null);
     const fieldDefinitions = settings?.ticketFieldDefinitions ?? [];
     const index = await this.options.getIndex();
-    const results: TicketIndexItem[] = [];
+    const results: Array<{ item: TicketIndexItem; score: number }> = [];
 
     // 隐私箱锁定态下，私密票据的标题与内容均不参与搜索，避免泄露存在性
     const privacyUnlocked = isPrivacySessionUnlocked();
@@ -84,14 +85,21 @@ export class TicketSearchService {
       ? index.tickets
       : index.tickets.filter(item => item.isPrivate === false);
 
-    const matched = new Array<TicketIndexItem | null>(candidates.length).fill(null);
+    const matched = new Array<{ item: TicketIndexItem; score: number } | null>(candidates.length).fill(null);
     const inspect = async (item: TicketIndexItem, candidateIndex: number): Promise<void> => {
+      const tagNames = (item.tagRefs ?? []).map(ref => ref.name);
+      const baseSignals = {
+        keyword: keywordLower,
+        title: item.title,
+        tagNames,
+        collectionName: item.collectionName,
+      };
       // 标题和索引内的标签名可直接命中，避免为常见关键词读取票据元数据。
       const indexedHit = item.title.toLowerCase().includes(keywordLower)
-        || (item.tagRefs ?? []).some(ref => ref.name.toLowerCase().includes(keywordLower));
+        || tagNames.some(name => name.toLowerCase().includes(keywordLower));
 
       if (indexedHit && !item.isPrivate) {
-        matched[candidateIndex] = item;
+        matched[candidateIndex] = { item, score: scoreTicketRelevance({ ...baseSignals, haystack: null }) };
         return;
       }
 
@@ -99,19 +107,32 @@ export class TicketSearchService {
       if (item.isPrivate) {
         const privateTicket = await this.options.loadTicket(item.id);
         if (!privateTicket) return;
+        let haystack: string | null = null;
         if (!indexedHit) {
-          const haystack = buildTicketSearchHaystack(privateTicket, fieldDefinitions);
+          haystack = buildTicketSearchHaystack(privateTicket, fieldDefinitions);
           if (!haystack.includes(keywordLower)) return;
         }
-        matched[candidateIndex] = createTicketIndexItem(privateTicket, true);
+        const matchedItem = createTicketIndexItem(privateTicket, true);
+        matched[candidateIndex] = {
+          item: matchedItem,
+          score: scoreTicketRelevance({
+            ...baseSignals,
+            title: matchedItem.title,
+            tagNames: (matchedItem.tagRefs ?? []).map(ref => ref.name),
+            collectionName: matchedItem.collectionName,
+            haystack,
+          }),
+        };
         return;
       }
 
       const data = await this.getSearchData(item, fieldDefinitions);
       if (data?.haystack.includes(keywordLower)) {
-        matched[candidateIndex] = data.ticket
-          ? createTicketIndexItem(data.ticket, true)
-          : item;
+        const matchedItem = data.ticket ? createTicketIndexItem(data.ticket, true) : item;
+        matched[candidateIndex] = {
+          item: matchedItem,
+          score: scoreTicketRelevance({ ...baseSignals, haystack: data.haystack }),
+        };
       }
     };
 
@@ -133,10 +154,16 @@ export class TicketSearchService {
       }
     }));
     if (failures.length > 0) throw failures[0];
-    for (const item of matched) {
-      if (item) results.push(item);
+    for (const entry of matched) {
+      if (entry) results.push(entry);
     }
 
-    return results;
+    return results
+      .sort((left, right) => (
+        right.score - left.score
+        || right.item.updatedAt.localeCompare(left.item.updatedAt)
+        || right.item.createdAt.localeCompare(left.item.createdAt)
+      ))
+      .map(entry => entry.item);
   }
 }

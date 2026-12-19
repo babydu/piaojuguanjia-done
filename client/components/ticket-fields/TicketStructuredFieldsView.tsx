@@ -34,16 +34,19 @@ export function TicketStructuredFieldsView({ theme, amount, currency, customFiel
           <ThemedText variant="bodyMedium" color={theme.textPrimary}>{money}</ThemedText>
         </View>
       ) : null}
-      {fields.map(field => (
-        <View key={field.id} style={styles.row}>
-          <ThemedText variant="small" color={theme.textMuted}>
-            {field.historical ? `${field.name} · ${t("历史")}` : field.name}
-          </ThemedText>
-          <ThemedText variant="body" color={theme.textSecondary} style={styles.value} selectable>
-            {field.value}
-          </ThemedText>
-        </View>
-      ))}
+      {fields.map(field => {
+        const name = field.name === '历史字段' ? t('历史字段') : field.name;
+        return (
+          <View key={field.id} style={styles.row}>
+            <ThemedText variant="small" color={theme.textMuted}>
+              {field.historical ? `${name} · ${t("历史")}` : name}
+            </ThemedText>
+            <ThemedText variant="body" color={theme.textSecondary} style={styles.value} selectable>
+              {field.value}
+            </ThemedText>
+          </View>
+        );
+      })}
     </View>
   );
 }

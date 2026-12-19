@@ -57,6 +57,49 @@ describe('PDF layout', () => {
     expect(text).not.toContain('removed');
   });
 
+  it('按繁体中文导出标签与页码', () => {
+    const pages = buildPdfPages([source(ticket({
+      amount: '88.50',
+      currency: 'TWD',
+      location: '台北',
+      tags: ['發票'],
+      customFields: { removed: '歷史內容' },
+    }))], {
+      content: { ...DEFAULT_PDF_CONTENT, images: false },
+      margin: 'standard',
+      layout: 'auto',
+      language: 'zh-TW',
+    });
+    const text = pages[0].elements.filter(element => element.type === 'text').map(element => element.text).join('\n');
+    expect(text).toContain('金額：');
+    expect(text).toContain('地點：台北');
+    expect(text).toContain('標籤：發票');
+    expect(text).toContain('歷史欄位：歷史內容');
+    expect(text).toContain('第 1 / 1 頁');
+  });
+
+  it('按英文导出标签与页码', () => {
+    const pages = buildPdfPages([source(ticket({
+      amount: '88.50',
+      currency: 'USD',
+      location: 'Taipei',
+      tags: ['invoice', 'travel'],
+      customFields: { removed: 'legacy' },
+    }))], {
+      content: { ...DEFAULT_PDF_CONTENT, images: false },
+      margin: 'standard',
+      layout: 'auto',
+      language: 'en',
+    });
+    const text = pages[0].elements.filter(element => element.type === 'text').map(element => element.text).join('\n');
+    expect(text).toContain('Amount: ');
+    expect(text).toContain('Location: Taipei');
+    expect(text).toContain('Tags: invoice, travel');
+    expect(text).toContain('Historical field: legacy');
+    expect(text).toContain('Page 1 / 1');
+    expect(text).not.toContain('金额');
+  });
+
   it('仅图片模式不输出票据标题', () => {
     const pages = buildPdfPages([source(ticket(), ['file:///a.jpg'])], {
       content: { images: true, basicInfo: false, ocrText: false, summary: false, notes: false },

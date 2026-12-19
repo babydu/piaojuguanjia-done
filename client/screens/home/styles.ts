@@ -10,56 +10,17 @@ export const createStyles = (theme: Theme) => {
     scrollContent: {
       paddingBottom: Spacing.lg,
     },
-    // Search Bar - 可输入的搜索框
-    searchBar: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      marginTop: Spacing.sm,
-      paddingHorizontal: Spacing.md,
-      backgroundColor: theme.backgroundDefault,
-      borderRadius: BorderRadius.full,
-      borderWidth: 1,
-      borderColor: theme.border,
-      minHeight: 48,
-    },
-    searchInput: {
-      flex: 1,
-      paddingVertical: Spacing.sm + 2,
-      paddingHorizontal: Spacing.sm,
-      fontSize: 15,
-      color: theme.textPrimary,
-    },
-    clearSearchBtn: {
-      padding: Spacing.xs,
-    },
-    searchBtn: {
+    // 新建票据浮动按钮
+    fab: {
+      position: 'absolute',
+      right: Spacing.xl,
+      width: 56,
+      height: 56,
+      borderRadius: BorderRadius["3xl"],
       backgroundColor: theme.accent,
-      paddingVertical: Spacing.xs + 2,
-      paddingHorizontal: Spacing.md,
-      borderRadius: BorderRadius.full,
-      marginLeft: Spacing.sm,
-    },
-    // New Ticket Button - 简洁的单按钮
-    newTicketBtn: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      marginTop: Spacing.lg,
-      minHeight: 48,
-      paddingVertical: Spacing.sm + 2,
-      paddingHorizontal: Spacing.lg,
-      backgroundColor: theme.accent,
-      borderRadius: BorderRadius.lg,
-      gap: Spacing.sm,
-      ...Shadows.sm,
-    },
-    newTicketIcon: {
-      width: 28,
-      height: 28,
-      borderRadius: 14,
-      backgroundColor: `${theme.onAccent}33`,
       justifyContent: 'center',
       alignItems: 'center',
+      ...Shadows.lg,
     },
     // Filter Section
     filterSection: {

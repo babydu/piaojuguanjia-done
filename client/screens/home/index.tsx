@@ -4,10 +4,8 @@ import {
   View,
   TouchableOpacity,
   FlatList,
-  TextInput,
   ActivityIndicator,
   RefreshControl,
-  Keyboard,
   BackHandler,
   AppState,
 } from 'react-native';
@@ -29,7 +27,6 @@ import { useAppOperation } from '@/contexts/AppOperationContext';
 import { parseLocalDate } from '@/utils/dateParser';
 import { createStyles } from './styles';
 import { intersectSelectedIds } from './selection';
-import { matchesTicketFilters } from '@/services/local-storage/ticket-filter';
 import { PressableScale } from '@/components/Motion';
 import { Chip, ConfirmDialog, EmptyState, TicketListSkeleton } from '@/components/ui';
 import { formatTicketAmount } from '@/services/ticket-fields/ticketFields';
@@ -90,10 +87,6 @@ export default function HomeScreen() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadError, setLoadError] = useState(false);
 
-  // 搜索状态
-  const [searchText, setSearchText] = useState('');
-  const [isSearching, setIsSearching] = useState(false);
-
   // 筛选状态
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [selectedCollection, setSelectedCollection] = useState<string | null>(null);
@@ -140,9 +133,8 @@ export default function HomeScreen() {
   }, []);
 
   // 加载票据列表（使用统一存储服务）
-  const fetchTickets = useCallback(async (forceRefresh = false) => {
+  const fetchTickets = useCallback(async () => {
     const requestId = ++latestTicketRequestRef.current;
-    setIsSearching(false);
     // 列表已有数据时静默刷新，避免返回页面或切回前台时整屏闪成加载态。
     const showLoading = !hasListDataRef.current;
     if (showLoading) setIsLoading(true);
@@ -208,7 +200,7 @@ export default function HomeScreen() {
       try {
         await unifiedStorageService.initialize();
         loadBaseData();
-        fetchTickets(true);
+        fetchTickets();
       } catch (error) {
         hasInitializedRef.current = false;
         setIsLoading(false);
@@ -220,116 +212,17 @@ export default function HomeScreen() {
     initAndLoad();
   }, [loadBaseData, fetchTickets]);
 
-  // 搜索票据
-  const handleSearch = useCallback(async () => {
-    const keyword = searchText.trim();
-
-    if (!keyword) {
-      // 如果搜索词为空，重新加载全部票据
-      fetchTickets();
-      return;
-    }
-
-    setIsSearching(true);
-    Keyboard.dismiss();
-    const requestId = ++latestTicketRequestRef.current;
-
-    try {
-      // 使用统一存储服务搜索
-      const results = await unifiedStorageService.searchTickets(keyword);
-      if (requestId !== latestTicketRequestRef.current) return;
-
-      const ticketsData: Ticket[] = results
-        .filter(item => matchesTicketFilters(item, {
-          tagId: selectedTag,
-          collectionId: selectedCollection,
-        }))
-        .sort((left, right) => {
-          const timeLeft = new Date(left.createdAt).getTime();
-          const timeRight = new Date(right.createdAt).getTime();
-          return sortBy === 'oldest' ? timeLeft - timeRight : timeRight - timeLeft;
-        })
-        .map(item => ({
-        id: item.id,
-        title: item.title,
-        ticketDate: item.ticketDate,
-        amount: item.isPrivate ? undefined : item.amount,
-        currency: item.isPrivate ? undefined : item.currency,
-        createdAt: item.createdAt,
-        thumbnailPath: item.thumbnailPath,
-        imageCount: item.imageCount,
-        images: item.thumbnailPath ? [{
-          id: '0',
-          url: item.thumbnailPath,
-          thumbnailUrl: item.thumbnailPath,
-          sortOrder: 0,
-        }] : [],
-        tags: (item.tagRefs ?? []).map(tag => ({ id: tag.id, name: tag.name })),
-        ocrText: null,
-        collectionId: item.collectionId ?? null,
-        collection: item.collectionId && item.collectionName
-          ? { id: item.collectionId, name: item.collectionName }
-          : undefined,
-        location: null,
-        notes: null,
-          isPrivate: item.isPrivate || false,
-        }));
-
-       setTickets(ticketsData);
-
-      if (ticketsData.length === 0) {
-        Toast.show({ type: 'info', text1: t("未找到相关票据"), position: 'top' });
-      }
-    } catch (error) {
-      if (requestId !== latestTicketRequestRef.current) return;
-      console.error('搜索失败:', error);
-      Toast.show({ type: 'error', text1: t("搜索失败"), text2: t("请稍后重试") });
-    } finally {
-      if (requestId === latestTicketRequestRef.current) setIsSearching(false);
-    }
-  }, [fetchTickets, searchText, selectedTag, selectedCollection, sortBy, t]);
-
-  // 筛选/排序变化时，若正在搜索则沿用关键词重新查询，避免结果与当前筛选不一致。
-  useEffect(() => {
-    if (!hasInitializedRef.current) return;
-    if (searchText.trim()) void handleSearch();
-    else fetchTickets(true);
-    // 仅在筛选/排序变化时触发；输入关键词由搜索按钮提交。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedTag, selectedCollection, sortBy]);
-
-  // 清除搜索
-  const clearSearch = () => {
-    setSearchText('');
-    fetchTickets();
-  };
-
-  // 统一的“重新拉取当前视图”入口：搜索态下保持关键字生效，并合并
-  // 焦点、回前台、隐私解锁等多个来源在同一时刻触发的重复刷新。
-  // 依赖全部通过 ref 读取，保证 refreshList 自身恒定，避免 useFocusEffect 因回调变化重复触发。
-  const searchTextRef = useRef(searchText);
-  const listActionsRef = useRef({ fetchTickets, loadBaseData, handleSearch });
-  useEffect(() => {
-    searchTextRef.current = searchText;
-  }, [searchText]);
-  useEffect(() => {
-    listActionsRef.current = { fetchTickets, loadBaseData, handleSearch };
-  });
-
+  // 统一的“重新拉取当前视图”入口：合并焦点、回前台、隐私解锁等多个来源
+  // 在同一时刻触发的重复刷新。
   const refreshList = useCallback(async () => {
     if (isRefreshingListRef.current) return;
     isRefreshingListRef.current = true;
     try {
-      const actions = listActionsRef.current;
-      if (searchTextRef.current.trim()) {
-        await actions.handleSearch();
-      } else {
-        await Promise.all([actions.loadBaseData(), actions.fetchTickets(true)]);
-      }
+      await Promise.all([loadBaseData(), fetchTickets()]);
     } finally {
       isRefreshingListRef.current = false;
     }
-  }, []);
+  }, [fetchTickets, loadBaseData]);
 
   // 页面返回焦点时刷新数据（用于从其他页面返回的场景）
   useFocusEffect(
@@ -349,7 +242,6 @@ export default function HomeScreen() {
   useEffect(() => {
     const unsubscribe = subscribePrivacySession(unlocked => {
       latestTicketRequestRef.current += 1;
-      setIsSearching(false);
       if (!unlocked) {
         setTickets([]);
         hasListDataRef.current = false;
@@ -395,7 +287,6 @@ export default function HomeScreen() {
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
     try {
-      // 沿用当前视图（搜索态继续按关键字刷新）
       await refreshList();
     } catch (error) {
       console.error('刷新失败:', error);
@@ -429,7 +320,6 @@ export default function HomeScreen() {
     setSelectedTag(null);
     setSelectedCollection(null);
     setSortBy('newest');
-    setSearchText('');
     if (!hasActiveFilter) {
       fetchTickets();
     }
@@ -707,7 +597,6 @@ export default function HomeScreen() {
       backgroundColor={theme.backgroundRoot}
       statusBarStyle={isDark ? 'light' : 'dark'}
       safeAreaEdges={['top']}
-      style={{ paddingBottom: selectMode ? 0 : insets.bottom }}
     >
       <AppHeader />
 
@@ -715,7 +604,11 @@ export default function HomeScreen() {
         data={tickets}
         renderItem={renderTicketItem}
         keyExtractor={(item) => item.id}
-        contentContainerStyle={[styles.scrollContent, styles.ticketList]}
+        contentContainerStyle={[
+          styles.scrollContent,
+          styles.ticketList,
+          !selectMode && { paddingBottom: insets.bottom + Spacing.xl + 56 + Spacing.md },
+        ]}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
@@ -729,40 +622,6 @@ export default function HomeScreen() {
         }
         ListHeaderComponent={
           <>
-            {/* 搜索框 - 可直接输入搜索 */}
-            <View style={styles.searchBar}>
-              <FontAwesome6 name="magnifying-glass" size={IconSize.sm} color={theme.textMuted} />
-              <TextInput
-                style={styles.searchInput}
-                placeholder={t("搜索票据...")}
-                placeholderTextColor={theme.textMuted}
-                value={searchText}
-                onChangeText={setSearchText}
-                onSubmitEditing={handleSearch}
-                returnKeyType="search"
-              />
-              {searchText.length > 0 && (
-                <TouchableOpacity onPress={clearSearch} style={styles.clearSearchBtn} accessibilityRole="button" accessibilityLabel={t("清除搜索")}>
-                  <FontAwesome6 name="xmark" size={IconSize.sm} color={theme.textMuted} />
-                </TouchableOpacity>
-              )}
-              <TouchableOpacity style={styles.searchBtn} onPress={handleSearch} accessibilityRole="button" accessibilityLabel={t("搜索")}>
-                {isSearching ? (
-                  <ActivityIndicator size="small" color={theme.onAccent} />
-                ) : (
-                  <ThemedText variant="smallMedium" color={theme.onAccent}>{t("搜索")}</ThemedText>
-                )}
-              </TouchableOpacity>
-            </View>
-
-            {/* 新建票据按钮 */}
-            <PressableScale style={styles.newTicketBtn} onPress={handleNewTicket} pressedScale={0.985} accessibilityRole="button" accessibilityLabel={t("新建票据")}>
-              <View style={styles.newTicketIcon}>
-                <FontAwesome6 name="plus" size={IconSize.md} color={theme.onAccent} />
-              </View>
-              <ThemedText variant="bodyMedium" color={theme.onAccent}>{t("新建票据")}</ThemedText>
-            </PressableScale>
-
             {/* 筛选区域 */}
             <View style={styles.filterSection}>
               <View style={styles.filterRow}>
@@ -798,7 +657,7 @@ export default function HomeScreen() {
                 />
 
                 {/* 清除筛选 */}
-                {(selectedTag || selectedCollection || searchText) && (
+                {(selectedTag || selectedCollection) && (
                   <TouchableOpacity style={styles.clearBtn} onPress={clearFilters}>
                     <FontAwesome6 name="xmark" size={12} color={theme.textMuted} />
                   </TouchableOpacity>
@@ -810,7 +669,7 @@ export default function HomeScreen() {
             <View style={styles.ticketSection}>
               <View style={styles.sectionHeader}>
                 <ThemedText variant="bodyMedium" color={theme.textPrimary}>
-                  {searchText ? t("搜索结果") : t("我的票据")}
+                  {t("我的票据")}
                 </ThemedText>
                 <ThemedText variant="small" color={theme.textMuted}>
                   {t("共 {count} 张", { count: tickets.length })}</ThemedText>
@@ -831,15 +690,26 @@ export default function HomeScreen() {
             />
           ) : (
             <EmptyState
-              icon={searchText ? 'magnifying-glass' : 'ticket'}
-              title={searchText ? t("未找到相关票据") : t("暂无票据")}
-              description={searchText ? t("尝试其他关键词") : t("点击上方按钮开始添加")}
-              actionLabel={searchText ? t("清除筛选") : t("新建票据")}
-              onAction={searchText ? clearFilters : handleNewTicket}
+              icon="ticket"
+              title={t("暂无票据")}
+              description={t("点击右下角 + 按钮开始添加")}
             />
           )
         }
       />
+
+      {/* 新建票据浮动按钮：批量选择时隐藏，避免遮挡底部操作栏 */}
+      {!selectMode && (
+        <PressableScale
+          style={[styles.fab, { bottom: insets.bottom + Spacing.xl }]}
+          onPress={handleNewTicket}
+          pressedScale={0.94}
+          accessibilityRole="button"
+          accessibilityLabel={t("新建票据")}
+        >
+          <FontAwesome6 name="plus" size={IconSize.xl} color={theme.onAccent} />
+        </PressableScale>
+      )}
 
       {/* 选择模式顶部栏 */}
       {selectMode && (

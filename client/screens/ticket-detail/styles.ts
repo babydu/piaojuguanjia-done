@@ -121,6 +121,12 @@ export const createStyles = (theme: Theme) => {
       borderRadius: BorderRadius.full,
       marginLeft: Spacing.sm,
     },
+    locationRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: Spacing.sm,
+      marginBottom: Spacing.md,
+    },
     tagRow: {
       flexDirection: 'row',
       flexWrap: 'wrap',

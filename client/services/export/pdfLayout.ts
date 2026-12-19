@@ -1,5 +1,6 @@
 import type { LocalTicket, TicketFieldDefinition } from '@/services/local-storage/types';
 import { formatTicketAmount, getDisplayTicketFields } from '@/services/ticket-fields/ticketFields';
+import { translate, type AppLanguage } from '@/i18n';
 import type { PdfRenderElement, PdfRenderPage, PdfTextElement } from './pdfTypes';
 
 export const PDF_A4_WIDTH = 595;
@@ -28,6 +29,8 @@ export interface PdfLayoutOptions {
   layout: PdfLayoutMode;
   pageNumbers?: boolean;
   fieldDefinitions?: TicketFieldDefinition[];
+  /** 导出文案语言；缺省为简体中文，保持旧调用方行为。 */
+  language?: AppLanguage;
 }
 
 export interface PdfTicketSource {
@@ -262,14 +265,14 @@ class PdfLayoutBuilder {
     this.y += gapAfter;
   }
 
-  finish(pageNumbers = true): PdfRenderPage[] {
+  finish(pageNumbers = true, language: AppLanguage = 'zh-CN'): PdfRenderPage[] {
     if (!pageNumbers) return this.pages;
     const total = this.pages.length;
     this.pages.forEach((page, index) => {
       if (page.elements.length >= 500) return;
       page.elements.push({
         type: 'text',
-        text: `第 ${index + 1} / ${total} 页`,
+        text: translate(language, '第 {current} / {total} 页', { current: index + 1, total }),
         x: PDF_A4_WIDTH - this.margin - 90,
         y: PDF_A4_HEIGHT - this.margin + 6,
         width: 90,
@@ -284,23 +287,43 @@ class PdfLayoutBuilder {
   }
 }
 
-function addBasicInfo(builder: PdfLayoutBuilder, ticket: LocalTicket, definitions: TicketFieldDefinition[] = []): void {
-  builder.text(ticket.title || '未命名票据', { fontSize: 17, lineHeight: 23, bold: true, gapAfter: 7, keepTogether: true });
+function addBasicInfo(
+  builder: PdfLayoutBuilder,
+  ticket: LocalTicket,
+  definitions: TicketFieldDefinition[] = [],
+  language: AppLanguage = 'zh-CN',
+): void {
+  const tr = (key: string) => translate(language, key);
+  const separator = language === 'en' ? ': ' : '：';
+  const tagSeparator = language === 'en' ? ', ' : '、';
+  builder.text(ticket.title || tr('未命名票据'), { fontSize: 17, lineHeight: 23, bold: true, gapAfter: 7, keepTogether: true });
   const fields: string[] = [];
-  if (ticket.ticketDate) fields.push(`票据日期：${ticket.ticketDate}`);
-  if (ticket.expiryDate) fields.push(`到期日期：${ticket.expiryDate}`);
+  if (ticket.ticketDate) fields.push(`${tr('票据日期')}${separator}${ticket.ticketDate}`);
+  if (ticket.expiryDate) fields.push(`${tr('到期日期')}${separator}${ticket.expiryDate}`);
   const money = formatTicketAmount(ticket.amount, ticket.currency);
-  if (money) fields.push(`金额：${money}`);
+  if (money) fields.push(`${tr('金额')}${separator}${money}`);
   for (const field of getDisplayTicketFields(ticket.customFields, definitions)) {
-    fields.push(`${field.name}：${field.value}`);
+    const name = field.name === '历史字段' ? tr('历史字段') : field.name;
+    fields.push(`${name}${separator}${field.value}`);
   }
-  if (ticket.location) fields.push(`地点：${ticket.location}`);
-  if (ticket.collectionName) fields.push(`合集：${ticket.collectionName}`);
+  if (ticket.location) fields.push(`${tr('地点')}${separator}${ticket.location}`);
+  if (ticket.collectionName) fields.push(`${tr('合集')}${separator}${ticket.collectionName}`);
   const tagNames = ticket.tagRefs?.length ? ticket.tagRefs.map(tag => tag.name) : ticket.tags;
-  if (tagNames.length > 0) fields.push(`标签：${tagNames.join('、')}`);
+  if (tagNames.length > 0) fields.push(`${tr('标签')}${separator}${tagNames.join(tagSeparator)}`);
   if (fields.length > 0) {
     builder.text(fields.join('\n'), { fontSize: 10, lineHeight: 15, color: COLORS.secondary, gapAfter: 10 });
   }
+}
+
+function addOptionalText(
+  builder: PdfLayoutBuilder,
+  ticket: LocalTicket,
+  content: PdfContentOptions,
+  language: AppLanguage = 'zh-CN',
+): void {
+  if (content.ocrText) addTextSection(builder, translate(language, '识别文本'), ticket.ocrText);
+  if (content.summary) addTextSection(builder, translate(language, '分析摘要'), ticket.summary);
+  if (content.notes) addTextSection(builder, translate(language, '备注'), ticket.notes);
 }
 
 function addTextSection(builder: PdfLayoutBuilder, title: string, value: string | undefined): void {
@@ -309,13 +332,6 @@ function addTextSection(builder: PdfLayoutBuilder, title: string, value: string 
   builder.text(title, { fontSize: 11, lineHeight: 16, bold: true, color: COLORS.heading, gapAfter: 4, keepTogether: true });
   builder.text(text, { fontSize: 10, lineHeight: 15, gapAfter: 12 });
 }
-
-function addOptionalText(builder: PdfLayoutBuilder, ticket: LocalTicket, content: PdfContentOptions): void {
-  if (content.ocrText) addTextSection(builder, '识别文本', ticket.ocrText);
-  if (content.summary) addTextSection(builder, '分析摘要', ticket.summary);
-  if (content.notes) addTextSection(builder, '备注', ticket.notes);
-}
-
 function addImageFlow(builder: PdfLayoutBuilder, source: PdfTicketSource, startIndex = 0): void {
   const height = Math.min(340, builder.contentWidth * 0.72);
   source.imageUris.slice(startIndex).forEach((uri, index) => {
@@ -331,11 +347,11 @@ function buildAutoPages(sources: PdfTicketSource[], options: PdfLayoutOptions): 
       builder.ensureSpace(28);
       builder.line(14);
     }
-    if (options.content.basicInfo) addBasicInfo(builder, source.ticket, options.fieldDefinitions);
+    if (options.content.basicInfo) addBasicInfo(builder, source.ticket, options.fieldDefinitions, options.language);
     if (options.content.images) addImageFlow(builder, source);
-    addOptionalText(builder, source.ticket, options.content);
+    addOptionalText(builder, source.ticket, options.content, options.language);
   });
-  return builder.finish(options.pageNumbers);
+  return builder.finish(options.pageNumbers, options.language);
 }
 
 function addIdCardImage(
@@ -346,13 +362,14 @@ function addIdCardImage(
   width: number,
   height: number,
   label: string,
+  language: AppLanguage = 'zh-CN',
 ): void {
   if (uri) {
     builder.add({ type: 'image', uri, x, y, width, height }, 0);
   } else {
     builder.add({
       type: 'text',
-      text: '未提供图片',
+      text: translate(language, '未提供图片'),
       x,
       y: y + height / 2 - 6,
       width,
@@ -388,7 +405,7 @@ function buildIdCardPages(sources: PdfTicketSource[], options: PdfLayoutOptions)
   const builder = new PdfLayoutBuilder(PDF_MARGINS[options.margin]);
   sources.forEach(source => {
     builder.newPage();
-    if (options.content.basicInfo) addBasicInfo(builder, source.ticket, options.fieldDefinitions);
+    if (options.content.basicInfo) addBasicInfo(builder, source.ticket, options.fieldDefinitions, options.language);
     const gap = 16;
     const width = (builder.contentWidth - gap) / 2;
     const height = Math.min(300, width * 1.32);
@@ -397,16 +414,20 @@ function buildIdCardPages(sources: PdfTicketSource[], options: PdfLayoutOptions)
     const y = Math.max(builder.currentY + 18, PDF_A4_HEIGHT * 0.28);
     builder.moveTo(y);
     const left = PDF_MARGINS[options.margin];
-    addIdCardImage(builder, source.imageUris[0], left, y, width, height, '正面');
-    addIdCardImage(builder, source.imageUris[1], left + width + gap, y, width, height, '背面');
+    addIdCardImage(builder, source.imageUris[0], left, y, width, height, translate(options.language ?? 'zh-CN', '正面'), options.language);
+    addIdCardImage(builder, source.imageUris[1], left + width + gap, y, width, height, translate(options.language ?? 'zh-CN', '背面'), options.language);
     builder.moveTo(y + height + 30);
-    addOptionalText(builder, source.ticket, options.content);
+    addOptionalText(builder, source.ticket, options.content, options.language);
     if (source.imageUris.length > 2) {
-      addTextSection(builder, '其他票据图片', `另有 ${source.imageUris.length - 2} 张图片，将在下方继续排版。`);
+      addTextSection(
+        builder,
+        translate(options.language ?? 'zh-CN', '其他票据图片'),
+        translate(options.language ?? 'zh-CN', '另有 {count} 张图片，将在下方继续排版。', { count: source.imageUris.length - 2 }),
+      );
       addImageFlow(builder, source, 2);
     }
   });
-  return builder.finish(options.pageNumbers);
+  return builder.finish(options.pageNumbers, options.language);
 }
 
 function buildSinglePages(sources: PdfTicketSource[], options: PdfLayoutOptions): PdfRenderPage[] {

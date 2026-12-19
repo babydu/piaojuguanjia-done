@@ -49,7 +49,7 @@ export function Thumbnail({ ticket, image, visible }: { ticket: LocalTicket; ima
 }
 
 export default function PdfExportScreen() {
-  const { t } = useI18n(); const { theme, isDark } = useTheme(); const { runExclusive, updateOperationProgress } = useAppOperation();
+  const { t, language } = useI18n(); const { theme, isDark } = useTheme(); const { runExclusive, updateOperationProgress } = useAppOperation();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const params = useSafeSearchParams<{ ticketIds?: string | string[]; imageId?: string; format?: string }>();
   const routeKey = JSON.stringify([params.ticketIds, params.imageId]);
@@ -215,7 +215,7 @@ export default function PdfExportScreen() {
     let job: ExportSession | null = null;
     const current = () => mounted.current && revision.current.accepts(version);
     try {
-      const created = new ExportSession(draftKey.current, groups, configuration, snapshots.current); job = created; session.current = created;
+      const created = new ExportSession(draftKey.current, groups, { ...configuration, language }, snapshots.current); job = created; session.current = created;
       const output = await runExclusive(t('生成导出预览'), async mutation => {
         try {
           updateOperationProgress({ stage: t('正在校验来源并生成导出文件'), current: 0, total: 0 });

@@ -17,6 +17,7 @@ interface Props {
   ocrProgress: { current: number; total: number };
   cloudVisionEnabled: boolean;
   hasOcrAttempted: boolean;
+  maxImages: number;
   onPickImage: () => void;
   onTakePhoto: () => void;
   onEditImage: (index: number) => void;
@@ -37,6 +38,7 @@ export function TicketImageSection({
   ocrProgress,
   cloudVisionEnabled,
   hasOcrAttempted,
+  maxImages,
   onPickImage,
   onTakePhoto,
   onEditImage,
@@ -78,7 +80,7 @@ export function TicketImageSection({
           </View>
         ))}
 
-        {images.length < 9 && (
+        {images.length < maxImages && (
           <>
             <TouchableOpacity style={styles.addImageBtn} onPress={onPickImage} accessibilityLabel={t("从相册选择图片")}>
               <FontAwesome6 name="images" size={20} color={theme.textMuted} />
@@ -145,7 +147,7 @@ export function TicketImageSection({
           : t("本地 OCR 在设备上识别，不上传票据图片。")}
       </ThemedText>
       <ThemedText variant="caption" color={theme.textMuted} style={{ marginTop: 4 }}>
-        {t("选择图片后会自动进入编辑器进行扫描和裁剪")}
+        {t("可一次选择多张（最多 {max} 张），选择后会逐张进入编辑器进行扫描和裁剪", { max: maxImages })}
       </ThemedText>
     </View>
   );

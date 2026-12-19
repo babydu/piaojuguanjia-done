@@ -596,6 +596,21 @@ export default function TicketEditScreen() {
               />
             </View>
 
+            {/* 位置 - 重要字段，紧随标题与简介 */}
+            <View style={styles.inputGroup}>
+              <ThemedText variant="smallMedium" color={theme.textSecondary}>{t("位置")}</ThemedText>
+              <View style={styles.inputWithIcon}>
+                <FontAwesome6 name="location-dot" size={14} color={theme.textMuted} style={styles.inputIcon} />
+                <TextInput
+                  style={styles.textInputWithIcon}
+                  value={location}
+                  onChangeText={setLocation}
+                  placeholder={t("添加位置信息")}
+                  placeholderTextColor={theme.textMuted}
+                />
+              </View>
+            </View>
+
             {/* 标签 - 预设 + 自定义 */}
             <View style={styles.inputGroup}>
               <ThemedText variant="smallMedium" color={theme.textSecondary}>{t("标签")}</ThemedText>
@@ -665,21 +680,6 @@ export default function TicketEditScreen() {
                 onCreate={handleCreateCollection}
                 theme={theme}
               />
-            </View>
-
-            {/* 位置 */}
-            <View style={styles.inputGroup}>
-              <ThemedText variant="smallMedium" color={theme.textSecondary}>{t("位置")}</ThemedText>
-              <View style={styles.inputWithIcon}>
-                <FontAwesome6 name="location-dot" size={14} color={theme.textMuted} style={styles.inputIcon} />
-                <TextInput
-                  style={styles.textInputWithIcon}
-                  value={location}
-                  onChangeText={setLocation}
-                  placeholder={t("添加位置信息")}
-                  placeholderTextColor={theme.textMuted}
-                />
-              </View>
             </View>
 
             {/* 票据日期 */}

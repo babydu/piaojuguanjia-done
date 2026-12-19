@@ -659,6 +659,16 @@ export default function TicketDetailScreen() {
             )}
           </View>
 
+          {/* 位置 - 重要字段，紧随标题 */}
+          {ticket.location && (
+            <View style={styles.locationRow}>
+              <FontAwesome6 name="location-dot" size={14} color={theme.textMuted} />
+              <ThemedText variant="body" color={theme.textSecondary} style={styles.infoText}>
+                {ticket.location}
+              </ThemedText>
+            </View>
+          )}
+
           {/* 标签 */}
           {ticket.tags.length > 0 && (
             <View style={styles.tagRow}>
@@ -708,15 +718,6 @@ export default function TicketDetailScreen() {
                 <FontAwesome6 name="clock" size={14} color={theme.textMuted} />
                 <ThemedText variant="body" color={theme.textSecondary} style={styles.infoText}>
                   {t("有效期至")}{formatTicketDate(ticket.expiryDate)}
-                </ThemedText>
-              </View>
-            )}
-
-            {ticket.location && (
-              <View style={styles.infoItem}>
-                <FontAwesome6 name="location-dot" size={14} color={theme.textMuted} />
-                <ThemedText variant="body" color={theme.textSecondary} style={styles.infoText}>
-                  {ticket.location}
                 </ThemedText>
               </View>
             )}

@@ -267,6 +267,16 @@ export default function SearchScreen() {
   filterSelectionRef.current = { tagId: selectedTagId, collectionId: selectedCollectionId };
   handleSearchRef.current = handleSearch;
 
+  // 切换排序方式后立即按新顺序重查，避免“相关度”等选项看起来没有生效。
+  const sortByRef = useRef(sortBy);
+  useEffect(() => {
+    if (sortByRef.current === sortBy) return;
+    sortByRef.current = sortBy;
+    if (hasSearchedRef.current && searchTextRef.current.trim()) {
+      void handleSearchRef.current();
+    }
+  }, [sortBy]);
+
   // 从详情页编辑/删除后返回时静默重查；handleSearch 内部有序号保护，旧响应不会覆盖新结果。
   useFocusEffect(useCallback(() => {
     if (shouldRefreshSearchOnFocus(
