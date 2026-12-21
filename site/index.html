@@ -1,0 +1,1211 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>票夹管家 · 本地优先的票据收藏与管理</title>
+<meta name="description" content="拍照即存档。端侧离线 OCR、标签与合集、相关度搜索、加密备份和 A4 PDF 导出，票据数据只留在你的设备里。支持简体中文、繁体中文与英文。" />
+<meta name="theme-color" content="#F4F8FD" />
+<script>
+  (function () {
+    var root = document.documentElement;
+    root.classList.add('js');
+    var stored = null;
+    try { stored = localStorage.getItem('tk-theme'); } catch (e) {}
+    var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if (stored === 'dark' || (!stored && prefersDark)) root.setAttribute('data-theme', 'dark');
+  })();
+</script>
+<link rel="canonical" href="https://piaoju.foxzzz.site/" />
+<link rel="icon" href="assets/favicon.png" sizes="64x64" />
+<link rel="apple-touch-icon" href="assets/app-icon.png" />
+
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="票夹管家 TicketKeeper" />
+<meta property="og:title" content="票夹管家 · 把每一张票据收进自己的口袋" />
+<meta property="og:description" content="本地优先的个人票据管理：拍照导入、离线 OCR、标签合集、相关度搜索、加密备份与 A4 PDF 导出。" />
+<meta property="og:url" content="https://piaoju.foxzzz.site/" />
+<meta property="og:image" content="https://piaoju.foxzzz.site/assets/og.jpg" />
+<meta property="og:locale" content="zh_CN" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content="票夹管家 · 本地优先的票据管理" />
+<meta name="twitter:description" content="拍照即存档，数据只留在设备里。Android APK 免费下载。" />
+<meta name="twitter:image" content="https://piaoju.foxzzz.site/assets/og.jpg" />
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "票夹管家",
+  "alternateName": "TicketKeeper",
+  "url": "https://piaoju.foxzzz.site/",
+  "applicationCategory": "FinanceApplication",
+  "operatingSystem": "Android 7.0+ (arm64-v8a)",
+  "softwareVersion": "1.0.17",
+  "inLanguage": ["zh-CN", "zh-TW", "en"],
+  "description": "本地优先的个人票据收藏与管理应用，支持端侧离线 OCR、标签与合集、相关度搜索、加密备份和 A4 PDF 导出。",
+  "downloadUrl": "https://github.com/babydu/piaojuguanjia-done/releases/download/v1.0.17/piaojuguanjia-v1.0.17-release.apk"
+}
+</script>
+
+<style>
+  :root {
+    --ink: #10233D;
+    --ink-2: #33506F;
+    --muted: #5A6E88;
+    --brand: #2F6FBF;
+    --brand-deep: #1E4E8C;
+    --brand-soft: #E8F2FF;
+    --indigo: #4F46E5;
+    --bg: #F4F8FD;
+    --surface: #FFFFFF;
+    --card: #F4F8FD;
+    --line: #DCE8F7;
+    --line-soft: #EAF2FC;
+    --glass: rgba(255, 255, 255, .85);
+    --glass-soft: rgba(255, 255, 255, .78);
+    --glass-strong: rgba(255, 255, 255, .92);
+    --nav-bg: rgba(244, 248, 253, .82);
+    --cta-bg: #10233D;
+    --cta-text: #FFFFFF;
+    --cta-hover: #1E4E8C;
+    --mark-bg: rgba(47, 111, 191, .14);
+    --kicker: #4F46E5;
+    --radius-lg: 24px;
+    --radius: 16px;
+    --radius-sm: 12px;
+    --shadow-card: 0 24px 60px -40px rgba(21, 53, 94, .5);
+    --shadow-btn: 0 12px 28px -12px rgba(47, 111, 191, .65);
+    --max: 1120px;
+    --font: "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+    color-scheme: light;
+  }
+
+  /* 深色模式：由页面脚本根据系统偏好或用户选择写入 data-theme */
+  :root[data-theme="dark"] {
+    --ink: #EAF2FF;
+    --ink-2: #B7C8DE;
+    --muted: #93A9C4;
+    --brand: #6EA8E8;
+    --brand-deep: #9CC7F0;
+    --brand-soft: rgba(110, 168, 232, .14);
+    --indigo: #A5B4FC;
+    --kicker: #A5B4FC;
+    --bg: #0B1220;
+    --surface: #0E1828;
+    --card: #111D31;
+    --line: #22334C;
+    --line-soft: #1A2A40;
+    --glass: rgba(22, 34, 53, .86);
+    --glass-soft: rgba(22, 34, 53, .72);
+    --glass-strong: rgba(17, 29, 49, .94);
+    --nav-bg: rgba(11, 18, 32, .82);
+    --cta-bg: #E8F2FF;
+    --cta-text: #0B1220;
+    --cta-hover: #C9DFF8;
+    --mark-bg: rgba(110, 168, 232, .22);
+    --shadow-card: 0 24px 60px -40px rgba(0, 0, 0, .72);
+    --shadow-btn: 0 12px 28px -12px rgba(0, 0, 0, .7);
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+
+  html { scroll-behavior: smooth; }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font);
+    font-size: 16px;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  img { max-width: 100%; display: block; }
+
+  a { color: var(--brand); text-decoration: none; }
+
+  a:focus-visible, button:focus-visible, summary:focus-visible {
+    outline: 3px solid rgba(47, 111, 191, .45);
+    outline-offset: 3px;
+    border-radius: 8px;
+  }
+
+  .wrap { width: min(100% - 48px, var(--max)); margin-inline: auto; }
+
+  .skip-link {
+    position: absolute;
+    left: 16px;
+    top: -80px;
+    z-index: 100;
+    padding: 10px 16px;
+    background: var(--ink);
+    color: #fff;
+    border-radius: 10px;
+    transition: top .2s ease;
+  }
+  .skip-link:focus { top: 12px; }
+
+  /* ---------- 导航 ---------- */
+  .nav {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: var(--nav-bg);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-bottom: 1px solid transparent;
+    transition: border-color .25s ease, box-shadow .25s ease;
+  }
+  .nav.scrolled {
+    border-bottom-color: var(--line);
+    box-shadow: 0 10px 30px -26px rgba(16, 35, 61, .5);
+  }
+  .nav-inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    height: 68px;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--ink);
+    font-weight: 650;
+    font-size: 17px;
+    letter-spacing: .2px;
+  }
+  .brand img { width: 30px; height: 30px; border-radius: 9px; box-shadow: 0 4px 10px -4px rgba(16, 35, 61, .4); }
+  .nav-links { display: flex; align-items: center; gap: 30px; }
+  .nav-links a { color: var(--ink-2); font-size: 14.5px; font-weight: 500; transition: color .2s ease; }
+  .nav-links a:hover { color: var(--brand); }
+  .nav-cta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 18px;
+    border-radius: 999px;
+    background: var(--cta-bg);
+    color: var(--cta-text) !important;
+    font-size: 14px;
+    font-weight: 550;
+    transition: transform .2s ease, background .2s ease;
+  }
+  .nav-cta:hover { background: var(--cta-hover); transform: translateY(-1px); }
+
+  /* ---------- Hero ---------- */
+  .hero { position: relative; overflow: hidden; padding: 72px 0 88px; }
+  .hero::before {
+    content: "";
+    position: absolute;
+    inset: -20% -10% auto -10%;
+    height: 780px;
+    background:
+      radial-gradient(46% 52% at 22% 18%, rgba(79, 70, 229, .12), transparent 70%),
+      radial-gradient(42% 48% at 78% 8%, rgba(47, 111, 191, .16), transparent 72%),
+      linear-gradient(180deg, rgba(255, 255, 255, .6), rgba(244, 248, 253, 0));
+    pointer-events: none;
+  }
+  .hero::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(rgba(47, 111, 191, .16) 1px, transparent 1px);
+    background-size: 26px 26px;
+    -webkit-mask-image: radial-gradient(60% 50% at 70% 30%, #000 0%, transparent 75%);
+    mask-image: radial-gradient(60% 50% at 70% 30%, #000 0%, transparent 75%);
+    opacity: .5;
+    pointer-events: none;
+  }
+  .hero-inner {
+    position: relative;
+    z-index: 1;
+    display: grid;
+    grid-template-columns: minmax(0, 1.02fr) minmax(0, .98fr);
+    align-items: center;
+    gap: 48px;
+  }
+  .eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 14px;
+    border-radius: 999px;
+    background: var(--glass);
+    border: 1px solid var(--line);
+    color: var(--brand-deep);
+    font-size: 13px;
+    font-weight: 550;
+    letter-spacing: .3px;
+    box-shadow: 0 8px 20px -18px rgba(21, 53, 94, .6);
+  }
+  .eyebrow .dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--brand);
+    box-shadow: 0 0 0 4px rgba(47, 111, 191, .14);
+  }
+  h1 {
+    margin: 22px 0 0;
+    font-size: clamp(38px, 4.6vw, 58px);
+    line-height: 1.14;
+    letter-spacing: -1.2px;
+    font-weight: 700;
+  }
+  h1 .mark { color: var(--brand); position: relative; white-space: nowrap; }
+  h1 .mark::after {
+    content: "";
+    position: absolute;
+    left: 2px; right: 2px; bottom: 6px;
+    height: 9px;
+    background: var(--mark-bg);
+    border-radius: 5px;
+    z-index: -1;
+  }
+  .lede {
+    margin: 22px 0 0;
+    max-width: 33em;
+    color: var(--ink-2);
+    font-size: 17px;
+    line-height: 1.85;
+  }
+  .actions { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 30px; }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 15px 26px;
+    border-radius: 14px;
+    font-size: 15.5px;
+    font-weight: 600;
+    letter-spacing: .2px;
+    transition: transform .2s ease, box-shadow .2s ease, background .2s ease;
+  }
+  .btn-primary {
+    background: linear-gradient(180deg, #3B7CCB, var(--brand));
+    color: #fff;
+    box-shadow: var(--shadow-btn);
+  }
+  .btn-primary:hover { transform: translateY(-2px); box-shadow: 0 18px 34px -14px rgba(47, 111, 191, .7); }
+  .btn-ghost {
+    background: var(--glass);
+    color: var(--ink);
+    border: 1px solid var(--line);
+  }
+  .btn-ghost:hover { transform: translateY(-2px); border-color: #C3DAF4; }
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; margin: 26px 0 0; padding: 0; list-style: none; }
+  .badges li {
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: var(--glass-soft);
+    border: 1px solid var(--line);
+    color: var(--ink-2);
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .hero-meta { margin: 18px 0 0; color: var(--muted); font-size: 13px; letter-spacing: .2px; }
+
+  .hero-visual { position: relative; min-height: 560px; }
+  .hero-visual .glow {
+    position: absolute;
+    inset: 10% 4% 6%;
+    border-radius: 50%;
+    background: radial-gradient(circle at 50% 50%, rgba(87, 145, 214, .28), rgba(87, 145, 214, 0) 68%);
+    filter: blur(10px);
+  }
+  .shot {
+    position: absolute;
+    width: min(300px, 54%);
+    border-radius: var(--radius-lg);
+    background: #fff;
+    box-shadow: 0 40px 80px -42px rgba(16, 35, 61, .55), 0 12px 30px -18px rgba(16, 35, 61, .3);
+    overflow: hidden;
+  }
+  .shot img { width: 100%; height: auto; }
+  .shot-a { left: 0; top: 44px; transform: rotate(-5deg); z-index: 1; }
+  .shot-b { right: 0; top: 116px; transform: rotate(3.5deg); z-index: 2; }
+  .chip {
+    position: absolute;
+    z-index: 3;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 14px;
+    border-radius: 999px;
+    background: var(--glass-strong);
+    border: 1px solid var(--line);
+    box-shadow: 0 14px 30px -20px rgba(16, 35, 61, .55);
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 550;
+    backdrop-filter: blur(8px);
+  }
+  .chip svg { width: 16px; height: 16px; color: var(--brand); }
+  .chip-a { top: 0; right: 18%; }
+  .chip-b { bottom: 28px; left: 2%; }
+
+  /* ---------- 通用区块 ---------- */
+  section { position: relative; }
+  .section { padding: 96px 0; }
+  .section-head { max-width: 720px; margin: 0 auto 48px; text-align: center; }
+  .kicker {
+    display: inline-block;
+    color: var(--kicker);
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: 2.4px;
+    text-transform: uppercase;
+  }
+  h2 {
+    margin: 12px 0 0;
+    font-size: clamp(28px, 3.2vw, 38px);
+    line-height: 1.25;
+    letter-spacing: -.6px;
+    font-weight: 700;
+  }
+  .section-head p { margin: 16px auto 0; max-width: 40em; color: var(--muted); font-size: 16px; }
+
+  /* ---------- 功能 ---------- */
+  .features { background: var(--surface); border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft); }
+  .feature-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px;
+  }
+  .feature {
+    padding: 26px 24px 28px;
+    background: var(--card);
+    border: 1px solid var(--line-soft);
+    border-radius: var(--radius);
+    transition: transform .25s ease, box-shadow .25s ease, border-color .25s ease;
+  }
+  .feature:hover { transform: translateY(-4px); box-shadow: var(--shadow-card); border-color: var(--line); }
+  .feature .icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 46px; height: 46px;
+    border-radius: 13px;
+    background: var(--brand-soft);
+    color: var(--brand);
+  }
+  .feature .icon svg { width: 23px; height: 23px; }
+  .feature h3 { margin: 18px 0 0; font-size: 17px; font-weight: 650; letter-spacing: -.1px; }
+  .feature p { margin: 8px 0 0; color: var(--muted); font-size: 14.5px; line-height: 1.75; }
+
+  /* ---------- 截图 ---------- */
+  .gallery-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; }
+  .gallery-item {
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    background: var(--surface);
+    border: 1px solid var(--line-soft);
+    box-shadow: 0 30px 60px -46px rgba(16, 35, 61, .6);
+    transition: transform .3s ease, box-shadow .3s ease;
+  }
+  .gallery-item:hover { transform: translateY(-6px); box-shadow: 0 40px 70px -44px rgba(16, 35, 61, .55); }
+  .gallery-item img { width: 100%; height: auto; }
+  .gallery-note { margin: 22px 0 0; text-align: center; color: var(--muted); font-size: 13px; }
+
+  /* ---------- 步骤 ---------- */
+  .steps { background: var(--surface); border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft); }
+  .step-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; counter-reset: step; }
+  .step { position: relative; padding: 30px 26px 32px; border: 1px solid var(--line-soft); border-radius: var(--radius); background: var(--card); }
+  .step .num { font-size: 13px; font-weight: 700; letter-spacing: 1.6px; color: var(--brand); }
+  .step h3 { margin: 12px 0 0; font-size: 18px; font-weight: 650; }
+  .step p { margin: 10px 0 0; color: var(--muted); font-size: 14.5px; }
+
+  /* ---------- 隐私 ---------- */
+  .privacy {
+    background: #0D1B2A;
+    color: #E8F2FF;
+    padding: 92px 0;
+    overflow: hidden;
+  }
+  .privacy::before {
+    content: "";
+    position: absolute;
+    inset: -30% -10% auto auto;
+    width: 620px; height: 620px;
+    background: radial-gradient(circle, rgba(47, 111, 191, .35), transparent 68%);
+    pointer-events: none;
+  }
+  .privacy-inner { position: relative; display: grid; grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr); gap: 56px; align-items: start; }
+  .privacy .kicker { color: #A5B4FC; }
+  .privacy h2 { color: #F4F8FD; }
+  .privacy p { margin: 18px 0 0; color: #B8CBE2; font-size: 16px; }
+  .privacy a { display: inline-flex; align-items: center; gap: 7px; margin-top: 26px; color: #A5B4FC; font-weight: 550; }
+  .privacy a:hover { color: #C7D2FE; }
+  .privacy-list { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
+  .privacy-list li {
+    display: flex;
+    gap: 14px;
+    padding: 18px 20px;
+    border-radius: var(--radius);
+    background: rgba(255, 255, 255, .045);
+    border: 1px solid rgba(165, 180, 252, .16);
+  }
+  .privacy-list .icon {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px; height: 38px;
+    border-radius: 11px;
+    background: rgba(165, 180, 252, .12);
+    color: #A5B4FC;
+  }
+  .privacy-list .icon svg { width: 19px; height: 19px; }
+  .privacy-list h3 { margin: 0; font-size: 15.5px; font-weight: 600; color: #EDF4FF; }
+  .privacy-list p { margin: 5px 0 0; font-size: 13.5px; color: #9FB5CE; line-height: 1.7; }
+
+  /* ---------- FAQ ---------- */
+  .faq-list { max-width: 820px; margin: 0 auto; border-top: 1px solid var(--line); }
+  details { border-bottom: 1px solid var(--line); }
+  summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+    padding: 22px 4px;
+    cursor: pointer;
+    list-style: none;
+    font-size: 16.5px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  summary::-webkit-details-marker { display: none; }
+  summary .plus {
+    flex: none;
+    position: relative;
+    width: 22px; height: 22px;
+    border-radius: 50%;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    transition: transform .25s ease, background .25s ease, border-color .25s ease;
+  }
+  summary .plus::before, summary .plus::after {
+    content: "";
+    position: absolute;
+    left: 50%; top: 50%;
+    width: 10px; height: 1.6px;
+    background: var(--brand);
+    border-radius: 2px;
+    transform: translate(-50%, -50%);
+  }
+  summary .plus::after { transform: translate(-50%, -50%) rotate(90deg); transition: opacity .2s ease; }
+  details[open] summary .plus { background: var(--brand-soft); border-color: #C9DFF8; transform: rotate(180deg); }
+  details[open] summary .plus::after { opacity: 0; }
+  details .answer { padding: 0 4px 24px; color: var(--muted); font-size: 15px; line-height: 1.8; }
+  details .answer p { margin: 0; }
+
+  /* ---------- 下载 ---------- */
+  .download { padding: 96px 0 104px; }
+  .download-card {
+    position: relative;
+    overflow: hidden;
+    padding: 64px 40px;
+    text-align: center;
+    border-radius: 28px;
+    background:
+      radial-gradient(60% 120% at 50% 0%, rgba(79, 70, 229, .1), transparent 70%),
+      linear-gradient(180deg, #FFFFFF, #EFF6FF);
+    border: 1px solid var(--line);
+    box-shadow: 0 40px 80px -60px rgba(21, 53, 94, .6);
+  }
+  .download-card::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(rgba(47, 111, 191, .14) 1px, transparent 1px);
+    background-size: 22px 22px;
+    -webkit-mask-image: radial-gradient(50% 60% at 50% 100%, #000, transparent 75%);
+    mask-image: radial-gradient(50% 60% at 50% 100%, #000, transparent 75%);
+    pointer-events: none;
+  }
+  .download-card > * { position: relative; z-index: 1; }
+  .download-card img.app-icon { width: 76px; height: 76px; margin: 0 auto 20px; border-radius: 20px; box-shadow: 0 18px 34px -18px rgba(16, 35, 61, .55); }
+  .download-card h2 { font-size: clamp(26px, 3vw, 34px); }
+  .download-card > p { max-width: 36em; margin: 14px auto 0; color: var(--muted); }
+  .download-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 28px; }
+  .download-actions .btn { min-width: 210px; }
+  .download-meta { margin: 20px 0 0; color: var(--muted); font-size: 13px; }
+  .download-meta a { font-weight: 550; }
+  .install-note {
+    margin: 26px auto 0;
+    max-width: 520px;
+    padding: 14px 18px;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    border: 1px solid var(--line-soft);
+    color: var(--muted);
+    font-size: 13px;
+    text-align: left;
+    line-height: 1.7;
+  }
+
+  /* ---------- 页脚 ---------- */
+  footer { border-top: 1px solid var(--line); background: var(--surface); padding: 48px 0 40px; }
+  .footer-top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 28px; align-items: flex-start; }
+  .footer-brand { display: flex; gap: 12px; align-items: center; }
+  .footer-brand img { width: 34px; height: 34px; border-radius: 10px; }
+  .footer-brand strong { display: block; font-size: 15.5px; }
+  .footer-brand span { display: block; color: var(--muted); font-size: 12.5px; }
+  .footer-links { display: flex; flex-wrap: wrap; gap: 12px 26px; color: var(--muted); font-size: 13.5px; }
+  .footer-links a { color: var(--ink-2); }
+  .footer-links a:hover { color: var(--brand); }
+  .footer-bottom { margin-top: 30px; padding-top: 22px; border-top: 1px solid var(--line-soft); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 12.5px; }
+
+  /* ---------- 动效 ---------- */
+  @media (prefers-reduced-motion: no-preference) {
+    .js [data-reveal] {
+      opacity: 0;
+      transform: translateY(18px);
+      transition: opacity .7s cubic-bezier(.2, .7, .2, 1), transform .7s cubic-bezier(.2, .7, .2, 1);
+    }
+    .js [data-reveal].in { opacity: 1; transform: none; }
+    .shot-a { animation: float-a 9s ease-in-out infinite; }
+    .shot-b { animation: float-b 11s ease-in-out infinite; }
+    .chip-a { animation: float-a 7s ease-in-out infinite reverse; }
+    .chip-b { animation: float-b 8s ease-in-out infinite reverse; }
+  }
+  @keyframes float-a { 0%, 100% { transform: rotate(-5deg) translateY(0); } 50% { transform: rotate(-5deg) translateY(-10px); } }
+  @keyframes float-b { 0%, 100% { transform: rotate(3.5deg) translateY(0); } 50% { transform: rotate(3.5deg) translateY(-12px); } }
+
+  /* ---------- 主题切换 ---------- */
+  .theme-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    border-radius: 50%;
+    border: 1px solid var(--line);
+    background: var(--glass);
+    color: var(--ink-2);
+    cursor: pointer;
+    transition: color .2s ease, border-color .2s ease, transform .2s ease;
+  }
+  .theme-toggle:hover { color: var(--brand); border-color: var(--brand); transform: translateY(-1px); }
+  .theme-toggle svg { width: 18px; height: 18px; }
+  .theme-toggle .icon-sun { display: none; }
+  :root[data-theme="dark"] .theme-toggle .icon-sun { display: block; }
+  :root[data-theme="dark"] .theme-toggle .icon-moon { display: none; }
+  .nav-actions { display: flex; align-items: center; gap: 12px; }
+
+  /* ---------- 反馈表单 ---------- */
+  .feedback { padding: 96px 0; }
+  .feedback-inner { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 52px; align-items: start; }
+  .feedback-copy h2 { margin-top: 12px; }
+  .feedback-copy p { margin: 18px 0 0; color: var(--muted); }
+  .feedback-points { margin: 26px 0 0; padding: 0; list-style: none; display: grid; gap: 12px; }
+  .feedback-points li { display: flex; gap: 10px; align-items: flex-start; color: var(--ink-2); font-size: 14.5px; }
+  .feedback-points svg { flex: none; width: 18px; height: 18px; margin-top: 3px; color: var(--brand); }
+  .feedback-card {
+    padding: 30px;
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-card);
+  }
+  .field { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
+  .field label { font-size: 13.5px; font-weight: 600; color: var(--ink-2); }
+  .field .optional { font-weight: 400; color: var(--muted); }
+  .field input, .field select, .field textarea {
+    width: 100%;
+    padding: 12px 14px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--ink);
+    font: inherit;
+    font-size: 14.5px;
+    line-height: 1.6;
+    transition: border-color .2s ease, box-shadow .2s ease, background .2s ease;
+  }
+  .field textarea { min-height: 128px; resize: vertical; }
+  .field input::placeholder, .field textarea::placeholder { color: var(--muted); opacity: .8; }
+  .field input:focus, .field select:focus, .field textarea:focus {
+    outline: none;
+    border-color: var(--brand);
+    box-shadow: 0 0 0 3px rgba(47, 111, 191, .16);
+  }
+  .form-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+  .hp-field { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+  .form-note { margin: 0 0 18px; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+  .btn-submit {
+    width: 100%;
+    border: 0;
+    cursor: pointer;
+    padding: 14px 22px;
+    border-radius: var(--radius-sm);
+    background: linear-gradient(180deg, #3B7CCB, var(--brand));
+    color: #fff;
+    font: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    box-shadow: var(--shadow-btn);
+    transition: transform .2s ease, opacity .2s ease;
+  }
+  .btn-submit:hover { transform: translateY(-1px); }
+  .btn-submit:disabled { opacity: .6; cursor: progress; transform: none; }
+  .form-status { display: none; margin-top: 14px; padding: 12px 14px; border-radius: 10px; font-size: 13.5px; line-height: 1.6; }
+  .form-status.ok { display: block; background: rgba(34, 197, 94, .12); border: 1px solid rgba(34, 197, 94, .3); color: #15803D; }
+  .form-status.err { display: block; background: rgba(220, 38, 38, .1); border: 1px solid rgba(220, 38, 38, .28); color: #B91C1C; }
+  :root[data-theme="dark"] .form-status.ok { color: #86EFAC; }
+  :root[data-theme="dark"] .form-status.err { color: #FCA5A5; }
+  :root[data-theme="dark"] .btn-submit { background: linear-gradient(180deg, #3B7CCB, #2F6FBF); }
+
+  /* ---------- 深色模式局部覆盖 ---------- */
+  :root[data-theme="dark"] .hero::before {
+    background:
+      radial-gradient(46% 52% at 22% 18%, rgba(79, 70, 229, .22), transparent 70%),
+      radial-gradient(42% 48% at 78% 8%, rgba(47, 111, 191, .26), transparent 72%),
+      linear-gradient(180deg, rgba(17, 29, 49, .55), rgba(11, 18, 32, 0));
+  }
+  :root[data-theme="dark"] .hero::after { background-image: radial-gradient(rgba(110, 168, 232, .24) 1px, transparent 1px); }
+  :root[data-theme="dark"] .btn-primary { background: linear-gradient(180deg, #3B7CCB, #2F6FBF); color: #fff; }
+  :root[data-theme="dark"] .download-card {
+    background:
+      radial-gradient(60% 120% at 50% 0%, rgba(79, 70, 229, .22), transparent 70%),
+      linear-gradient(180deg, #121F34, #0C1626);
+    box-shadow: 0 40px 80px -60px rgba(0, 0, 0, .8);
+  }
+  :root[data-theme="dark"] .download-card::after { background-image: radial-gradient(rgba(110, 168, 232, .18) 1px, transparent 1px); }
+  :root[data-theme="dark"] .privacy { background: #0A1422; border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft); }
+  :root[data-theme="dark"] .shot { background: var(--card); }
+  :root[data-theme="dark"] .shot img { opacity: .92; }
+  :root[data-theme="dark"] .feature .icon { background: rgba(110, 168, 232, .14); }
+  :root[data-theme="dark"] .nav.scrolled { box-shadow: 0 10px 30px -26px rgba(0, 0, 0, .9); }
+
+
+  @media (max-width: 1024px) {
+    .hero-inner { gap: 24px; }
+    .hero-visual { min-height: 520px; }
+    .chip-a { right: 8%; }
+  }
+
+  @media (max-width: 900px) {
+    .nav-links { display: none; }
+    .hero { padding: 54px 0 72px; }
+    .hero-inner { grid-template-columns: minmax(0, 1fr); gap: 40px; }
+    .hero-visual { min-height: 540px; max-width: 560px; width: 100%; margin-inline: auto; }
+    .privacy-inner { grid-template-columns: minmax(0, 1fr); gap: 36px; }
+    .feedback-inner { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+    .feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .gallery-grid .gallery-item:last-child { display: none; }
+    .step-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  }
+
+  @media (max-width: 620px) {
+    .wrap { width: min(100% - 36px, var(--max)); }
+    h1 { letter-spacing: -.8px; }
+    .hero-visual { min-height: 460px; }
+    .shot { width: 60%; }
+    .shot-a { top: 26px; }
+    .shot-b { top: 78px; }
+    .chip { font-size: 12px; padding: 8px 12px; }
+    .chip-a { top: -6px; right: 0; }
+    .chip-b { bottom: 0; }
+    .section { padding: 72px 0; }
+    .section-head { margin-bottom: 34px; }
+    .feature-grid, .gallery-grid { grid-template-columns: minmax(0, 1fr); }
+    .gallery-grid .gallery-item:last-child { display: block; }
+    .download { padding: 72px 0; }
+    .feedback { padding: 72px 0; }
+    .feedback-card { padding: 24px 20px; }
+    .form-row { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    .download-card { padding: 48px 22px; border-radius: 22px; }
+    .download-actions .btn { width: 100%; }
+    .footer-top { flex-direction: column; }
+  }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">跳到主要内容</a>
+
+<header class="nav" id="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="/" aria-label="票夹管家首页">
+      <img src="assets/app-icon.png" alt="" width="30" height="30" />
+      票夹管家
+    </a>
+    <nav class="nav-links" aria-label="主导航">
+      <a href="#features">功能</a>
+      <a href="#screenshots">界面</a>
+      <a href="#privacy">隐私</a>
+      <a href="#faq">常见问题</a>
+      <a href="#feedback">反馈</a>
+    </nav>
+    <div class="nav-actions">
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="深色模式" aria-pressed="false" title="切换深色模式">
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.6 6.6 0 0 0 9.8 9.8z"/></svg>
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      </button>
+      <a class="nav-cta" href="#download">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M5 19h14"/></svg>
+        下载
+      </a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+  <!-- Hero -->
+  <section class="hero">
+    <div class="wrap hero-inner">
+      <div class="hero-copy">
+        <span class="eyebrow"><span class="dot"></span>本地优先 · 端侧 OCR · 无需账号</span>
+        <h1>把每一张票据，<br /><span class="mark">收进自己的口袋</span></h1>
+        <p class="lede">
+          拍照即存档。票夹管家在设备本地完成图片整理、离线 OCR、标签与合集管理、相关度搜索、加密备份和 A4 PDF 导出。没有账号体系，也不依赖项目自有云端，票据数据默认只留在你的设备里。
+        </p>
+        <div class="actions">
+          <a class="btn btn-primary" href="https://gh-proxy.com/https://github.com/babydu/piaojuguanjia-done/releases/download/v1.0.17/piaojuguanjia-v1.0.17-release.apk" rel="noopener">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M5 19h14"/></svg>
+            下载 Android APK
+          </a>
+          <a class="btn btn-ghost" href="#features">了解功能</a>
+        </div>
+        <ul class="badges" aria-label="产品特性">
+          <li>本地存储</li>
+          <li>离线 OCR</li>
+          <li>加密备份</li>
+          <li>简体 / 繁体 / English</li>
+        </ul>
+        <p class="hero-meta">v1.0.17 · Android 7.0+ · arm64-v8a · 约 50.6 MB</p>
+      </div>
+
+      <div class="hero-visual" aria-hidden="true">
+        <div class="glow"></div>
+        <span class="chip chip-a">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+          隐私箱 · 生物识别解锁
+        </span>
+        <div class="shot shot-a">
+          <img src="assets/screenshots/ticket-detail.webp" alt="票据详情与 AI 摘要界面" width="600" height="833" loading="eager" />
+        </div>
+        <div class="shot shot-b">
+          <img src="assets/screenshots/search.webp" alt="全文搜索与相关度排序界面" width="600" height="833" loading="eager" />
+        </div>
+        <span class="chip chip-b">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>
+          A4 PDF · 多语言标签
+        </span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 功能 -->
+  <section class="section features" id="features">
+    <div class="wrap">
+      <div class="section-head" data-reveal>
+        <span class="kicker">Features</span>
+        <h2>为纸质票据设计的一整套工具</h2>
+        <p>从拍摄、矫正到识别、整理、检索与导出，每一步都在设备上完成，并且随时可以修改。</p>
+      </div>
+
+      <div class="feature-grid">
+        <article class="feature" data-reveal>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><rect x="8" y="8" width="8" height="8" rx="1.5"/></svg>
+          </span>
+          <h3>多图采集与透视矫正</h3>
+          <p>单张票据最多关联 9 张图片，支持裁剪、旋转、边框校正与画面增强，多页票据一次整理完成。</p>
+        </article>
+
+        <article class="feature" data-reveal>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2"/><path d="M8 9h8M8 12h8M8 15h5"/></svg>
+          </span>
+          <h3>端侧离线 OCR</h3>
+          <p>Android 端使用 Google ML Kit 在设备本地识别中文与拉丁文，不依赖项目云端，弱网也能用。</p>
+        </article>
+
+        <article class="feature" data-reveal>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12V5a2 2 0 0 1 2-2h7l9 9-7 7-9-9z"/><circle cx="7.5" cy="7.5" r="1.2"/></svg>
+          </span>
+          <h3>标签与合集</h3>
+          <p>标签支持新建、重命名、合并与多选应用；合集按主题归档票据，删除合集不会误删票据。</p>
+        </article>
+
+        <article class="feature" data-reveal>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M8 11h6"/></svg>
+          </span>
+          <h3>相关度全文搜索</h3>
+          <p>覆盖标题、备注、地点、OCR 文本、标签与自定义字段；标题精确命中优先，同分按最近更新排序。</p>
+        </article>
+
+        <article class="feature" data-reveal>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 4.4 2.9 8.3 7 9.5 4.1-1.2 7-5.1 7-9.5V6l-7-3z"/><path d="m9.5 12 1.8 1.8 3.2-3.4"/></svg>
+          </span>
+          <h3>隐私箱与加密备份</h3>
+          <p>私密票据需生物识别解锁，切到后台立即锁定；备份文件可加密，也可以同步到你自己的 WebDAV。</p>
+        </article>
+
+        <article class="feature" data-reveal>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>
+          </span>
+          <h3>A4 PDF 与图片导出</h3>
+          <p>支持基本信息、识别文本、摘要与备注的自由组合，可加水印、按证件排版，标签随语言自动切换。</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- 截图 -->
+  <section class="section" id="screenshots">
+    <div class="wrap">
+      <div class="section-head" data-reveal>
+        <span class="kicker">Screens</span>
+        <h2>一眼找到那张票据</h2>
+        <p>卡片式列表、清晰的字段结构和即时搜索，让纸质票据像电子档案一样好查。</p>
+      </div>
+      <div class="gallery-grid">
+        <figure class="gallery-item" data-reveal>
+          <img src="assets/screenshots/ticket-detail.webp" alt="票据详情页：票据原图、标题、标签、AI 摘要、日期、地点、合集与备注" width="600" height="833" loading="lazy" />
+        </figure>
+        <figure class="gallery-item" data-reveal>
+          <img src="assets/screenshots/edge-correction.webp" alt="票据边框校正界面：拖动四个角点自动矫正透视" width="600" height="833" loading="lazy" />
+        </figure>
+        <figure class="gallery-item" data-reveal>
+          <img src="assets/screenshots/search.webp" alt="全文搜索界面：关键词、标签、合集与相关度排序" width="600" height="833" loading="lazy" />
+        </figure>
+      </div>
+      <p class="gallery-note">截图为 Android 真机界面；当前版本已进一步精简首页入口，实际界面以安装版本为准。</p>
+    </div>
+  </section>
+
+  <!-- 步骤 -->
+  <section class="section steps">
+    <div class="wrap">
+      <div class="section-head" data-reveal>
+        <span class="kicker">How it works</span>
+        <h2>三步完成归档</h2>
+        <p>不需要学习复杂流程，拍完就能找到。</p>
+      </div>
+      <div class="step-grid">
+        <div class="step" data-reveal>
+          <span class="num">STEP 01</span>
+          <h3>拍摄或导入</h3>
+          <p>相机拍摄或从相册一次选择多张图片，自动进入边框校正与增强，为后续识别准备清晰画面。</p>
+        </div>
+        <div class="step" data-reveal>
+          <span class="num">STEP 02</span>
+          <h3>识别与整理</h3>
+          <p>端侧 OCR 提取文字；可选手动填写金额、地点与自定义字段。接入自配模型时，摘要与标签先作为建议呈现。</p>
+        </div>
+        <div class="step" data-reveal>
+          <span class="num">STEP 03</span>
+          <h3>检索与导出</h3>
+          <p>按标签、合集筛选，或用关键词按相关度搜索；需要报销时导出 A4 PDF，需要迁移时生成加密备份。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 隐私 -->
+  <section class="privacy" id="privacy">
+    <div class="wrap privacy-inner">
+      <div data-reveal>
+        <span class="kicker">Privacy first</span>
+        <h2>数据属于你，<br />而不是某个云端账户</h2>
+        <p>票夹管家按“本地优先”设计：没有账号体系，不上传票据到项目自有服务器，云端能力全部由你自行配置并逐次确认。</p>
+        <a href="privacy-policy.html">阅读完整隐私政策
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+        </a>
+      </div>
+      <ul class="privacy-list">
+        <li data-reveal>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
+          </span>
+          <div>
+            <h3>默认留在设备本地</h3>
+            <p>票据、图片、标签、合集与设置保存在设备；卸载或清除数据前请先导出备份。</p>
+          </div>
+        </li>
+        <li data-reveal>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><path d="M12 14v2"/></svg>
+          </span>
+          <div>
+            <h3>隐私箱独立保护</h3>
+            <p>私密票据在锁定状态不展示标题与金额，解锁后可设置自动锁定，切后台立即失效。</p>
+          </div>
+        </li>
+        <li data-reveal>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg>
+          </span>
+          <div>
+            <h3>备份由你掌控</h3>
+            <p>支持加密备份文件与 WebDAV 同步，位置和密钥由你选择，不经过项目自有存储。</p>
+          </div>
+        </li>
+        <li data-reveal>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.5 11 15l4.5-5"/></svg>
+          </span>
+          <div>
+            <h3>无广告画像与强制会员</h3>
+            <p>没有账号体系，不做广告画像；云端模型或存储服务由你自行开通，费用直接对应服务商。</p>
+          </div>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- FAQ -->
+  <section class="section" id="faq">
+    <div class="wrap">
+      <div class="section-head" data-reveal>
+        <span class="kicker">FAQ</span>
+        <h2>常见问题</h2>
+        <p>关于数据、离线能力与设备支持的说明。</p>
+      </div>
+      <div class="faq-list">
+        <details data-reveal>
+          <summary>使用需要注册账号吗？<span class="plus" aria-hidden="true"></span></summary>
+          <div class="answer"><p>不需要。应用没有账号体系，票据、标签、合集和设置都保存在设备本地；换机时可以通过加密备份或 WebDAV 迁移。</p></div>
+        </details>
+        <details data-reveal>
+          <summary>OCR 识别需要联网吗？<span class="plus" aria-hidden="true"></span></summary>
+          <div class="answer"><p>不需要。Android 端使用 Google ML Kit 在设备本地完成中文与拉丁文识别。只有你主动启用自配的云端模型时才会联网，并且每次调用前都会再次确认。</p></div>
+        </details>
+        <details data-reveal>
+          <summary>票据会自动上传到云端吗？<span class="plus" aria-hidden="true"></span></summary>
+          <div class="answer"><p>不会。应用不依赖项目自有云端服务；云端多模态、文字 LLM 与 WebDAV 都需要你自行填写配置，默认关闭。</p></div>
+        </details>
+        <details data-reveal>
+          <summary>支持哪些设备？<span class="plus" aria-hidden="true"></span></summary>
+          <div class="answer"><p>当前正式验收范围为 Android 7.0（API 24）及以上、arm64-v8a 设备。iOS 保留 Expo 配置，但尚未纳入正式验收范围。</p></div>
+        </details>
+        <details data-reveal>
+          <summary>可以导出哪些格式？<span class="plus" aria-hidden="true"></span></summary>
+          <div class="answer"><p>支持 A4 PDF（可组合基本信息、识别文本、摘要、备注，并可加水印或按证件排版）、图片导出，以及加密备份文件与 WebDAV 同步。</p></div>
+        </details>
+        <details data-reveal>
+          <summary>使用需要付费吗？<span class="plus" aria-hidden="true"></span></summary>
+          <div class="answer"><p>当前版本没有账号体系与强制会员。若你自行接入第三方大模型或云存储，相关费用由对应服务商收取。</p></div>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <!-- 反馈 -->
+  <section class="section feedback" id="feedback">
+    <div class="wrap feedback-inner">
+      <div class="feedback-copy" data-reveal>
+        <span class="kicker">Feedback</span>
+        <h2>告诉我们，哪里还能更好</h2>
+        <p>使用中遇到的问题、希望增加的功能，或对隐私与导出的建议，都可以直接写在这里。</p>
+        <ul class="feedback-points">
+          <li>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/></svg>
+            反馈通过站点服务器的 SMTP 直接发送到开发者邮箱，不写入数据库。
+          </li>
+          <li>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.1"/></svg>
+            请勿填写票据号码、身份证号、银行卡号等敏感信息。
+          </li>
+          <li>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            留下邮箱便于回复；一般会在 3 个工作日内处理。
+          </li>
+        </ul>
+      </div>
+      <form class="feedback-card" id="feedback-form" action="/api/feedback.php" method="post" novalidate data-reveal>
+        <div class="form-row">
+          <div class="field">
+            <label for="fb-type">反馈类型</label>
+            <select id="fb-type" name="type">
+              <option value="issue">问题反馈</option>
+              <option value="idea">功能建议</option>
+              <option value="privacy">隐私与数据</option>
+              <option value="other">其他</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="fb-email">邮箱 <span class="optional">（选填）</span></label>
+            <input id="fb-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="120" placeholder="便于回复你" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="fb-message">反馈内容</label>
+          <textarea id="fb-message" name="message" required minlength="5" maxlength="2000" placeholder="请描述遇到的问题或你的建议（5–2000 字）"></textarea>
+        </div>
+        <div class="hp-field" aria-hidden="true">
+          <label for="fb-website">网站</label>
+          <input id="fb-website" name="website" type="text" tabindex="-1" autocomplete="off" />
+        </div>
+        <p class="form-note">提交即表示你同意我们仅为处理本次反馈而使用上述信息。反馈内容会以邮件形式发送，不会公开。</p>
+        <button class="btn-submit" type="submit">提交反馈</button>
+        <div class="form-status" id="fb-status" role="status" aria-live="polite"></div>
+      </form>
+    </div>
+  </section>
+
+  <!-- 下载 -->
+  <section class="download" id="download">
+    <div class="wrap">
+      <div class="download-card" data-reveal>
+        <img class="app-icon" src="assets/app-icon.png" alt="票夹管家应用图标" width="76" height="76" loading="lazy" />
+        <h2>现在开始，整理你的票据</h2>
+        <p>下载 Android 安装包，拍照导入第一张票据。数据留在本地，随时可导出、可备份。</p>
+        <div class="download-actions">
+          <a class="btn btn-primary" href="https://gh-proxy.com/https://github.com/babydu/piaojuguanjia-done/releases/download/v1.0.17/piaojuguanjia-v1.0.17-release.apk" rel="noopener">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M5 19h14"/></svg>
+            加速下载 APK · v1.0.17
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/babydu/piaojuguanjia-done/releases/download/v1.0.17/piaojuguanjia-v1.0.17-release.apk" rel="noopener">
+            GitHub 原站下载
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
+          </a>
+        </div>
+        <p class="download-meta">Android 7.0+ · arm64-v8a · 约 50.6 MB · <a href="https://github.com/babydu/piaojuguanjia-done/releases" rel="noopener">版本历史</a></p>
+        <div class="install-note">
+          安装提示：首次安装需在系统设置中允许“安装未知来源应用”。APK 使用正式签名，升级安装不会清除已有票据；重要数据建议先做一次加密备份。加速下载使用第三方 GitHub 代理，若不可用请改用 GitHub 原站。
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="footer-top">
+      <div class="footer-brand">
+        <img src="assets/app-icon.png" alt="" width="34" height="34" loading="lazy" />
+        <div>
+          <strong>票夹管家 TicketKeeper</strong>
+          <span>本地优先的个人票据收藏与管理</span>
+        </div>
+      </div>
+      <nav class="footer-links" aria-label="页脚导航">
+        <a href="#features">功能</a>
+        <a href="privacy-policy.html">隐私政策</a>
+        <a href="user-agreement.html">用户协议</a>
+        <a href="#feedback">反馈</a>
+        <a href="https://github.com/babydu/piaojuguanjia-done" rel="noopener">GitHub</a>
+        <a href="https://github.com/babydu/piaojuguanjia-done/releases" rel="noopener">版本历史</a>
+      </nav>
+    </div>
+    <div class="footer-bottom">
+      <span>© 2026 票夹管家 · 保留所有权利</span>
+      <span>本页面不收集访问者个人信息，不接入第三方统计与广告脚本。</span>
+    </div>
+  </div>
+</footer>
+
+<script>
+  (function () {
+    var nav = document.getElementById('nav');
+    var onScroll = function () {
+      if (window.scrollY > 8) nav.classList.add('scrolled');
+      else nav.classList.remove('scrolled');
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+
+    var items = Array.prototype.slice.call(document.querySelectorAll('[data-reveal]'));
+    if (!('IntersectionObserver' in window) || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      items.forEach(function (el) { el.classList.add('in'); });
+    } else {
+      var observer = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('in');
+            observer.unobserve(entry.target);
+          }
+        });
+      }, { rootMargin: '0px 0px -8% 0px', threshold: 0.08 });
+      items.forEach(function (el) { observer.observe(el); });
+    }
+
+    // 主题切换：跟随系统作为默认，用户手动选择后写入 localStorage。
+    var toggle = document.getElementById('theme-toggle');
+    var meta = document.querySelector('meta[name="theme-color"]');
+    var syncTheme = function () {
+      var dark = document.documentElement.getAttribute('data-theme') === 'dark';
+      toggle.setAttribute('aria-pressed', dark ? 'true' : 'false');
+      if (meta) meta.setAttribute('content', dark ? '#0B1220' : '#F4F8FD');
+    };
+    toggle.addEventListener('click', function () {
+      var dark = document.documentElement.getAttribute('data-theme') === 'dark';
+      if (dark) document.documentElement.removeAttribute('data-theme');
+      else document.documentElement.setAttribute('data-theme', 'dark');
+      try { localStorage.setItem('tk-theme', dark ? 'light' : 'dark'); } catch (e) {}
+      syncTheme();
+    });
+    syncTheme();
+
+    // 反馈表单：以 JSON 提交到站点同源的 PHP 接口。
+    var form = document.getElementById('feedback-form');
+    if (form) {
+      var status = document.getElementById('fb-status');
+      var submit = form.querySelector('.btn-submit');
+      var showStatus = function (kind, text) {
+        status.className = 'form-status ' + kind;
+        status.textContent = text;
+      };
+      form.addEventListener('submit', function (event) {
+        event.preventDefault();
+        status.className = 'form-status';
+        var message = form.elements.message.value.trim();
+        var email = form.elements.email.value.trim();
+        if (message.length < 5) {
+          showStatus('err', '请至少填写 5 个字，方便我们理解问题。');
+          form.elements.message.focus();
+          return;
+        }
+        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          showStatus('err', '邮箱格式不正确，可以留空或检查后重试。');
+          form.elements.email.focus();
+          return;
+        }
+        submit.disabled = true;
+        submit.textContent = '正在提交…';
+        fetch(form.action, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: form.elements.type.value,
+            email: email,
+            message: message,
+            website: form.elements.website.value
+          })
+        }).then(function (response) {
+          return response.json().catch(function () { return {}; }).then(function (data) {
+            return { ok: response.ok && data.ok === true, message: data.message };
+          });
+        }).then(function (result) {
+          if (result.ok) {
+            form.reset();
+            showStatus('ok', '已收到，谢谢你的反馈！');
+          } else {
+            showStatus('err', result.message || '提交失败，请稍后重试，或通过 GitHub Issues 反馈。');
+          }
+        }).catch(function () {
+          showStatus('err', '网络异常，未能提交。请稍后重试。');
+        }).then(function () {
+          submit.disabled = false;
+          submit.textContent = '提交反馈';
+        });
+      });
+    }
+  })();
+</script>
+</body>
+</html>

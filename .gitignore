@@ -39,3 +39,6 @@ client/package-lock.json
 
 # 安装包只作为 GitHub Release 资产上传，不进仓库
 release-assets/**/*.apk
+
+# 官网反馈 SMTP 凭据（仅部署在服务器）
+site/api/feedback.config.php
