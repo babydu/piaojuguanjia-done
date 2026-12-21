@@ -212,6 +212,22 @@ export default function HomeScreen() {
     initAndLoad();
   }, [loadBaseData, fetchTickets]);
 
+  // 筛选/排序变化时重新拉取列表；首次挂载由初始化流程负责，避免重复请求。
+  const lastFiltersRef = useRef({ selectedTag, selectedCollection, sortBy });
+  useEffect(() => {
+    const last = lastFiltersRef.current;
+    if (
+      last.selectedTag === selectedTag
+      && last.selectedCollection === selectedCollection
+      && last.sortBy === sortBy
+    ) {
+      return;
+    }
+    lastFiltersRef.current = { selectedTag, selectedCollection, sortBy };
+    if (!hasInitializedRef.current) return;
+    void fetchTickets();
+  }, [selectedTag, selectedCollection, sortBy, fetchTickets]);
+
   // 统一的“重新拉取当前视图”入口：合并焦点、回前台、隐私解锁等多个来源
   // 在同一时刻触发的重复刷新。
   const refreshList = useCallback(async () => {
@@ -315,7 +331,7 @@ export default function HomeScreen() {
 
   // 清除所有筛选
   const clearFilters = () => {
-    // 有筛选条件时，状态变化会由下方 useEffect 统一触发重新加载，此处再取一次会造成重复请求。
+    // 有筛选条件时，状态变化会由筛选监听 effect 统一触发重新加载，此处再取一次会造成重复请求。
     const hasActiveFilter = selectedTag !== null || selectedCollection !== null || sortBy !== 'newest';
     setSelectedTag(null);
     setSelectedCollection(null);
