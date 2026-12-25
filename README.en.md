@@ -6,8 +6,8 @@
   <img src="./release-assets/v1.0.14/app-icon.png" alt="TicketKeeper app icon" width="96" height="96" />
 </p>
 
-> Version: 1.0.14 (`versionCode 15`)
-> Application ID: `com.ticketkeeper.app`
+> Version: 1.0.17 (`versionCode 18`)
+> Application ID: `site.foxzzz.piaoju`
 > Current release target: Android 7.0 (API 24) or newer, `arm64-v8a`, signed Release APK
 
 TicketKeeper is a local-first personal ticket and receipt manager for Android. Capture or import ticket images, organize them on the device, use on-device OCR, manage tags and collections, search your archive, recover deleted tickets, create encrypted backups, and export A4 PDFs. Business data stays on the device by default; the app does not require an account or a project-operated cloud service.
@@ -303,9 +303,9 @@ Public download: [GitHub Release v1.0.14](https://github.com/babydu/piaojuguanji
 
 | Item | Value |
 |---|---|
-| Version | `1.0.14` |
-| `versionCode` | `15` |
-| Application ID | `com.ticketkeeper.app` |
+| Version | `1.0.17` |
+| `versionCode` | `18` |
+| Application ID | `site.foxzzz.piaoju` |
 | System requirement | Android 7.0 (API 24) or newer |
 | ABI | `arm64-v8a` |
 | APK SHA-256 | `3cdcaab03f720e3405efbb84486edc6cce213b3ea28575bb0df6a9f2e7635acc` |

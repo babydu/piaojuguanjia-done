@@ -1,4 +1,4 @@
-package com.ticketkeeper.app
+package site.foxzzz.piaoju
 import expo.modules.splashscreen.SplashScreenManager
 
 import android.os.Build

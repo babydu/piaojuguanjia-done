@@ -1,4 +1,4 @@
-package com.ticketkeeper.app.pdf
+package site.foxzzz.piaoju.pdf
 
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.NativeModule

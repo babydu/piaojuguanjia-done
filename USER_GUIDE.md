@@ -38,7 +38,7 @@
 
 | 渠道 | 说明 |
 |---|---|
-| Android 安装包 | 使用内测发布的 APK（`com.ticketkeeper.app`）安装 |
+| Android 安装包 | 使用内测发布的 APK（`site.foxzzz.piaoju`）安装 |
 | Expo 开发构建 | 开发者可通过 `npx expo run:android` 构建安装 |
 | Web 预览 | 仅用于页面预览，Web 端暂不支持本地图片仓库，无法完整使用 |
 

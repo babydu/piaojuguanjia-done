@@ -74,7 +74,7 @@ describe('NativePdfWriter', () => {
   it('calls TicketKeeperPdf.writePdf with the original file name and pages', async () => {
     const pages = [createPage()];
     const result: PdfWriteResult = {
-      uri: 'file:///data/user/0/com.ticketkeeper.app/cache/pdf-export/receipt.pdf',
+      uri: 'file:///data/user/0/site.foxzzz.piaoju/cache/pdf-export/receipt.pdf',
       pageCount: 1,
       byteSize: 1234,
     };

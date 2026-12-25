@@ -6,17 +6,17 @@
   <img src="./release-assets/v1.0.14/app-icon.png" alt="票夹管家应用图标" width="96" height="96" />
 </p>
 
-> 版本：1.0.14（`versionCode 15`）
-> 应用标识：`com.ticketkeeper.app`
+> 版本：1.0.17（`versionCode 18`）
+> 应用标识：`site.foxzzz.piaoju`
 > 当前验收目标：Android 7.0（API 24）及以上、`arm64-v8a` Release APK
 
 票夹管家是一款**本地优先**的个人票据收藏与管理应用。你可以拍照或从相册导入票据，在设备端完成图片整理、OCR 识别、标签与合集管理、全文搜索、回收站恢复、加密备份和 A4 PDF 导出。业务数据默认保存在设备本地，不依赖账号、项目自有云端服务或强制会员体系。
 
 同一安装包内置简体中文、繁体中文和英文，可根据系统语言自动切换，不需要分别安装不同语言包。
 
-- **Android**：当前主要交付与回归验收平台，正式签名 APK 已在 1.0.14 Release 中提供。
+- **Android**：当前主要交付与回归验收平台，正式签名 APK 已在 1.0.17 Release 中提供。
 - **Web**：`expo export --platform web` 用于页面预览与构建检查；本地图片仓库等能力不完整，不作为个人数据主存储。
-- **iOS**：代码保留 Expo 配置，但未纳入 1.0.14 的正式验收范围。
+- **iOS**：代码保留 Expo 配置，但未纳入 1.0.17 的正式验收范围。
 - **端侧大模型**：产品不内置端侧文本大模型或端侧多模态大模型；本地图片文字识别使用设备端 OCR 能力，云端多模态由用户自行配置并逐次确认。
 
 ## 应用截图
@@ -303,9 +303,9 @@ sha256sum app-release.apk
 
 | 项目 | 值 |
 |---|---|
-| 版本 | `1.0.14` |
-| `versionCode` | `15` |
-| 应用标识 | `com.ticketkeeper.app` |
+| 版本 | `1.0.17` |
+| `versionCode` | `18` |
+| 应用标识 | `site.foxzzz.piaoju` |
 | 系统要求 | Android 7.0（API 24）及以上 |
 | ABI | `arm64-v8a` |
 | APK SHA-256 | `3cdcaab03f720e3405efbb84486edc6cce213b3ea28575bb0df6a9f2e7635acc` |

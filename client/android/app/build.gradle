@@ -115,9 +115,9 @@ android {
     buildToolsVersion rootProject.ext.buildToolsVersion
     compileSdk rootProject.ext.compileSdkVersion
 
-    namespace 'com.ticketkeeper.app'
+    namespace 'site.foxzzz.piaoju'
     defaultConfig {
-        applicationId 'com.ticketkeeper.app'
+        applicationId 'site.foxzzz.piaoju'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 18

@@ -330,8 +330,8 @@ LocalCollectionsData / LocalTagsData: { items: {id, name, createdAt, updatedAt}[
 
 | 项 | 值 |
 |---|---|
-| applicationId / namespace | `com.ticketkeeper.app` |
-| versionCode / versionName | 3 / 1.0.2（versionCode 需手动递增） |
+| applicationId / namespace | `site.foxzzz.piaoju`（2026-12-25 由 `com.ticketkeeper.app` 切换，与官网域名 `piaoju.foxzzz.site` 对齐） |
+| versionCode / versionName | 18 / 1.0.17（`app.config.ts` 与 `build.gradle` 双写，需手动递增） |
 | SDK | 由 Expo SDK 54 version catalog 注入；`newArchEnabled=true`（Reanimated 4 依赖） |
 | 架构 | 当前 `client/android/gradle.properties` 为 `reactNativeArchitectures=arm64-v8a`（单架构）；`app.config.ts` 与 ML Kit 插件均不再注入 ABI，历史曾配置三 ABI 后被 prebuild 重置。发版前按目标设备确认 |
 | Hermes | 启用 |

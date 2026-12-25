@@ -3,11 +3,11 @@ import { ExpoConfig, ConfigContext } from 'expo/config';
 // ============================================================
 // 平台级环境变量说明
 // ============================================================
-// 应用标识固定为票据管家（com.ticketkeeper.app）
+// 应用标识固定为票夹管家（site.foxzzz.piaoju，取自官网域名 piaoju.foxzzz.site）
 // 不使用环境变量覆盖，确保上架时应用标识稳定
 // ============================================================
 
-const appName = '票据管家';
+const appName = '票夹管家';
 const slugAppName = 'ticketkeeper';
 
 export default ({ config }: ConfigContext): ExpoConfig => {
@@ -23,14 +23,15 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.ticketkeeper.app"
+      "bundleIdentifier": "site.foxzzz.piaoju"
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#F7FAFC"
       },
-      "package": "com.ticketkeeper.app",
+      "package": "site.foxzzz.piaoju",
+      "versionCode": 18,
       "blockedPermissions": [
         "android.permission.RECORD_AUDIO",
         "android.permission.SYSTEM_ALERT_WINDOW",

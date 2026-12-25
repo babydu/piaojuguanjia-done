@@ -938,7 +938,7 @@ export const en: Record<string, string> = {
   "默认边框": "Default Border",
   "生效日期：2026-11-30": "Effective date: November 30, 2026",
   "更新日期：2026-11-30": "Last updated: November 30, 2026",
-  "我们重视您的个人信息与隐私保护。本政策说明票据管家如何处理设备上的票据数据，以及您在启用文字大模型、云端多模态识别或 WebDAV 备份时的数据传输行为。": "We value your privacy. This policy explains how TicketKeeper handles ticket data on your device and what data is transferred when you enable a text LLM, cloud multimodal recognition, or WebDAV backup.",
+  "我们重视您的个人信息与隐私保护。本政策说明票夹管家如何处理设备上的票据数据，以及您在启用文字大模型、云端多模态识别或 WebDAV 备份时的数据传输行为。": "We value your privacy. This policy explains how TicketKeeper handles ticket data on your device and what data is transferred when you enable a text LLM, cloud multimodal recognition, or WebDAV backup.",
   "1. 我们处理的信息": "1. Information We Process",
   "1.1 本地票据数据：您添加的票据图片、OCR 文本、标题、标签、合集、备注、日期、地点和隐私状态。这些数据默认保存在当前设备。": "1.1 Local ticket data: ticket images, OCR text, titles, tags, collections, notes, dates, locations, and privacy status you add. This data is stored on the current device by default.",
   "1.2 权限相关信息：相机和相册权限用于添加票据图片；位置权限仅在您主动点击定位时使用。拒绝授权不会影响其他本地功能。": "1.2 Permissions: camera and photo library access is used to add ticket images; location access is used only when you tap Locate. Declining these permissions does not affect other local features.",

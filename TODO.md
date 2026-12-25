@@ -1,0 +1,66 @@
+# 待办清单
+
+> 最后更新：2026-12-25
+> 依据：2026-12-25 对客户端（Expo/RN + 原生模块）、服务端（Express）、官网与发布链路的代码审阅结论。
+
+## 已完成
+
+- [x] **统一品牌名与包名**
+  - 对外名称统一为「票夹管家」（原启动器名为「票据管家」）。
+  - Android `applicationId` / `namespace`、iOS `bundleIdentifier` 统一为 `site.foxzzz.piaoju`（取自官网域名 `piaoju.foxzzz.site` 的反向写法）。
+  - Kotlin 源码目录与包声明（main / test / androidTest）同步迁移，`MainActivity`、`MainApplication`、原生模块与 `AndroidManifest` 组件引用一并更新。
+  - 应用内隐私说明文案（`i18n/en.ts`、`i18n/zh-TW.ts`、`screens/privacy-policy`）中的旧名称已统一。
+  - `versionCode 18` 写入 `client/app.config.ts`，避免 `expo prebuild --clean` 重置；`build.gradle` 保底同值。
+  - README / README.en / USER_GUIDE / DEVELOPMENT_REPORT 中的应用标识与版本信息同步为 1.0.17（versionCode 18）。
+  - **影响**：包名变更相当于全新应用，`site.foxzzz.piaoju` 无法覆盖安装旧的 `com.ticketkeeper.app`（1.0.17 及更早），老用户需卸载重装；后续发版务必保证签名 keystore 不变。
+- [x] 官网（piaoju.foxzzz.site）上线，含隐私政策、用户协议、机器人协议、反馈接口与 HTTPS 自动续签。
+- [x] 官网纳入 1Panel「网站」管理（ID 26，静态 + HTTPS + 证书绑定）。
+
+## P0 · 产品化收尾
+
+- [ ] **隐私政策补充「第三方 AI 服务」条款**
+      现状：政策写「不会与任何第三方共享您的个人信息」，但设置中可配置 OpenAI 兼容地址，识图时会把图片发往用户指定的第三方。
+      证据：`site/privacy-policy.html:64`、`client/screens/settings/index.tsx:270`、`client/services/ai/VisionImagePayload.ts`。
+      做法：政策新增一节；首次开启 LLM 时二次确认并展示将发送的数据范围；关闭时不留残留凭据（已有 `SecureCredentialStore`，确认清理路径）。
+      验收：政策页可查到该条款；首次开启有确认弹窗；关闭后凭据被删除。
+- [ ] **应用内更新检查**
+      现状：侧载分发，用户装完 1.0.17 不会知道有新版。
+      做法：官网新增静态 `version.json`（version / versionCode / apk 地址 / sha256），App 启动静默拉取，有新版只在「设置-关于」提示，不强制。失败必须静默。
+      验收：发布新版本后旧版 App 能看到提示；断网无任何报错。
+- [ ] **版本号单一来源**
+      现状：`app.config.ts`、`build.gradle`、README、官网 JSON-LD 与下载链接各写一份。
+      做法：`scripts/release.mjs` 一次性改上述位置并校验一致；CI 增加一致性检查。
+      验收：改版本只需跑一条命令；CI 在版本不一致时失败。
+
+## P1 · 工程债
+
+- [ ] **搜索换成 FTS5 或分列索引**
+      现状：`ticket_index` 只存 `id/position/payload(JSON)`，搜索时全量反序列化 + 4 MB 内存缓存 + 6 路并发读文件；几千张可用，上万张会明显变慢。
+      证据：`client/services/local-storage/SqliteTicketIndexStore.ts:36-45`、`client/services/local-storage/TicketSearchService.ts:15-20`。
+      验收：1 万张票据下首搜 < 300 ms，内存增量可控。
+- [ ] **索引库加 schema 版本号**
+      现状：只有 `CREATE TABLE IF NOT EXISTS`，没有 `PRAGMA user_version`，将来加字段只能兼容读或整库重建。
+      做法：引入版本号 + 重建开关，与 `TicketIndexMaintenance` 对齐。
+- [ ] **清理死代码 / 空转模块**
+      `screens/login` 未注册任何路由；`server/`（Express + JWT + 上传）客户端完全不调用，仅在 `SYNC_MODE=cloud` 时挂载路由。
+      证据：`client/app/_layout.tsx:61`、`server/src/index.ts:84-100`。
+      做法：客户端删除 login 路由；server 要么标注「未启用」并从主仓拆出，要么补 cloud 模式的文档与开关入口。
+- [ ] **拆分超大文件**：`LocalTicketStorageBase.ts`（1099 行）、`BackupStreamService.ts`（1082 行）、`screens/backup/index.tsx`（983 行）、`screens/ticket-upload/index.tsx`（890 行）。
+- [ ] **CI 增强**：加入 `eslint-plugin-react-native-a11y`；条件允许时用 Maestro 跑核心链路（拍照 → 识别 → 保存 → 搜索 → 导出）。
+
+## P2 · 体验优化
+
+- [ ] 隐私箱支持可选生物识别解锁（当前 `app.config.ts` 的 `blockedPermissions` 显式禁用了 `USE_BIOMETRIC` / `USE_FINGERPRINT`）。
+- [ ] 从系统分享菜单直接收图；桌面小组件秒拍。
+- [ ] 报销场景导出：CSV / Excel 汇总（日期、金额、商户、标签），按月打包。
+- [ ] WebDAV 定时自动增量备份 + 恢复前 SHA256 校验。
+- [ ] 「导出诊断日志」：本地脱敏打包，反馈时可附到官网反馈接口。
+- [ ] Web 版托管（如 `piaoju.foxzzz.site/app`）作为只读预览。
+- [ ] 日语翻译（可选，OCR 场景有真实需求再上）。
+
+## P3 · 发布与合规
+
+- [ ] 输出 AAB 并走 Play 内部测试轨道；官网补更新日志页。
+- [ ] 官网下载区显示当前版本号与 APK SHA256（目前版本号硬编码在 `site/index.html:43` 与下载链接中）。
+- [ ] 明确 ABI 策略：补 `armeabi-v7a`，或在下载页显著标注「仅支持 arm64-v8a」。
+- [ ] `site/index.html` 的本地改动及时提交，避免线上与仓库不一致。

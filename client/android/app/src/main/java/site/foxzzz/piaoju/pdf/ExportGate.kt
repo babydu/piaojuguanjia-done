@@ -1,4 +1,4 @@
-package com.ticketkeeper.app.pdf
+package site.foxzzz.piaoju.pdf
 
 /** No Android dependency: lifecycle/authorization transitions can be tested on the JVM. */
 internal class ExportGate {

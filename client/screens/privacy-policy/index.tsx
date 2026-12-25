@@ -20,7 +20,7 @@ export default function PrivacyPolicyScreen() {
           {t("生效日期：2026-11-30")}{'\n'}{t("更新日期：2026-11-30")}</ThemedText>
 
         <ThemedText variant="small" color={theme.textSecondary} style={styles.intro}>
-          {t("我们重视您的个人信息与隐私保护。本政策说明票据管家如何处理设备上的票据数据，以及您在启用文字大模型、云端多模态识别或 WebDAV 备份时的数据传输行为。")}</ThemedText>
+          {t("我们重视您的个人信息与隐私保护。本政策说明票夹管家如何处理设备上的票据数据，以及您在启用文字大模型、云端多模态识别或 WebDAV 备份时的数据传输行为。")}</ThemedText>
 
         <Section title={t("1. 我们处理的信息")} theme={theme} styles={styles}>
           <ThemedText variant="small" color={theme.textSecondary}>{t("1.1 本地票据数据：您添加的票据图片、OCR 文本、标题、标签、合集、备注、日期、地点和隐私状态。这些数据默认保存在当前设备。")}</ThemedText>
