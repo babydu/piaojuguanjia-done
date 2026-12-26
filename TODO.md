@@ -45,7 +45,9 @@
       证据：`client/app/_layout.tsx:61`、`server/src/index.ts:84-100`。
       做法：客户端删除 login 路由；server 要么标注「未启用」并从主仓拆出，要么补 cloud 模式的文档与开关入口。
 - [x] **拆分 `BackupStreamService.ts`**（2026-12-25 完成）：抽出 `backupBinary.ts`（71 行，CRC/整型/断言）、`backupZipFormat.ts`（76 行，路径与 zip 头编解码）、`backupStreamCrypto.ts`（109 行，KDF/分块/AAD/加密流头）；主文件 1082 → 860 行，公开导出的 `BACKUP_STREAM_CHUNK_BYTES` 由主文件再导出，四个引用方无需改动。备份格式 TKB3 与错误文案保持不变，`services/backup` 下 134 个用例全绿。
-- [ ] **拆分 `LocalTicketStorageBase.ts`**（1099 行）：先收敛 `protected` 成员，再按索引 / 媒体 / 集合标签设置三块抽出；`startup-chain.test.ts`（1694 行）作为行为基线。
+- [~] **拆分 `LocalTicketStorageBase.ts`**（1099 → 1056 行，2026-12-26 部分完成）：抽出 `ticketMediaFiles.ts`（50 行，图片路径与存在性检查）、`ticketIndexAccess.ts`（80 行，索引合并/替换/移除）、`restoredTicketMetadata.ts`（77 行，恢复元数据写入，原在 `TicketMetadataStore`）；`services/local-storage` 12 套件 / 105 用例保持全绿。
+      结论：该文件剩余部分由 124 行 abstract 契约 + 约 370 行 public 薄封装 + 生命周期/并发闸门组成，**继续拆需要把继承改成组合**（牵动 3 个子类），收益有限、风险偏高，建议暂缓。真正的方法体集中在 `ticketCrudOperations.ts`（739 行）。
+- [x] **拆分 `ticketCrudOperations.ts`**（2026-12-26 完成）：739 → 497 行；抽出 `ticketThumbnailOperations.ts`（53 行，缩略图生成与补全）、`ticketTrashOperations.ts`（204 行，删除/回收站/恢复/彻底删除/过期清理）。继承链变为 `Base → Restore → Collection → Thumbnail → Crud → Trash → LocalTicketService`，`services` 层 41 套件 / 429 用例全绿。
 - [ ] **拆分 `screens/backup/index.tsx`**（983 行）：**先补 `screens/backup/index.test.tsx`**（渲染 + 关键流程，参考 `pdf-export` 的 Alert mock 写法），再抽 `useBackupExport` / `useBackupRestore` / `useWebDavBackup` 与子组件。
 - [ ] **拆分 `screens/ticket-upload/index.tsx`**（890 行）：录入流程的拍照、OCR、表单、LLM 整理可拆为独立 hook。
 - [ ] **CI 增强**：加入 `eslint-plugin-react-native-a11y`；条件允许时用 Maestro 跑核心链路（拍照 → 识别 → 保存 → 搜索 → 导出）。
