@@ -14,9 +14,7 @@ import { useTheme } from '@/hooks/useTheme';
 import { Screen } from '@/components/Screen';
 import { ThemedText } from '@/components/ThemedText';
 import { useSafeRouter } from '@/hooks/useSafeRouter';
-import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
-import * as FileSystem from 'expo-file-system/legacy';
 import { ImageEditorModal } from '@/components/ImageEditor';
 import { ConfirmDialog } from '@/components/ui';
 import { TicketImageSection } from './TicketImageSection';
@@ -29,13 +27,11 @@ import { createStyles } from './styles';
 import {
   createInitialTicketFormState,
   ticketFormReducer,
-  validateStructuredTicketFields,
   type TicketFormUpdate,
-  type ValidatedTicketStructuredFields,
 } from './ticketFormReducer';
-import { requestLlmTicketOrganization } from '@/services/ai/UserAiService';
-import { getPrivacyPasswordStatus } from '@/services/security/PrivacyPasswordService';
 import { useTicketOcr } from './hooks/useTicketOcr';
+import { useTicketImages } from './hooks/useTicketImages';
+import { useTicketSubmit } from './hooks/useTicketSubmit';
 
 interface Collection {
   id: string;
@@ -47,17 +43,29 @@ interface Tag {
   name: string;
 }
 
-/** 单张票据最多可录入的图片数，与图片区域的新增入口保持一致。 */
-const MAX_IMAGE_COUNT = 9;
-
 export default function TicketUploadScreen() {
   const { t } = useI18n();
   const { theme, isDark } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const router = useSafeRouter();
 
-  // 图片
-  const [images, setImages] = useState<string[]>([]);
+  // 提交中的同步标记：图片删除与离开拦截共享，首次异步检查前即生效。
+  const isSubmittingRef = useRef(false);
+
+  // 图片：采集、逐张编辑队列、删除与草稿缓存清理
+  const {
+    images,
+    maxImageCount,
+    imageEditorVisible,
+    pendingImageUri,
+    handleTakePhoto,
+    handlePickImage,
+    handleEditImage,
+    handleImageEditSave,
+    handleImageEditorClose,
+    handleRemoveImage,
+    cleanupGeneratedDraftImages,
+  } = useTicketImages({ isSubmittingRef });
 
   // 用户设置
   const [aiServiceEnabled, setAiServiceEnabled] = useState(true); // AI服务开关（默认开启）
@@ -68,8 +76,6 @@ export default function TicketUploadScreen() {
   const {
     title,
     summary,
-    ticketDate,
-    expiryDate,
     location,
     notes,
     ocrText,
@@ -77,26 +83,17 @@ export default function TicketUploadScreen() {
     tagInput,
     collectionId,
     isPrivate,
-    amount,
-    currency,
     customValues,
+    ticketDate,
+    expiryDate,
+    amount,
   } = form;
   const updateForm = useCallback((patch: TicketFormUpdate) => {
     dispatchForm({ type: 'update', patch });
   }, []);
-  const setTitle = useCallback((value: string) => updateForm({ title: value }), [updateForm]);
-  const setSummary = useCallback((value: string) => updateForm({ summary: value }), [updateForm]);
-  const setLocation = useCallback((value: string) => updateForm({ location: value }), [updateForm]);
-  const setNotes = useCallback((value: string) => updateForm({ notes: value }), [updateForm]);
-  const setOcrText = useCallback((value: string | null) => updateForm({ ocrText: value }), [updateForm]);
-  const setTagNames = useCallback((value: string[] | ((current: string[]) => string[])) => {
-    updateForm(current => ({
-      tagNames: typeof value === 'function' ? value(current.tagNames) : value,
-    }));
-  }, [updateForm]);
   const setTagInput = useCallback((value: string) => updateForm({ tagInput: value }), [updateForm]);
-  const setCollectionId = useCallback((value: string | null) => updateForm({ collectionId: value }), [updateForm]);
   const setIsPrivate = useCallback((value: boolean) => updateForm({ isPrivate: value }), [updateForm]);
+  const setLocation = useCallback((value: string) => updateForm({ location: value }), [updateForm]);
   const [fieldDefinitions, setFieldDefinitions] = useState<TicketFieldDefinition[]>([]);
   const isPrivateRef = useRef(isPrivate);
 
@@ -122,41 +119,16 @@ export default function TicketUploadScreen() {
   const [showTicketDatePicker, setShowTicketDatePicker] = useState(false);
   const [showExpiryDatePicker, setShowExpiryDatePicker] = useState(false);
 
-  // 图片编辑器状态
-  const [imageEditorVisible, setImageEditorVisible] = useState(false);
-  const [pendingImageUri, setPendingImageUri] = useState<string | null>(null); // 待编辑的新图片
-  const [editingImageIndex, setEditingImageIndex] = useState<number | null>(null); // 编辑现有图片的索引
-  // 多选后逐张进入编辑器：队列保存尚未编辑的图片，保存成功后自动切到下一张。
-  const pendingImageQueueRef = useRef<string[]>([]);
-  // 仅当上一张成功保存时才继续队列；用户取消则丢弃剩余待编辑图片。
-  const continueQueueAfterSaveRef = useRef(false);
-
-  // 状态
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const isSubmittingRef = useRef(false);
   const [leaveConfirmVisible, setLeaveConfirmVisible] = useState(false);
-  const [isOrganizing, setIsOrganizing] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
-  const organizeAbortRef = useRef<AbortController | null>(null);
 
   // 设备ID（用于云端存储过滤）
   const [deviceId, setDeviceId] = useState<string | null>(null);
 
-  // 仅跟踪本次在编辑器中生成的缓存图；图库原图/外部 URI 不得删除。
-  const generatedDraftImagesRef = useRef<Set<string>>(new Set());
-  const cleanupGeneratedDraftImages = useCallback((uris?: Iterable<string>) => {
-    const targets = uris ? [...uris].filter(uri => generatedDraftImagesRef.current.has(uri)) : [...generatedDraftImagesRef.current];
-    for (const uri of targets) {
-      generatedDraftImagesRef.current.delete(uri);
-      void Promise.resolve()
-        .then(() => FileSystem.deleteAsync(uri, { idempotent: true }))
-        .catch(() => undefined);
-    }
-  }, []);
   // AI推荐的标签（待选中状态，需要用户点击添加）
   const [suggestedTags, setSuggestedTags] = useState<string[]>([]);
 
-  // 识别协调：本地 OCR、云端多模态确认、重试与进度均由 hook 管理
+  // 识别协调：本地 OCR、云端多模态确认、重试、进度与 LLM 整理均由 hook 管理
   const {
     isOcrLoading,
     isCloudRecognition,
@@ -164,25 +136,38 @@ export default function TicketUploadScreen() {
     visionConfirm,
     ocrProgress,
     hasOcrAttempted,
-    isRecognitionBusy,
+    isOrganizing,
     handleOcrStart,
     handleOcrRecognize,
     handleOcrRetry,
+    handleOrganizeWithLlm,
     closeVisionConfirmation,
     confirmVisionRecognition,
   } = useTicketOcr({
     images,
     llmConfig,
     isPrivateRef,
-    organizeAbortRef,
+    isPrivate,
     collections,
+    collectionId,
     existingTagNames: existingTags.map(item => item.name),
     tagNames,
     suggestedTags,
     setSuggestedTags,
     draft: { title, summary, location, notes, ocrText },
     dispatchForm,
-    setOcrText,
+    updateForm,
+    setOcrText: (value: string | null) => updateForm({ ocrText: value }),
+  });
+
+  // 提交：校验、私密密码检查、落库、清理草稿与离开页面
+  const { isSubmitting, handleSubmit } = useTicketSubmit({
+    images,
+    form,
+    fieldDefinitions,
+    collections,
+    isSubmittingRef,
+    cleanupGeneratedDraftImages,
   });
 
   // 初始化统一存储服务
@@ -232,8 +217,6 @@ export default function TicketUploadScreen() {
 
   useEffect(() => () => {
     cleanupGeneratedDraftImages();
-    organizeAbortRef.current?.abort();
-    organizeAbortRef.current = null;
   }, [cleanupGeneratedDraftImages]);
 
   const hasUnsavedDraft = images.length > 0 || Boolean(
@@ -281,235 +264,6 @@ export default function TicketUploadScreen() {
     }
   };
 
-  // 拍照 - 选择后直接进入编辑器
-  const handleTakePhoto = async () => {
-    if (images.length >= MAX_IMAGE_COUNT) {
-      Toast.show({
-        type: 'info',
-        text1: t("图片数量已达上限"),
-        text2: t("同一票据最多 {max} 张图片", { max: MAX_IMAGE_COUNT }),
-      });
-      return;
-    }
-
-    const { status } = await ImagePicker.requestCameraPermissionsAsync();
-    if (status !== 'granted') {
-      Toast.show({ type: 'error', text1: t("权限不足"), text2: t("需要相机权限才能拍照") });
-      return;
-    }
-
-    const result = await ImagePicker.launchCameraAsync({
-      mediaTypes: ['images'],
-      allowsEditing: false,
-      quality: 0.9,
-    });
-
-    if (!result.canceled && result.assets[0]) {
-      const asset = result.assets[0];
-
-      // 图片预检：检查图片大小
-      try {
-        const fileInfo = await FileSystem.getInfoAsync(asset.uri);
-        if (fileInfo.exists && fileInfo.size) {
-          const sizeMB = fileInfo.size / (1024 * 1024);
-
-          // 超过 15MB 提示用户
-          if (sizeMB > 15) {
-            Toast.show({
-              type: 'warning',
-              text1: t("图片过大"),
-              text2: t("图片大小 {size}MB，建议先压缩后再上传", { size: sizeMB.toFixed(1) })
-            });
-          }
-
-          // 超过 20MB 拒绝
-          if (sizeMB > 20) {
-            Toast.show({
-              type: 'error',
-              text1: t("图片过大"),
-              text2: t("图片大小 {size}MB，超过 20MB 限制", { size: sizeMB.toFixed(1) })
-            });
-            return;
-          }
-        }
-      } catch (error) {
-        console.warn('获取图片信息失败:', error);
-      }
-
-      // 直接进入编辑器，自动扫描
-      setPendingImageUri(asset.uri);
-      setEditingImageIndex(null);
-      setImageEditorVisible(true);
-    }
-  };
-
-  // 从相册选择 - 支持多选，逐张进入编辑器
-  const handlePickImage = async () => {
-    if (images.length >= MAX_IMAGE_COUNT) {
-      Toast.show({
-        type: 'info',
-        text1: t("图片数量已达上限"),
-        text2: t("同一票据最多 {max} 张图片", { max: MAX_IMAGE_COUNT }),
-      });
-      return;
-    }
-
-    try {
-      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (status !== 'granted') {
-        Toast.show({ type: 'error', text1: t("权限不足"), text2: t("需要相册权限才能选择图片") });
-        return;
-      }
-
-      const remaining = MAX_IMAGE_COUNT - images.length;
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        allowsMultipleSelection: true,
-        selectionLimit: remaining,
-        allowsEditing: false,
-        quality: 0.9,
-      });
-
-      if (result.canceled || result.assets.length === 0) return;
-
-      // 部分平台会忽略 selectionLimit；超出时明确提示并只保留可容纳的张数，不静默丢弃。
-      const selected = result.assets.slice(0, remaining);
-      if (result.assets.length > remaining) {
-        Toast.show({
-          type: 'warning',
-          text1: t("图片数量已达上限"),
-          text2: t("最多添加 {max} 张图片，已保留前 {kept} 张", { max: MAX_IMAGE_COUNT, kept: remaining }),
-        });
-      }
-
-      const [first, ...rest] = selected;
-      if (!first) return;
-      pendingImageQueueRef.current = rest.map(asset => asset.uri);
-      continueQueueAfterSaveRef.current = false;
-      setPendingImageUri(first.uri);
-      setEditingImageIndex(null);
-      setImageEditorVisible(true);
-    } catch {
-      Toast.show({ type: 'error', text1: t("无法选择图片"), text2: t("请检查相册权限后重试") });
-    }
-  };
-
-  // 编辑现有图片
-  const handleEditImage = (index: number) => {
-    continueQueueAfterSaveRef.current = false;
-    pendingImageQueueRef.current = [];
-    setPendingImageUri(images[index]);
-    setEditingImageIndex(index);
-    setImageEditorVisible(true);
-  };
-
-  // 图片编辑完成回调
-  const handleImageEditSave = (editedUri: string) => {
-    generatedDraftImagesRef.current.add(editedUri);
-    if (editingImageIndex !== null) {
-      // 更新现有图片
-      setImages(prev => prev.map((uri, i) => i === editingImageIndex ? editedUri : uri));
-    } else if (images.length >= MAX_IMAGE_COUNT) {
-      // 兜底：编辑器打开期间数量已被占满，提示并清理本次生成图，不静默截断。
-      cleanupGeneratedDraftImages([editedUri]);
-      pendingImageQueueRef.current = [];
-      Toast.show({
-        type: 'warning',
-        text1: t("图片数量已达上限"),
-        text2: t("同一票据最多 {max} 张图片", { max: MAX_IMAGE_COUNT }),
-      });
-    } else {
-      // 标记继续处理队列；实际切换在关闭回调中完成，避免与编辑器的关闭流程竞争。
-      continueQueueAfterSaveRef.current = true;
-      setImages(prev => [...prev, editedUri]);
-    }
-    setImageEditorVisible(false);
-    setPendingImageUri(null);
-    setEditingImageIndex(null);
-  };
-
-  // 关闭编辑器
-  const handleImageEditorClose = () => {
-    if (continueQueueAfterSaveRef.current) {
-      continueQueueAfterSaveRef.current = false;
-      const next = pendingImageQueueRef.current.shift();
-      if (next) {
-        // 保持编辑器可见，直接载入下一张待编辑图片。
-        setPendingImageUri(next);
-        setEditingImageIndex(null);
-        setImageEditorVisible(true);
-        return;
-      }
-    }
-    // 用户取消或队列已处理完：丢弃剩余图片并关闭。
-    pendingImageQueueRef.current = [];
-    setImageEditorVisible(false);
-    setPendingImageUri(null);
-    setEditingImageIndex(null);
-  };
-
-  // 删除图片；若它是本次编辑生成的缓存，立即清理明文副本。
-  const handleRemoveImage = (index: number) => {
-    // createTicket 尚未完成复制前，不能删除编辑器生成的源缓存。
-    if (isSubmittingRef.current) return;
-    const removedUri = images[index];
-    if (removedUri) cleanupGeneratedDraftImages([removedUri]);
-    setImages(prev => prev.filter((_, i) => i !== index));
-  };
-
-  const handleOrganizeWithLlm = async () => {
-    if (organizeAbortRef.current) return;
-    if (isRecognitionBusy()) {
-      Toast.show({ type: 'info', text1: t("正在识别图片"), text2: t("识别完成后可使用 LLM 整理") });
-      return;
-    }
-    if (!ocrText?.trim() && !title.trim() && !summary.trim() && !notes.trim()) {
-      Toast.show({ type: 'info', text1: t("缺少可整理内容"), text2: t("请先完成智能识别或填写票据信息") });
-      return;
-    }
-    if (isPrivate) {
-      Toast.show({ type: 'info', text1: t("私密票据已锁定 LLM 整理"), text2: t("请在开启隐私票据前完成 LLM 整理") });
-      return;
-    }
-
-    const abortController = new AbortController();
-    organizeAbortRef.current = abortController;
-    setIsOrganizing(true);
-    try {
-      const settings = await unifiedStorageService.getSettings();
-      // 等待设置期间用户可能切换隐私开关；发送前再次确认，不能依赖闭包旧值。
-      if (isPrivateRef.current || abortController.signal.aborted) return;
-      if (!settings.llm?.enabled) throw new Error(t("请先在设置中启用 LLM 服务"));
-      const result = await requestLlmTicketOrganization(settings.llm, {
-        title,
-        summary,
-        location,
-        notes,
-        tags: tagNames,
-        collectionCandidates: collections.map(collection => collection.name),
-        ocrText: ocrText ?? undefined,
-        isPrivate,
-      }, abortController.signal);
-      if (abortController.signal.aborted) return;
-      if (result.title) setTitle(result.title);
-      if (result.summary) setSummary(result.summary);
-      if (result.location) setLocation(result.location);
-      if (result.notes) setNotes(result.notes);
-      if (result.tags) setTagNames(previous => [...new Set([...previous, ...result.tags!])]);
-      if (result.collection && !collectionId) {
-        const collection = collections.find(item => item.name.trim() === result.collection!.trim());
-        if (collection) setCollectionId(collection.id);
-      }
-      Toast.show({ type: 'success', text1: t("已填充 LLM 整理结果"), text2: t("请确认后保存票据") });
-    } catch (error) {
-      if (abortController.signal.aborted) return;
-      Toast.show({ type: 'error', text1: t("整理失败"), text2: error instanceof Error ? t(error.message) : t("请检查 LLM 服务配置") });
-    } finally {
-      if (organizeAbortRef.current === abortController) organizeAbortRef.current = null;
-      setIsOrganizing(false);
-    }
-  };
-
   // 定位当前位置
   const handleLocate = async () => {
     const { status } = await Location.requestForegroundPermissionsAsync();
@@ -543,7 +297,7 @@ export default function TicketUploadScreen() {
   const handleAddTag = (tagName?: string) => {
     const trimmed = (tagName || tagInput).trim();
     if (trimmed && !tagNames.includes(trimmed)) {
-      setTagNames(prev => [...prev, trimmed]);
+      updateForm(current => ({ tagNames: [...current.tagNames, trimmed] }));
       setTagInput('');
       setShowTagSuggestions(false);
       Keyboard.dismiss();
@@ -552,13 +306,13 @@ export default function TicketUploadScreen() {
 
   // 删除标签
   const handleRemoveTag = (tag: string) => {
-    setTagNames(prev => prev.filter(t => t !== tag));
+    updateForm(current => ({ tagNames: current.tagNames.filter(item => item !== tag) }));
   };
 
   // 添加推荐标签（从AI推荐列表点击添加）
   const handleAddSuggestedTag = (tag: string) => {
     if (!tagNames.includes(tag)) {
-      setTagNames(prev => [...prev, tag]);
+      updateForm(current => ({ tagNames: [...current.tagNames, tag] }));
     }
     // 从推荐列表移除
     setSuggestedTags(prev => prev.filter(t => t !== tag));
@@ -586,7 +340,7 @@ export default function TicketUploadScreen() {
       await loadCollections();
 
       // 设置选中新创建的合集
-      setCollectionId(newCollection.id);
+      updateForm({ collectionId: newCollection.id });
       setNewCollectionModalVisible(false);
       setNewCollectionName('');
       setCollectionModalVisible(false);
@@ -596,105 +350,6 @@ export default function TicketUploadScreen() {
       Toast.show({ type: 'error', text1: t("错误"), text2: t("创建合集失败") });
     } finally {
       setIsCreatingCollection(false);
-    }
-  };
-
-  // 提交票据：同步 ref 在首次异步密码检查前锁住入口，防止双击重复创建。
-  const handleSubmit = async () => {
-    if (isSubmittingRef.current) return;
-    isSubmittingRef.current = true;
-    setIsSubmitting(true);
-    try {
-      if (images.length === 0) {
-        Toast.show({ type: 'info', text1: t("提示"), text2: t("请至少选择一张图片") });
-        return;
-      }
-
-      if (!title.trim()) {
-        Toast.show({ type: 'info', text1: t("提示"), text2: t("请输入票据标题") });
-        return;
-      }
-
-      let structuredFields: ValidatedTicketStructuredFields;
-      try {
-        structuredFields = validateStructuredTicketFields(form, fieldDefinitions);
-      } catch (error) {
-        Toast.show({
-          type: 'error',
-          text1: t("请检查金额和自定义字段"),
-          text2: error instanceof Error ? t(error.message) : t("输入格式不正确"),
-        });
-        return;
-      }
-
-      if (isPrivate) {
-        const privacyStatus = await getPrivacyPasswordStatus();
-        if (!privacyStatus.hasPassword) {
-          Toast.show({ type: 'info', text1: t("请先设置隐私箱密码"), text2: t("设置完成后再保存私密票据") });
-          router.push('/privacy-password');
-          return;
-        }
-      }
-
-      await doSubmit(structuredFields);
-    } finally {
-      isSubmittingRef.current = false;
-      setIsSubmitting(false);
-    }
-  };
-
-  // 实际提交逻辑
-  const doSubmit = async (structuredFields: ValidatedTicketStructuredFields) => {
-    try {
-      // 格式化日期
-      const formatDate = (date: Date | null): string | undefined => {
-        if (!date) return undefined;
-        const year = date.getFullYear();
-        const month = String(date.getMonth() + 1).padStart(2, '0');
-        const day = String(date.getDate()).padStart(2, '0');
-        return `${year}-${month}-${day}`;
-      };
-
-      // 获取选中的合集名称
-      const selectedCollection = collections.find(c => c.id === collectionId);
-
-      // 使用统一存储服务创建票据（本地优先）
-      const result = await unifiedStorageService.createTicket(
-        {
-          title: title.trim(),
-          summary: summary.trim() || undefined,
-          ticketDate: formatDate(ticketDate),
-          expiryDate: formatDate(expiryDate),
-          location: location.trim() || undefined,
-          notes: notes.trim() || undefined,
-          ocrText: ocrText || undefined,
-           collectionId: collectionId || undefined,
-           collectionName: selectedCollection?.name,
-           isPrivate: isPrivate,
-           tags: tagNames.length > 0 ? tagNames : undefined,
-          ...structuredFields.money,
-          customFields: structuredFields.customFields,
-        },
-        images
-      );
-
-      if (result) {
-        Toast.show({
-          type: 'success',
-          text1: t("保存成功"),
-          text2: t("已保存到本地"),
-        });
-        // 入库时已复制到票据目录，这里只清理本次编辑生成的临时明文图。
-        cleanupGeneratedDraftImages(images);
-        // 保存成功后立即离开，避免延迟导航窗口内再次点击造成重复创建。
-        router.replace('/');
-      } else {
-        Toast.show({ type: 'error', text1: t("保存失败"), text2: t("请重试") });
-      }
-    } catch (error) {
-      console.error('创建票据异常:', error);
-      const errorMessage = error instanceof Error ? t(error.message) : t("创建票据失败，请重试");
-      Toast.show({ type: 'error', text1: t("保存失败"), text2: errorMessage });
     }
   };
 
@@ -711,7 +366,7 @@ export default function TicketUploadScreen() {
     isCreatingCollection,
     onOpenCollectionModal: () => setCollectionModalVisible(true),
     onCloseCollectionModal: () => setCollectionModalVisible(false),
-    onSelectCollection: setCollectionId,
+    onSelectCollection: (id: string | null) => updateForm({ collectionId: id }),
     onOpenNewCollectionModal: () => {
       setCollectionModalVisible(false);
       setNewCollectionModalVisible(true);
@@ -747,7 +402,7 @@ export default function TicketUploadScreen() {
           ocrProgress={ocrProgress}
           cloudVisionEnabled={cloudVisionEnabled}
           hasOcrAttempted={hasOcrAttempted}
-          maxImages={MAX_IMAGE_COUNT}
+          maxImages={maxImageCount}
           onPickImage={handlePickImage}
           onTakePhoto={handleTakePhoto}
           onEditImage={handleEditImage}

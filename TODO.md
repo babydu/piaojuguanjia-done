@@ -48,8 +48,8 @@
 - [~] **拆分 `LocalTicketStorageBase.ts`**（1099 → 1056 行，2026-12-26 部分完成）：抽出 `ticketMediaFiles.ts`（50 行，图片路径与存在性检查）、`ticketIndexAccess.ts`（80 行，索引合并/替换/移除）、`restoredTicketMetadata.ts`（77 行，恢复元数据写入，原在 `TicketMetadataStore`）；`services/local-storage` 12 套件 / 105 用例保持全绿。
       结论：该文件剩余部分由 124 行 abstract 契约 + 约 370 行 public 薄封装 + 生命周期/并发闸门组成，**继续拆需要把继承改成组合**（牵动 3 个子类），收益有限、风险偏高，建议暂缓。真正的方法体集中在 `ticketCrudOperations.ts`（739 行）。
 - [x] **拆分 `ticketCrudOperations.ts`**（2026-12-26 完成）：739 → 497 行；抽出 `ticketThumbnailOperations.ts`（53 行，缩略图生成与补全）、`ticketTrashOperations.ts`（204 行，删除/回收站/恢复/彻底删除/过期清理）。继承链变为 `Base → Restore → Collection → Thumbnail → Crud → Trash → LocalTicketService`，`services` 层 41 套件 / 429 用例全绿。
-- [ ] **拆分 `screens/backup/index.tsx`**（983 行）：**先补 `screens/backup/index.test.tsx`**（渲染 + 关键流程，参考 `pdf-export` 的 Alert mock 写法），再抽 `useBackupExport` / `useBackupRestore` / `useWebDavBackup` 与子组件。
-- [ ] **拆分 `screens/ticket-upload/index.tsx`**（890 行）：录入流程的拍照、OCR、表单、LLM 整理可拆为独立 hook。
+- [x] **拆分 `screens/backup/index.tsx`**（2026-12-26 完成）：983 → 315 行；先补 `index.test.tsx`（8 条行为用例：初始态、导出原生/浏览器分支、密码过短拦截、导入解密失败、恢复参数、WebDAV 未配置），再抽出 `hooks/useBackupExport.ts`（311 行）、`hooks/useBackupRestore.ts`（454 行），展示层拆为 `components/BackupExportModals.tsx`、`BackupResultModal.tsx`、`RestoreModals.tsx`（原 420 行 `BackupModals.tsx` 删除）。旧 i18n key 108 条无缺失，`screens` 9 套件 / 72 用例全绿。
+- [x] **拆分 `screens/ticket-upload/index.tsx`**（2026-12-26 完成）：890 → 545 行；先补 3 条图片编辑队列测试（进入编辑器、逐张保存推进队列、取消后丢弃剩余并清理草稿图），再抽 `hooks/useTicketImages.ts`（236 行）、`hooks/useTicketSubmit.ts`（147 行），`handleOrganizeWithLlm` 并入 `useTicketOcr`（529 行）。标签/合集/定位因耦合低、拆分只增加 setter 传递，保留在页面。`screens` 75 用例全绿，54 条旧 i18n key 无缺失。
 - [ ] **CI 增强**：加入 `eslint-plugin-react-native-a11y`；条件允许时用 Maestro 跑核心链路（拍照 → 识别 → 保存 → 搜索 → 导出）。
 
 ## P2 · 体验优化

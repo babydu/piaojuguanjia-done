@@ -34,9 +34,21 @@ jest.mock('expo-image-picker', () => ({
 }));
 jest.mock('expo-location', () => ({ requestForegroundPermissionsAsync: jest.fn(), getCurrentPositionAsync: jest.fn(), reverseGeocodeAsync: jest.fn() }));
 jest.mock('expo-file-system/legacy', () => ({ getInfoAsync: jest.fn(async () => ({ exists: true, size: 1024 })), deleteAsync: jest.fn(async () => undefined) }));
+// 与真实编辑器保持一致：保存后先回传结果，再触发关闭回调（队列推进依赖关闭回调）。
 jest.mock('@/components/ImageEditor', () => ({
-  ImageEditorModal: ({ visible, onSave }: { visible: boolean; onSave: (uri: string) => void }) => visible
-    ? require('react').createElement(require('react-native').TouchableOpacity, { accessibilityLabel: 'mock-save-image', onPress: () => onSave('file:///edited.jpg') })
+  ImageEditorModal: ({ visible, imageUri, onSave, onClose }: { visible: boolean; imageUri: string; onSave: (uri: string) => void; onClose: () => void }) => visible
+    ? require('react').createElement(
+      require('react-native').View,
+      { testID: `mock-image-editor-${imageUri}` },
+      require('react').createElement(require('react-native').TouchableOpacity, {
+        accessibilityLabel: 'mock-save-image',
+        onPress: () => { onSave('file:///edited.jpg'); onClose(); },
+      }),
+      require('react').createElement(require('react-native').TouchableOpacity, {
+        accessibilityLabel: 'mock-close-image',
+        onPress: onClose,
+      }),
+    )
     : null,
 }));
 jest.mock('@/services/local-storage', () => ({
@@ -63,6 +75,8 @@ const getSettings = unifiedStorageService.getSettings as jest.Mock;
 const recognizeVision = recognizeTicketWithCloudVision as jest.Mock;
 const recognizeLocalOcr = jest.requireMock('@/services/ai/LocalOcrService').recognizeLocalOcrText as jest.Mock;
 const toastShow = jest.requireMock('react-native-toast-message').show as jest.Mock;
+const imagePicker = jest.requireMock('expo-image-picker') as { launchCameraAsync: jest.Mock; launchImageLibraryAsync: jest.Mock };
+const fileSystem = jest.requireMock('expo-file-system/legacy') as { deleteAsync: jest.Mock };
 let visionEnabled = false;
 let fieldDefinitions: Array<Record<string, unknown>> = [];
 
@@ -70,6 +84,20 @@ function button(tree: ReactTestRenderer, label: string) {
   const result = tree.root.findAllByType(TouchableOpacity).find(node => node.props.accessibilityLabel === label);
   if (!result) throw new Error(`Missing button: ${label}`);
   return result;
+}
+
+/** 编辑器以图片 URI 作为实例标识，用于确认当前正在编辑哪一张。 */
+function imageEditor(tree: ReactTestRenderer, uri: string) {
+  return tree.root.findAll(node => node.props?.imageUri === uri);
+}
+
+/** 图片区域内已保存图片的张数（每张图都带唯一的删除按钮 testID）。 */
+function imageCount(tree: ReactTestRenderer): number {
+  const ids = new Set<string>();
+  for (const node of tree.root.findAll(instance => typeof instance.props?.testID === 'string' && instance.props.testID.startsWith('remove-image-'))) {
+    ids.add(node.props.testID as string);
+  }
+  return ids.size;
 }
 
 /** 共享弹窗组件使用 PressableScale，按无障碍标签查找可点击节点。 */
@@ -362,5 +390,80 @@ describe('TicketUploadScreen 提交与草稿保护', () => {
     await act(async () => { pressable(tree, '放弃').props.onPress(); });
     expect(mockRouter.back).toHaveBeenCalledTimes(1);
     await act(async () => tree.unmount());
+  });
+
+  it('单张选图必须先进入编辑器，取消编辑不新增图片也不触发识别', async () => {
+    imagePicker.launchImageLibraryAsync.mockResolvedValueOnce({
+      canceled: false,
+      assets: [{ uri: 'file:///pick-only.jpg' }],
+    });
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<TicketUploadScreen />); });
+    await act(async () => { await button(tree, '从相册选择图片').props.onPress(); });
+
+    expect(imageEditor(tree, 'file:///pick-only.jpg')).toHaveLength(1);
+    expect(imageCount(tree)).toBe(0);
+
+    await act(async () => { await button(tree, 'mock-close-image').props.onPress(); });
+
+    expect(imageEditor(tree, 'file:///pick-only.jpg')).toHaveLength(0);
+    expect(imageCount(tree)).toBe(0);
+    expect(texts(tree)).not.toContain('智能识别');
+    expect(recognizeLocalOcr).not.toHaveBeenCalled();
+    expect(recognizeVision).not.toHaveBeenCalled();
+    await act(async () => tree.unmount());
+  });
+
+  it('多选时逐张进入编辑器，保存第一张后自动载入第二张，全部保存后图片数量正确', async () => {
+    imagePicker.launchImageLibraryAsync.mockResolvedValueOnce({
+      canceled: false,
+      assets: [{ uri: 'file:///multi-1.jpg' }, { uri: 'file:///multi-2.jpg' }],
+    });
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<TicketUploadScreen />); });
+    await act(async () => { await button(tree, '从相册选择图片').props.onPress(); });
+    expect(imageEditor(tree, 'file:///multi-1.jpg')).toHaveLength(1);
+
+    await act(async () => { await button(tree, 'mock-save-image').props.onPress(); });
+
+    expect(imageEditor(tree, 'file:///multi-1.jpg')).toHaveLength(0);
+    expect(imageEditor(tree, 'file:///multi-2.jpg')).toHaveLength(1);
+    expect(imageCount(tree)).toBe(1);
+
+    await act(async () => { await button(tree, 'mock-save-image').props.onPress(); });
+
+    expect(imageEditor(tree, 'file:///multi-2.jpg')).toHaveLength(0);
+    expect(imageCount(tree)).toBe(2);
+    await act(async () => tree.unmount());
+  });
+
+  it('取消编辑丢弃剩余待编辑队列，仅保留已保存图片并删除编辑器生成的草稿图', async () => {
+    imagePicker.launchImageLibraryAsync.mockResolvedValueOnce({
+      canceled: false,
+      assets: [
+        { uri: 'file:///queue-1.jpg' },
+        { uri: 'file:///queue-2.jpg' },
+        { uri: 'file:///queue-3.jpg' },
+      ],
+    });
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<TicketUploadScreen />); });
+    await act(async () => { await button(tree, '从相册选择图片').props.onPress(); });
+    await act(async () => { await button(tree, 'mock-save-image').props.onPress(); });
+    expect(imageEditor(tree, 'file:///queue-2.jpg')).toHaveLength(1);
+
+    await act(async () => { await button(tree, 'mock-close-image').props.onPress(); });
+
+    expect(imageCount(tree)).toBe(1);
+    expect(imageEditor(tree, 'file:///queue-2.jpg')).toHaveLength(0);
+    expect(imageEditor(tree, 'file:///queue-3.jpg')).toHaveLength(0);
+    expect(recognizeLocalOcr).not.toHaveBeenCalled();
+    expect(recognizeVision).not.toHaveBeenCalled();
+    // 放弃的队列不产生草稿图，图库原图也不能被删除。
+    expect(fileSystem.deleteAsync).not.toHaveBeenCalled();
+
+    await act(async () => tree.unmount());
+    expect(fileSystem.deleteAsync).toHaveBeenCalledTimes(1);
+    expect(fileSystem.deleteAsync).toHaveBeenCalledWith('file:///edited.jpg', { idempotent: true });
   });
 });

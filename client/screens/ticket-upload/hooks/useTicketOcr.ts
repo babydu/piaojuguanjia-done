@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 import Toast from 'react-native-toast-message';
 import { useI18n } from '@/contexts/I18nProvider';
-import type { UserLlmConfig } from '@/services/local-storage';
+import { unifiedStorageService, type UserLlmConfig } from '@/services/local-storage';
+import { requestLlmTicketOrganization } from '@/services/ai/UserAiService';
 import { getLlmEndpointHost, recognizeTicketWithCloudVision } from '@/services/ai/CloudTicketRecognitionService';
 import { recognizeLocalOcrText } from '@/services/ai/LocalOcrService';
 import { suggestTagsFromText } from '@/services/ai/LocalTagSuggester';
-import type { TicketFormAction } from '../ticketFormReducer';
+import type { TicketFormAction, TicketFormUpdate } from '../ticketFormReducer';
 import { parseDateFromOcr } from '../ocrDateParser';
 
 interface OcrResult {
@@ -56,34 +57,39 @@ export interface UseTicketOcrOptions {
   llmConfig: UserLlmConfig | null;
   /** 隐私开关的同步镜像，避免等待设置期间读到闭包旧值。 */
   isPrivateRef: RefObject<boolean>;
-  /** 页面 LLM 整理流程的占用标记；识别与整理互斥。 */
-  organizeAbortRef: RefObject<AbortController | null>;
+  /** 隐私开关的当前值；LLM 整理的前置判断与请求参数与之保持一致。 */
+  isPrivate: boolean;
   collections: readonly CollectionOption[];
+  collectionId: string | null;
   existingTagNames: string[];
   tagNames: string[];
   suggestedTags: string[];
   setSuggestedTags: Dispatch<SetStateAction<string[]>>;
   draft: DraftSnapshot;
   dispatchForm: Dispatch<TicketFormAction>;
+  updateForm: (patch: TicketFormUpdate) => void;
   setOcrText: (value: string | null) => void;
 }
 
 /**
  * 票据识别协调器：封装设备端本地 OCR、云端多模态识别确认与重试，
- * 以及识别进度、加载态和结果回填。页面只负责触发和渲染。
+ * 以及识别进度、加载态和结果回填；同时负责 LLM 整理入口（与识别互斥）。
+ * 页面只负责触发和渲染。
  */
 export function useTicketOcr({
   images,
   llmConfig,
   isPrivateRef,
-  organizeAbortRef,
+  isPrivate,
   collections,
+  collectionId,
   existingTagNames,
   tagNames,
   suggestedTags,
   setSuggestedTags,
   draft,
   dispatchForm,
+  updateForm,
   setOcrText,
 }: UseTicketOcrOptions) {
   const { t } = useI18n();
@@ -96,16 +102,20 @@ export function useTicketOcr({
   const [ocrProgress, setOcrProgress] = useState({ current: 0, total: 0 });
   // 是否已尝试过OCR识别
   const [hasOcrAttempted, setHasOcrAttempted] = useState(false);
+  const [isOrganizing, setIsOrganizing] = useState(false);
 
   const visionConfirmationPendingRef = useRef(false);
   const recognitionRunRef = useRef(0);
   const activeRecognitionAbortRef = useRef<AbortController | null>(null);
+  const organizeAbortRef = useRef<AbortController | null>(null);
 
-  // 卸载时终止在途识别，避免回填已卸载的表单。
+  // 卸载时终止在途识别与整理，避免回填已卸载的表单。
   useEffect(() => () => {
     recognitionRunRef.current += 1;
     activeRecognitionAbortRef.current?.abort();
     activeRecognitionAbortRef.current = null;
+    organizeAbortRef.current?.abort();
+    organizeAbortRef.current = null;
     visionConfirmationPendingRef.current = false;
   }, []);
 
@@ -447,6 +457,59 @@ export function useTicketOcr({
   /** 识别是否正在进行；LLM 整理入口用它做互斥判断。 */
   const isRecognitionBusy = () => activeRecognitionAbortRef.current !== null;
 
+  const handleOrganizeWithLlm = async () => {
+    if (organizeAbortRef.current) return;
+    if (isRecognitionBusy()) {
+      Toast.show({ type: 'info', text1: t("正在识别图片"), text2: t("识别完成后可使用 LLM 整理") });
+      return;
+    }
+    if (!draft.ocrText?.trim() && !draft.title.trim() && !draft.summary.trim() && !draft.notes.trim()) {
+      Toast.show({ type: 'info', text1: t("缺少可整理内容"), text2: t("请先完成智能识别或填写票据信息") });
+      return;
+    }
+    if (isPrivate) {
+      Toast.show({ type: 'info', text1: t("私密票据已锁定 LLM 整理"), text2: t("请在开启隐私票据前完成 LLM 整理") });
+      return;
+    }
+
+    const abortController = new AbortController();
+    organizeAbortRef.current = abortController;
+    setIsOrganizing(true);
+    try {
+      const settings = await unifiedStorageService.getSettings();
+      // 等待设置期间用户可能切换隐私开关；发送前再次确认，不能依赖闭包旧值。
+      if (isPrivateRef.current || abortController.signal.aborted) return;
+      if (!settings.llm?.enabled) throw new Error(t("请先在设置中启用 LLM 服务"));
+      const result = await requestLlmTicketOrganization(settings.llm, {
+        title: draft.title,
+        summary: draft.summary,
+        location: draft.location,
+        notes: draft.notes,
+        tags: tagNames,
+        collectionCandidates: collections.map(collection => collection.name),
+        ocrText: draft.ocrText ?? undefined,
+        isPrivate,
+      }, abortController.signal);
+      if (abortController.signal.aborted) return;
+      if (result.title) updateForm({ title: result.title });
+      if (result.summary) updateForm({ summary: result.summary });
+      if (result.location) updateForm({ location: result.location });
+      if (result.notes) updateForm({ notes: result.notes });
+      if (result.tags) updateForm(current => ({ tagNames: [...new Set([...current.tagNames, ...result.tags!])] }));
+      if (result.collection && !collectionId) {
+        const collection = collections.find(item => item.name.trim() === result.collection!.trim());
+        if (collection) updateForm({ collectionId: collection.id });
+      }
+      Toast.show({ type: 'success', text1: t("已填充 LLM 整理结果"), text2: t("请确认后保存票据") });
+    } catch (error) {
+      if (abortController.signal.aborted) return;
+      Toast.show({ type: 'error', text1: t("整理失败"), text2: error instanceof Error ? t(error.message) : t("请检查 LLM 服务配置") });
+    } finally {
+      if (organizeAbortRef.current === abortController) organizeAbortRef.current = null;
+      setIsOrganizing(false);
+    }
+  };
+
   return {
     isOcrLoading,
     isCloudRecognition,
@@ -454,10 +517,12 @@ export function useTicketOcr({
     visionConfirm,
     ocrProgress,
     hasOcrAttempted,
+    isOrganizing,
     isRecognitionBusy,
     handleOcrStart,
     handleOcrRecognize,
     handleOcrRetry,
+    handleOrganizeWithLlm,
     closeVisionConfirmation,
     confirmVisionRecognition,
   };
