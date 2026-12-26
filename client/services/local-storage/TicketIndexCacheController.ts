@@ -124,6 +124,15 @@ export class TicketIndexCacheController {
     await store?.close();
   }
 
+  /**
+   * 搜索文本仓库；Web 端或影子索引已降级时返回 null，调用方必须回退到逐张读取。
+   * 与索引同步共用同一个连接，避免为搜索再打开第二个数据库句柄。
+   */
+  getSearchTextStore(): SqliteTicketIndexStore | null {
+    if (Platform.OS === 'web' || this.sqliteDisabled) return null;
+    return this.ensureSqliteStore();
+  }
+
   async flushNow(): Promise<void> {
     const index = this.indexCache;
     if (!index) return;
@@ -161,8 +170,8 @@ export class TicketIndexCacheController {
     }
 
     try {
-      if (!this.sqliteStore) this.sqliteStore = new SqliteTicketIndexStore(baseDir);
-      const snapshot = await this.sqliteStore.getAll();
+      const store = this.ensureSqliteStore();
+      const snapshot = await store.getAll();
       if (!isTicketIndexSnapshot(snapshot)) {
         throw new Error('SQLite 索引快照无效');
       }
@@ -188,6 +197,13 @@ export class TicketIndexCacheController {
     }
   }
 
+  private ensureSqliteStore(): SqliteTicketIndexStore {
+    if (!this.sqliteStore) {
+      this.sqliteStore = new SqliteTicketIndexStore(this.options.getBaseDir());
+    }
+    return this.sqliteStore;
+  }
+
   private scheduleFlush(): void {
     if (this.flushTimer !== null) {
       clearTimeout(this.flushTimer);
@@ -202,10 +218,7 @@ export class TicketIndexCacheController {
   private async syncSqlite(snapshot: TicketIndex): Promise<void> {
     if (Platform.OS === 'web' || this.sqliteDisabled) return;
     try {
-      if (!this.sqliteStore) {
-        this.sqliteStore = new SqliteTicketIndexStore(this.options.getBaseDir());
-      }
-      await this.sqliteStore.replaceAll(snapshot);
+      await this.ensureSqliteStore().replaceAll(snapshot);
       this.sqliteFailureLogged = false;
     } catch (error) {
       // JSON 已成功落盘，影子索引失败只记录并降级，绝不能把用户操作变成失败。

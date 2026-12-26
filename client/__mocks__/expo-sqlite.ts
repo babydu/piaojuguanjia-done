@@ -6,9 +6,43 @@ let failNextSchema = false;
 let failNextWrite = false;
 let failNextInsert = false;
 
+interface MockSearchRow {
+  updatedAt: string;
+  definitionsHash: string;
+  text: string;
+}
+
+function escapeRegExpCharacter(character: string): string {
+  return /[.*+?^${}()|[\]\\]/.test(character) ? `\\${character}` : character;
+}
+
+/** 复刻 SQLite 的 LIKE 语义：% 通配、_ 单字符、\ 转义，ASCII 大小写不敏感。 */
+function matchesLike(text: string, pattern: string): boolean {
+  let expression = '';
+  for (let index = 0; index < pattern.length; index += 1) {
+    const character = pattern[index];
+    if (character === '\\' && index + 1 < pattern.length) {
+      index += 1;
+      expression += escapeRegExpCharacter(pattern[index]);
+      continue;
+    }
+    if (character === '%') {
+      expression += '.*';
+      continue;
+    }
+    if (character === '_') {
+      expression += '.';
+      continue;
+    }
+    expression += escapeRegExpCharacter(character);
+  }
+  return new RegExp(`^${expression}$`, 'is').test(text);
+}
+
 class MockDatabase {
   readonly rows = new Map<string, { position: number; payload: string }>();
   readonly meta = new Map<string, string>();
+  readonly searchRows = new Map<string, MockSearchRow>();
   closed = false;
 
   async execAsync(): Promise<void> {
@@ -32,6 +66,14 @@ class MockDatabase {
       this.rows.delete(String(parameters[0]));
       return;
     }
+    if (source === 'DELETE FROM ticket_search') {
+      this.searchRows.clear();
+      return;
+    }
+    if (source === 'DELETE FROM ticket_search WHERE id = ?') {
+      this.searchRows.delete(String(parameters[0]));
+      return;
+    }
     if (source.startsWith('INSERT INTO ticket_index') && failNextInsert) {
       failNextInsert = false;
       throw new Error('simulated SQLite insert failure');
@@ -43,6 +85,15 @@ class MockDatabase {
       }
       return;
     }
+    if (source.startsWith('INSERT INTO ticket_search')) {
+      const [id, updatedAt, definitionsHash, text] = parameters;
+      this.searchRows.set(String(id), {
+        updatedAt: String(updatedAt),
+        definitionsHash: String(definitionsHash),
+        text: String(text),
+      });
+      return;
+    }
     if (source.startsWith('INSERT INTO index_meta')) {
       this.meta.set(String(parameters[0]), String(parameters[1]));
       return;
@@ -50,7 +101,7 @@ class MockDatabase {
     throw new Error(`Unexpected SQL: ${source}`);
   }
 
-  async getAllAsync<T>(source: string): Promise<T[]> {
+  async getAllAsync<T>(source: string, parameters: (string | number)[] = []): Promise<T[]> {
     if (this.closed) throw new Error('database is closed');
     if (source.startsWith('SELECT id, position, payload')) {
       return [...this.rows.entries()].map(([id, row]) => ({ id, ...row }) as T);
@@ -63,12 +114,32 @@ class MockDatabase {
     if (source.startsWith('SELECT key, value')) {
       return [...this.meta.entries()].map(([key, value]) => ({ key, value }) as T);
     }
+    if (source.startsWith('SELECT id FROM ticket_search')) {
+      const pattern = String(parameters[0] ?? '%');
+      return [...this.searchRows.entries()]
+        .filter(([, row]) => matchesLike(row.text, pattern))
+        .map(([id]) => ({ id }) as T);
+    }
+    if (source.startsWith('SELECT id, updated_at, definitions_hash FROM ticket_search')) {
+      return [...this.searchRows.entries()].map(([id, row]) => ({
+        id,
+        updated_at: row.updatedAt,
+        definitions_hash: row.definitionsHash,
+      }) as T);
+    }
+    if (source.startsWith('SELECT id, text FROM ticket_search')) {
+      const ids = new Set(parameters.map(parameter => String(parameter)));
+      return [...this.searchRows.entries()]
+        .filter(([id]) => ids.has(id))
+        .map(([id, row]) => ({ id, text: row.text }) as T);
+    }
     throw new Error(`Unexpected SQL: ${source}`);
   }
 
   async withExclusiveTransactionAsync(task: (database: MockDatabase) => Promise<void>): Promise<void> {
     const rows = new Map(this.rows);
     const meta = new Map(this.meta);
+    const searchRows = new Map(this.searchRows);
     try {
       await task(this);
     } catch (error) {
@@ -76,6 +147,8 @@ class MockDatabase {
       for (const [key, value] of rows) this.rows.set(key, value);
       this.meta.clear();
       for (const [key, value] of meta) this.meta.set(key, value);
+      this.searchRows.clear();
+      for (const [key, value] of searchRows) this.searchRows.set(key, value);
       throw error;
     }
   }
@@ -101,6 +174,7 @@ export const openDatabaseAsync = jest.fn(async (
     if (database) {
       for (const [key, value] of database.rows) reopened.rows.set(key, value);
       for (const [key, value] of database.meta) reopened.meta.set(key, value);
+      for (const [key, value] of database.searchRows) reopened.searchRows.set(key, value);
     }
     database = reopened;
     databases.set(databasePath, database);

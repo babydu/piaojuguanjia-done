@@ -2,6 +2,7 @@
  * 票据搜索服务。
  * 负责关键词搜索的有界并发编排，并缓存非私密票据的正文搜索文本。
  * 缓存以 updatedAt 为版本，索引变更、字段定义变更或切换账号时由宿主整体失效。
+ * 传入 getSearchStore 后，正文搜索文本还会持久化到 SQLite，二次搜索走 SQL 预筛免读文件。
  */
 
 import { isPrivacySessionUnlocked } from '@/services/security/PrivacySession';
@@ -10,6 +11,7 @@ import { type TicketFieldDefinition } from '@/services/ticket-fields/ticketField
 import { type LocalSettings, type LocalTicket, type TicketIndex, type TicketIndexItem } from './types';
 import { buildTicketSearchHaystack, createTicketIndexItem } from './ticketIndexMapping';
 import { scoreTicketRelevance } from './ticketRelevance';
+import type { SearchTextEntry, SearchTextRepository, SearchTextRow } from './SqliteTicketIndexStore';
 
 /** 正文搜索缓存上限，超出后按插入顺序淘汰最早的票据。 */
 const SEARCH_CACHE_MAX_CHARS = 4_000_000;
@@ -21,6 +23,19 @@ export interface TicketSearchServiceOptions {
   getSettings: () => Promise<LocalSettings>;
   getIndex: () => Promise<TicketIndex>;
   loadTicket: (ticketId: string) => Promise<LocalTicket | null>;
+  /** 搜索文本持久化仓库；Web 端或 SQLite 降级时返回 null。 */
+  getSearchStore?: () => SearchTextRepository | null;
+}
+
+/** FNV-1a 32 位哈希：字段定义变化即让持久化搜索文本失效，不引入额外依赖。 */
+function hashFieldDefinitions(definitions: readonly TicketFieldDefinition[]): string {
+  const text = JSON.stringify(definitions);
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
 export class TicketSearchService {
@@ -85,6 +100,27 @@ export class TicketSearchService {
       ? index.tickets
       : index.tickets.filter(item => item.isPrivate === false);
 
+    // 持久化搜索文本：一次取版本信息与命中集合，只有命中票据才搬运正文。
+    const store = this.options.getSearchStore?.() ?? null;
+    const definitionsHash = store ? hashFieldDefinitions(fieldDefinitions) : '';
+    let searchRows: Map<string, SearchTextRow> | null = null;
+    let hitIds: Set<string> | null = null;
+    let hitTexts: Map<string, string> | null = null;
+    if (store) {
+      try {
+        searchRows = await store.getSearchRows();
+        hitIds = new Set(await store.searchIds(keywordLower));
+        if (hitIds.size > 0) hitTexts = await store.getSearchTexts([...hitIds]);
+      } catch (error) {
+        // 预筛只是加速；读取失败必须回退到逐张读取，不能影响搜索结果。
+        console.warn('[TicketSearch] 读取持久化搜索文本失败，回退到逐张读取:', error);
+        searchRows = null;
+        hitIds = null;
+        hitTexts = null;
+      }
+    }
+    const pendingWrites: SearchTextEntry[] = [];
+
     const matched = new Array<{ item: TicketIndexItem; score: number } | null>(candidates.length).fill(null);
     const inspect = async (item: TicketIndexItem, candidateIndex: number): Promise<void> => {
       const tagNames = (item.tagRefs ?? []).map(ref => ref.name);
@@ -126,6 +162,23 @@ export class TicketSearchService {
         return;
       }
 
+      // 版本与字段定义哈希都一致的持久化文本可以直接复用，未命中预筛的票据无需读文件。
+      const row = searchRows?.get(item.id);
+      const reusable = row !== undefined
+        && row.updatedAt === item.updatedAt
+        && row.definitionsHash === definitionsHash;
+      if (reusable) {
+        if (!hitIds?.has(item.id)) return;
+        const persisted = hitTexts?.get(item.id);
+        if (persisted !== undefined && persisted.includes(keywordLower)) {
+          matched[candidateIndex] = {
+            item,
+            score: scoreTicketRelevance({ ...baseSignals, haystack: persisted }),
+          };
+          return;
+        }
+      }
+
       const data = await this.getSearchData(item, fieldDefinitions);
       if (data?.haystack.includes(keywordLower)) {
         const matchedItem = data.ticket ? createTicketIndexItem(data.ticket, true) : item;
@@ -133,6 +186,14 @@ export class TicketSearchService {
           item: matchedItem,
           score: scoreTicketRelevance({ ...baseSignals, haystack: data.haystack }),
         };
+      }
+      if (store && data) {
+        pendingWrites.push({
+          id: item.id,
+          updatedAt: item.updatedAt,
+          definitionsHash,
+          text: data.haystack,
+        });
       }
     };
 
@@ -153,6 +214,14 @@ export class TicketSearchService {
         }
       }
     }));
+    // 回填本次实际读取到的搜索文本；写失败只记录，绝不能把用户搜索变成失败。
+    if (store && pendingWrites.length > 0) {
+      try {
+        await store.upsertSearchTexts(pendingWrites);
+      } catch (error) {
+        console.warn('[TicketSearch] 写入持久化搜索文本失败，下次搜索将重新读取:', error);
+      }
+    }
     if (failures.length > 0) throw failures[0];
     for (const entry of matched) {
       if (entry) results.push(entry);

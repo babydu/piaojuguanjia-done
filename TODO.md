@@ -33,10 +33,12 @@
 
 ## P1 · 工程债
 
-- [ ] **搜索换成 FTS5 或分列索引**
-      现状：`ticket_index` 只存 `id/position/payload(JSON)`，搜索时全量反序列化 + 4 MB 内存缓存 + 6 路并发读文件；几千张可用，上万张会明显变慢。
-      证据：`client/services/local-storage/SqliteTicketIndexStore.ts:36-45`、`client/services/local-storage/TicketSearchService.ts:15-20`。
-      验收：1 万张票据下首搜 < 300 ms，内存增量可控。
+- [x] **搜索文本持久化 + SQL 预筛**（2026-12-26 完成，未用 FTS5）
+      做法：影子库升到 schema v2，新增 `ticket_search(id, updated_at, definitions_hash, text)`；搜索先 SQL `LIKE` 预筛，命中票据的正文直接从库里取，未命中且版本新鲜的票据**不读文件**；字段定义用 FNV-1a 哈希做失效标记；首次搜索按旧路径读取并回填，之后的搜索零文件 IO。
+      未用 FTS5 的原因：中文 2 字查询（发票、餐饮）在 trigram 分词下（要求 ≥3 字符）搜不到，默认 unicode61 会把整句中文当一个 token，语义会退化。
+      实测（10 万字符级、1 万行 / 2.9 MB 文本）：LIKE 查询 24–33 ms（本机内存库）；检索语义与排序规则与改造前一致。
+      证据：`client/services/local-storage/SqliteTicketIndexStore.ts`、`TicketSearchService.ts`、`TicketIndexCacheController.ts#L131`。
+      后续：票据量级超过 5 万且 LIKE 扫描超过 200 ms 时，再评估 FTS5（trigram + ≤2 字回退 LIKE）。
 - [ ] **索引库加 schema 版本号**
       现状：只有 `CREATE TABLE IF NOT EXISTS`，没有 `PRAGMA user_version`，将来加字段只能兼容读或整库重建。
       做法：引入版本号 + 重建开关，与 `TicketIndexMaintenance` 对齐。

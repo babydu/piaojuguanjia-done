@@ -1,4 +1,4 @@
-import { SqliteTicketIndexStore } from './SqliteTicketIndexStore';
+import { SqliteTicketIndexStore, type SearchTextEntry } from './SqliteTicketIndexStore';
 import type { TicketIndex, TicketIndexItem } from './types';
 
 jest.mock('expo-sqlite');
@@ -21,6 +21,18 @@ const createIndex = (tickets: TicketIndexItem[]): TicketIndex => ({
   tickets,
   lastUpdated: '2026-11-27T00:00:00.000Z',
   version: 1,
+});
+
+const createSearchEntry = (
+  id: string,
+  text: string,
+  overrides: Partial<SearchTextEntry> = {},
+): SearchTextEntry => ({
+  id,
+  updatedAt: '2026-11-27T00:00:00.000Z',
+  definitionsHash: 'hash-1',
+  text,
+  ...overrides,
 });
 
 describe('SqliteTicketIndexStore', () => {
@@ -120,6 +132,118 @@ describe('SqliteTicketIndexStore', () => {
     ]);
 
     expect((await store.getAll()).tickets.map(item => item.id)).toEqual(['third']);
+    await store.close();
+  });
+});
+
+describe('SqliteTicketIndexStore 搜索文本', () => {
+  beforeEach(() => {
+    mockSqliteControls.reset();
+  });
+
+  it('写入搜索文本后可按关键词查到票据 ID 并读回正文', async () => {
+    const store = new SqliteTicketIndexStore('file:///docs/TicketManager');
+    await store.upsertSearchTexts([
+      createSearchEntry('a', '正文提到了 invoice 与发票号'),
+      createSearchEntry('b', '与关键词无关的正文'),
+    ]);
+
+    expect(await store.searchIds('invoice')).toEqual(['a']);
+    expect(await store.searchIds('nothing')).toEqual([]);
+    expect(await store.getSearchTexts(['a', 'b'])).toEqual(new Map([
+      ['a', '正文提到了 invoice 与发票号'],
+      ['b', '与关键词无关的正文'],
+    ]));
+    await store.close();
+  });
+
+  it('搜索文本匹配对 ASCII 大小写不敏感', async () => {
+    const store = new SqliteTicketIndexStore('file:///docs/TicketManager');
+    await store.upsertSearchTexts([createSearchEntry('a', 'Receipt Invoice Total')]);
+
+    expect(await store.searchIds('invoice')).toEqual(['a']);
+    expect(await store.searchIds('INVOICE')).toEqual(['a']);
+    await store.close();
+  });
+
+  it('% 与 _ 和反斜杠都按字面量转义，不作为通配符', async () => {
+    const store = new SqliteTicketIndexStore('file:///docs/TicketManager');
+    await store.upsertSearchTexts([
+      createSearchEntry('percent', '折扣 100% 完成'),
+      createSearchEntry('percent-other', '折扣 100元 完成'),
+      createSearchEntry('underscore', '编号 a_b 已归档'),
+      createSearchEntry('underscore-other', '编号 axb 已归档'),
+      createSearchEntry('backslash', '路径 c:\\temp 下'),
+      createSearchEntry('backslash-other', '路径 cxtemp 下'),
+    ]);
+
+    expect(await store.searchIds('100%')).toEqual(['percent']);
+    expect(await store.searchIds('a_b')).toEqual(['underscore']);
+    expect(await store.searchIds('c:\\temp')).toEqual(['backslash']);
+    await store.close();
+  });
+
+  it('getSearchRows 返回每条票据的 updatedAt 与字段定义哈希', async () => {
+    const store = new SqliteTicketIndexStore('file:///docs/TicketManager');
+    await store.upsertSearchTexts([
+      createSearchEntry('a', '正文', { updatedAt: '2026-11-27T00:00:00.000Z', definitionsHash: 'hash-a' }),
+      createSearchEntry('b', '正文', { updatedAt: '2026-11-28T00:00:00.000Z', definitionsHash: 'hash-b' }),
+    ]);
+
+    expect(await store.getSearchRows()).toEqual(new Map([
+      ['a', { updatedAt: '2026-11-27T00:00:00.000Z', definitionsHash: 'hash-a' }],
+      ['b', { updatedAt: '2026-11-28T00:00:00.000Z', definitionsHash: 'hash-b' }],
+    ]));
+    await store.close();
+  });
+
+  it('重复写入同一条搜索文本时覆盖旧版本', async () => {
+    const store = new SqliteTicketIndexStore('file:///docs/TicketManager');
+    await store.upsertSearchTexts([
+      createSearchEntry('a', '旧正文提到 legacy', { updatedAt: '2026-11-27T00:00:00.000Z' }),
+    ]);
+    await store.upsertSearchTexts([
+      createSearchEntry('a', '新正文提到 invoice', { updatedAt: '2026-12-01T00:00:00.000Z' }),
+    ]);
+
+    expect(await store.searchIds('legacy')).toEqual([]);
+    expect(await store.searchIds('invoice')).toEqual(['a']);
+    expect((await store.getSearchRows()).get('a')).toEqual({
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      definitionsHash: 'hash-1',
+    });
+    expect((await store.getSearchTexts(['a'])).get('a')).toBe('新正文提到 invoice');
+    await store.close();
+  });
+
+  it('replaceAll 删除消失票据时同步删除其搜索文本', async () => {
+    const store = new SqliteTicketIndexStore('file:///docs/TicketManager');
+    await store.replaceAll(createIndex([createItem('a'), createItem('b')]));
+    await store.upsertSearchTexts([
+      createSearchEntry('a', '保留的 invoice 正文'),
+      createSearchEntry('b', '已删除的 invoice 正文'),
+    ]);
+
+    await store.replaceAll(createIndex([createItem('a')]));
+
+    expect(await store.searchIds('invoice')).toEqual(['a']);
+    expect([...(await store.getSearchRows()).keys()]).toEqual(['a']);
+    await store.close();
+  });
+
+  it('deleteSearchTexts 与 clearSearchTexts 都能清除搜索文本', async () => {
+    const store = new SqliteTicketIndexStore('file:///docs/TicketManager');
+    await store.upsertSearchTexts([
+      createSearchEntry('a', 'invoice 一'),
+      createSearchEntry('b', 'invoice 二'),
+    ]);
+
+    await store.deleteSearchTexts(['a']);
+    expect(await store.searchIds('invoice')).toEqual(['b']);
+
+    await store.clearSearchTexts();
+    expect(await store.searchIds('invoice')).toEqual([]);
+    expect((await store.getSearchRows()).size).toBe(0);
     await store.close();
   });
 });

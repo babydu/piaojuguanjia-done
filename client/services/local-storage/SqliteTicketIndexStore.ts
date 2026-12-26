@@ -3,8 +3,10 @@ import { openDatabaseAsync, type SQLiteDatabase } from 'expo-sqlite';
 import type { TicketIndex, TicketIndexItem } from './types';
 
 const DATABASE_FILE = 'ticket-index.sqlite';
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const INSERT_BATCH_SIZE = 100;
+/** 搜索文本按 ID 批量读取的分片大小，避免超过 SQLite 变量上限。 */
+const SEARCH_TEXT_BATCH_SIZE = 100;
 
 interface IndexMetaRow {
   key: string;
@@ -15,6 +17,46 @@ interface TicketIndexRow {
   id?: string;
   position?: number;
   payload: string;
+}
+
+interface SearchTextRowRecord {
+  id: string;
+  updated_at: string;
+  definitions_hash: string;
+}
+
+interface SearchTextRecord {
+  id: string;
+  text: string;
+}
+
+/** 需要写入搜索表的一条票据正文搜索文本。 */
+export interface SearchTextEntry {
+  id: string;
+  updatedAt: string;
+  definitionsHash: string;
+  text: string;
+}
+
+/** 搜索文本的版本信息；与索引项、字段定义哈希一起判断是否仍可复用。 */
+export interface SearchTextRow {
+  updatedAt: string;
+  definitionsHash: string;
+}
+
+/** 搜索文本仓库：公开票据正文搜索文本的持久化读写，供搜索服务做 SQL 预筛。 */
+export interface SearchTextRepository {
+  searchIds(keyword: string): Promise<string[]>;
+  getSearchRows(): Promise<Map<string, SearchTextRow>>;
+  getSearchTexts(ids: readonly string[]): Promise<Map<string, string>>;
+  upsertSearchTexts(entries: readonly SearchTextEntry[]): Promise<void>;
+  deleteSearchTexts(ids: readonly string[]): Promise<void>;
+  clearSearchTexts(): Promise<void>;
+}
+
+/** LIKE 通配符必须转义，否则关键词里的 % 与 _ 会匹配到无关票据。 */
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, match => `\\${match}`);
 }
 
 /**
@@ -44,6 +86,12 @@ export class SqliteTicketIndexStore {
             CREATE TABLE IF NOT EXISTS index_meta (
               key TEXT PRIMARY KEY NOT NULL,
               value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS ticket_search (
+              id TEXT PRIMARY KEY NOT NULL,
+              updated_at TEXT NOT NULL,
+              definitions_hash TEXT NOT NULL,
+              text TEXT NOT NULL
             );
           `);
           return database;
@@ -106,6 +154,8 @@ export class SqliteTicketIndexStore {
         for (const id of existing.keys()) {
           if (!nextIds.has(id)) {
             await transaction.runAsync('DELETE FROM ticket_index WHERE id = ?', [id]);
+            // 同时清理搜索文本，避免被删除的票据继续出现在 SQL 预筛结果里。
+            await transaction.runAsync('DELETE FROM ticket_search WHERE id = ?', [id]);
           }
         }
 
@@ -164,6 +214,88 @@ export class SqliteTicketIndexStore {
         };
       });
       return snapshot;
+    });
+  }
+
+  /**
+   * SQL 预筛：返回正文搜索文本包含关键词的票据 ID。
+   * keyword 由调用方统一转小写，这里只负责 LIKE 通配符转义。
+   */
+  searchIds(keyword: string): Promise<string[]> {
+    return this.enqueue(async () => {
+      const database = await this.getDatabase();
+      const rows = await database.getAllAsync<SearchTextRecord>(
+        "SELECT id FROM ticket_search WHERE text LIKE ? ESCAPE '\\'",
+        [`%${escapeLikePattern(keyword)}%`],
+      );
+      return rows.map(row => String(row.id));
+    });
+  }
+
+  /** 一次取回所有搜索文本的版本信息，用于批量判断是否仍可复用。 */
+  getSearchRows(): Promise<Map<string, SearchTextRow>> {
+    return this.enqueue(async () => {
+      const database = await this.getDatabase();
+      const rows = await database.getAllAsync<SearchTextRowRecord>(
+        'SELECT id, updated_at, definitions_hash FROM ticket_search',
+      );
+      return new Map(rows.map(row => [
+        String(row.id),
+        { updatedAt: row.updated_at, definitionsHash: row.definitions_hash },
+      ]));
+    });
+  }
+
+  /** 按 ID 批量读取正文搜索文本；只对命中集合调用，避免搬运全表。 */
+  getSearchTexts(ids: readonly string[]): Promise<Map<string, string>> {
+    const uniqueIds = [...new Set(ids)];
+    return this.enqueue(async () => {
+      const database = await this.getDatabase();
+      const texts = new Map<string, string>();
+      for (let offset = 0; offset < uniqueIds.length; offset += SEARCH_TEXT_BATCH_SIZE) {
+        const batch = uniqueIds.slice(offset, offset + SEARCH_TEXT_BATCH_SIZE);
+        const placeholders = batch.map(() => '?').join(', ');
+        const rows = await database.getAllAsync<SearchTextRecord>(
+          `SELECT id, text FROM ticket_search WHERE id IN (${placeholders})`,
+          batch,
+        );
+        for (const row of rows) texts.set(String(row.id), row.text);
+      }
+      return texts;
+    });
+  }
+
+  /** 写入/覆盖搜索文本；单条 upsert 循环包在一个事务里，避免半新半旧。 */
+  upsertSearchTexts(entries: readonly SearchTextEntry[]): Promise<void> {
+    if (entries.length === 0) return Promise.resolve();
+    return this.enqueue(async () => {
+      const database = await this.getDatabase();
+      await database.withExclusiveTransactionAsync(async transaction => {
+        for (const entry of entries) {
+          await transaction.runAsync(
+            `INSERT INTO ticket_search (id, updated_at, definitions_hash, text) VALUES (?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at,
+               definitions_hash = excluded.definitions_hash, text = excluded.text`,
+            [entry.id, entry.updatedAt, entry.definitionsHash, entry.text],
+          );
+        }
+      });
+    });
+  }
+
+  deleteSearchTexts(ids: readonly string[]): Promise<void> {
+    return this.enqueue(async () => {
+      const database = await this.getDatabase();
+      for (const id of ids) {
+        await database.runAsync('DELETE FROM ticket_search WHERE id = ?', [id]);
+      }
+    });
+  }
+
+  clearSearchTexts(): Promise<void> {
+    return this.enqueue(async () => {
+      const database = await this.getDatabase();
+      await database.runAsync('DELETE FROM ticket_search');
     });
   }
 

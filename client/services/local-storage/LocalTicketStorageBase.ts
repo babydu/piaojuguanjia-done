@@ -186,6 +186,8 @@ export abstract class LocalTicketStorageBase {
       getSettings: () => this.getSettingsInternal(),
       getIndex: () => this.getTicketIndexInternal(),
       loadTicket: ticketId => this.getTicketInternal(ticketId),
+      // 箭头函数延迟取值：indexCacheController 在本构造函数的稍后才创建。
+      getSearchStore: () => this.indexCacheController.getSearchTextStore(),
     });
     this.indexCacheController = new TicketIndexCacheController({
       getBaseDir: () => this.baseDir,
