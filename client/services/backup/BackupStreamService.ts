@@ -1,7 +1,5 @@
 import * as Crypto from 'expo-crypto';
 import { chacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { pbkdf2Async } from '@noble/hashes/pbkdf2.js';
-import { sha256 } from '@noble/hashes/sha2.js';
 import { Base64 } from 'js-base64';
 import {
   MAX_BACKUP_ENTRY_BYTES,
@@ -12,7 +10,34 @@ import {
   validateBackupExportSourceSize,
 } from './BackupRestoreValidation';
 import { MIN_BACKUP_PASSWORD_LENGTH, MIN_IMPORT_BACKUP_PASSWORD_LENGTH, MAX_BACKUP_PASSWORD_LENGTH, MAX_IMPORT_BACKUP_PASSWORD_LENGTH } from './BackupCryptoService';
-import { nativePrivacyCrypto } from '../security/NativePrivacyCrypto';
+import {
+  UINT32_MAX,
+  assertStream,
+  concat,
+  corrupted,
+  crc32Update,
+  readUint16,
+  readUint32,
+  readUint32BE,
+  uint32,
+  uint32BE,
+  validInteger,
+} from './backupBinary';
+import type { ZipEntry } from './backupZipFormat';
+import { centralHeader, decodePath, encodePath, endRecord, localHeader } from './backupZipFormat';
+import {
+  BACKUP_STREAM_CHUNK_BYTES,
+  MAGIC,
+  MAX_HEADER_BYTES,
+  NONCE_BYTES,
+  SALT_BYTES,
+  TAG_BYTES,
+  deriveKey,
+  frameAad,
+  makeHeader,
+  parseHeader,
+} from './backupStreamCrypto';
+import type { StreamHeader } from './backupStreamCrypto';
 
 export type MaybePromise<T> = T | Promise<T>;
 
@@ -46,141 +71,14 @@ export interface BackupStreamOptions {
   onProgress?: (progress: BackupProgress) => MaybePromise<void>;
 }
 
-export const BACKUP_STREAM_CHUNK_BYTES = 256 * 1024;
-const KDF_ITERATIONS = 210_000;
-const SALT_BYTES = 32;
-const NONCE_BYTES = 12;
-const TAG_BYTES = 16;
-const KEY_BYTES = 32;
-const MAX_HEADER_BYTES = 64 * 1024;
-const UINT32_MAX = 0xffff_ffff;
-const CORRUPT_BACKUP = '备份密码错误或备份已损坏';
+export { BACKUP_STREAM_CHUNK_BYTES } from './backupStreamCrypto';
+
 const TEXT_ENTRIES = new Set(['manifest.json', 'data.json']);
-const MAGIC = new Uint8Array([0x54, 0x4b, 0x42, 0x33]); // TKB3
-const AAD_PREFIX = new TextEncoder().encode('ticketkeeper-backup:v3:');
-const CRC_TABLE = createCrcTable();
-
-type ZipEntry = {
-  name: string;
-  crc: number;
-  size: number;
-  localOffset: number;
-  dataOffset: number;
-};
-
-type StreamHeader = {
-  format: 'ticketkeeper-encrypted-stream';
-  version: 3;
-  kdf: {
-    algorithm: 'PBKDF2-SHA-256';
-    iterations: number;
-    salt: string;
-    /** 缺失表示历史格式，读取时兼容 raw 与 base64-text 两种盐字节口径。 */
-    saltEncoding?: 'raw' | 'base64-text';
-  };
-  plaintextBytes: number;
-  chunkBytes: number;
-  chunkCount: number;
-  ciphertextBytes: number;
-};
 
 type ByteSource = {
   size: number;
   readAt(position: number, length: number): Promise<Uint8Array>;
 };
-
-function createCrcTable(): Uint32Array {
-  const table = new Uint32Array(256);
-  for (let index = 0; index < 256; index += 1) {
-    let value = index;
-    for (let bit = 0; bit < 8; bit += 1) {
-      value = (value & 1) !== 0 ? 0xedb8_8320 ^ (value >>> 1) : value >>> 1;
-    }
-    table[index] = value >>> 0;
-  }
-  return table;
-}
-
-function crc32Update(crc: number, bytes: Uint8Array): number {
-  let value = crc;
-  for (const byte of bytes) value = CRC_TABLE[(value ^ byte) & 0xff] ^ (value >>> 8);
-  return value;
-}
-
-function crc32(bytes: Uint8Array): number {
-  return (crc32Update(0xffff_ffff, bytes) ^ 0xffff_ffff) >>> 0;
-}
-
-function uint16(value: number): Uint8Array {
-  return new Uint8Array([value & 0xff, (value >>> 8) & 0xff]);
-}
-
-function uint32(value: number): Uint8Array {
-  return new Uint8Array([value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff]);
-}
-
-function uint32BE(value: number): Uint8Array {
-  return new Uint8Array([(value >>> 24) & 0xff, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff]);
-}
-
-function readUint16(bytes: Uint8Array, offset: number): number {
-  return bytes[offset] | (bytes[offset + 1] << 8);
-}
-
-function readUint32(bytes: Uint8Array, offset: number): number {
-  return (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0;
-}
-
-function readUint32BE(bytes: Uint8Array, offset: number): number {
-  return (((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0);
-}
-
-function concat(...parts: Uint8Array[]): Uint8Array {
-  const result = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
-  let offset = 0;
-  for (const part of parts) {
-    result.set(part, offset);
-    offset += part.length;
-  }
-  return result;
-}
-
-function corrupted(): never {
-  throw new Error(CORRUPT_BACKUP);
-}
-
-function assertStream(condition: unknown): asserts condition {
-  if (!condition) corrupted();
-}
-
-function validInteger(value: unknown, minimum: number, maximum: number): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= minimum && value <= maximum;
-}
-
-function encodePath(name: string): Uint8Array {
-  if (typeof name !== 'string' || name.length === 0 || name.includes('\0') || name.includes('\\') || name.startsWith('/')) {
-    throw new Error('备份文件路径无效');
-  }
-  const segments = name.split('/');
-  if (segments.some(segment => segment === '' || segment === '.' || segment === '..')) {
-    throw new Error('备份文件路径无效');
-  }
-  const bytes = new TextEncoder().encode(name);
-  if (bytes.length > 0xffff) throw new Error('备份文件路径过长');
-  // Reject unpaired UTF-16 surrogates instead of silently changing the path.
-  if (new TextDecoder('utf-8', { fatal: true }).decode(bytes) !== name) throw new Error('备份文件路径必须是有效 UTF-8');
-  return bytes;
-}
-
-function decodePath(bytes: Uint8Array): string {
-  try {
-    const name = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    encodePath(name);
-    return name;
-  } catch {
-    corrupted();
-  }
-}
 
 async function handleSize(handle: BackupFileHandle): Promise<number> {
   const size = handle.size;
@@ -210,29 +108,6 @@ async function writeAll(handle: BackupFileHandle, position: number, bytes: Uint8
   assertStream(written === undefined || written === bytes.length);
 }
 
-function frameAad(headerBytes: Uint8Array, index: number): Uint8Array {
-  return concat(AAD_PREFIX, headerBytes, uint32BE(index));
-}
-
-async function deriveKey(
-  password: string,
-  salt: Uint8Array,
-  encoding: 'raw' | 'base64-text' = 'base64-text',
-): Promise<Uint8Array> {
-  const saltText = Base64.fromUint8Array(salt);
-  const native = nativePrivacyCrypto();
-  if (native && encoding === 'base64-text') {
-    try {
-      const derived = await native.pbkdf2Sha256(password, saltText, KDF_ITERATIONS, KEY_BYTES);
-      return Base64.toUint8Array(derived);
-    } catch {
-      // 回退到纯 JS 实现。
-    }
-  }
-  const kdfSalt = encoding === 'base64-text' ? new TextEncoder().encode(saltText) : salt;
-  return pbkdf2Async(sha256, password, kdfSalt, { c: KDF_ITERATIONS, dkLen: KEY_BYTES, asyncTick: 8 });
-}
-
 async function report(options: BackupStreamOptions | undefined, progress: BackupProgress): Promise<void> {
   await options?.onProgress?.(progress);
 }
@@ -247,103 +122,6 @@ function yieldEvery(framesProcessed: number): Promise<void> {
   return framesProcessed % UI_YIELD_FRAMES === 0
     ? new Promise(resolve => { setTimeout(resolve, 0); })
     : Promise.resolve();
-}
-
-function parseSalt(value: unknown): Uint8Array {
-  if (typeof value !== 'string' || value.length !== 44 || !/^[a-z0-9+/]{43}=$/i.test(value)) corrupted();
-  let salt: Uint8Array;
-  try {
-    salt = Base64.toUint8Array(value);
-  } catch {
-    corrupted();
-  }
-  assertStream(salt.length === SALT_BYTES && Base64.fromUint8Array(salt) === value);
-  return salt;
-}
-
-function parseHeader(headerBytes: Uint8Array): { header: StreamHeader; salt: Uint8Array } {
-  assertStream(headerBytes.length > 0 && headerBytes.length <= MAX_HEADER_BYTES);
-  let value: unknown;
-  try {
-    value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(headerBytes));
-  } catch {
-    corrupted();
-  }
-  assertStream(value !== null && typeof value === 'object' && !Array.isArray(value));
-  const header = value as Record<string, unknown>;
-  assertStream(header.format === 'ticketkeeper-encrypted-stream' && header.version === 3);
-  assertStream(header.kdf !== null && typeof header.kdf === 'object' && !Array.isArray(header.kdf));
-  const kdf = header.kdf as Record<string, unknown>;
-  assertStream(kdf.algorithm === 'PBKDF2-SHA-256' && kdf.iterations === KDF_ITERATIONS);
-  const salt = parseSalt(kdf.salt);
-  assertStream(kdf.saltEncoding === undefined || kdf.saltEncoding === 'raw' || kdf.saltEncoding === 'base64-text');
-  assertStream(validInteger(header.plaintextBytes, 1, UINT32_MAX));
-  // v3 是本项目新格式，固定分块大小；拒绝极小分块造成数百万帧的 CPU/内存放大。
-  assertStream(header.chunkBytes === BACKUP_STREAM_CHUNK_BYTES);
-  assertStream(validInteger(header.chunkCount, 1, Math.ceil(header.plaintextBytes / header.chunkBytes)));
-  assertStream(header.chunkCount === Math.ceil(header.plaintextBytes / header.chunkBytes));
-  assertStream(validInteger(header.ciphertextBytes, 0, UINT32_MAX));
-  assertStream(header.ciphertextBytes === header.plaintextBytes + TAG_BYTES * (header.chunkCount + 1));
-  return { header: header as unknown as StreamHeader, salt };
-}
-
-function makeHeader(plaintextBytes: number, chunkBytes: number, chunkCount: number, salt: Uint8Array): StreamHeader {
-  return {
-    format: 'ticketkeeper-encrypted-stream',
-    version: 3,
-    kdf: {
-      algorithm: 'PBKDF2-SHA-256',
-      iterations: KDF_ITERATIONS,
-      salt: Base64.fromUint8Array(salt),
-      saltEncoding: 'base64-text',
-    },
-    plaintextBytes,
-    chunkBytes,
-    chunkCount,
-    ciphertextBytes: plaintextBytes + TAG_BYTES * (chunkCount + 1),
-  };
-}
-
-function localHeader(entry: ZipEntry, nameBytes: Uint8Array): Uint8Array {
-  const header = new Uint8Array(30 + nameBytes.length);
-  header.set([0x50, 0x4b, 0x03, 0x04]);
-  header.set(uint16(20), 4);
-  header.set(uint16(0x0800), 6); // UTF-8 names, no data descriptor/encryption.
-  header.set(uint16(0), 8); // STORE
-  header.set(uint16(0x21), 10); // 1980-01-01
-  header.set(uint32(entry.crc), 14);
-  header.set(uint32(entry.size), 18);
-  header.set(uint32(entry.size), 22);
-  header.set(uint16(nameBytes.length), 26);
-  header.set(nameBytes, 30);
-  return header;
-}
-
-function centralHeader(entry: ZipEntry, nameBytes: Uint8Array): Uint8Array {
-  const header = new Uint8Array(46 + nameBytes.length);
-  header.set([0x50, 0x4b, 0x01, 0x02]);
-  header.set(uint16(20), 4);
-  header.set(uint16(20), 6);
-  header.set(uint16(0x0800), 8);
-  header.set(uint16(0), 10);
-  header.set(uint16(0x21), 12);
-  header.set(uint32(entry.crc), 16);
-  header.set(uint32(entry.size), 20);
-  header.set(uint32(entry.size), 24);
-  header.set(uint16(nameBytes.length), 28);
-  header.set(uint32(entry.localOffset), 42);
-  header.set(nameBytes, 46);
-  return header;
-}
-
-function endRecord(entryCount: number, centralSize: number, centralOffset: number): Uint8Array {
-  const record = new Uint8Array(22);
-  record.set([0x50, 0x4b, 0x05, 0x06]);
-  record.set(uint16(entryCount), 8);
-  record.set(uint16(entryCount), 10);
-  record.set(uint32(centralSize), 12);
-  record.set(uint32(centralOffset), 16);
-  return record;
 }
 
 async function readZipDirectory(source: ByteSource): Promise<ZipEntry[]> {
