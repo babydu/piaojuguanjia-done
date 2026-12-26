@@ -9,15 +9,9 @@ import * as Crypto from 'expo-crypto';
 import { decryptFile, encryptFile } from '@/services/security/PrivateStorageCryptoService';
 import { isPrivacySessionUnlocked } from '@/services/security/PrivacySession';
 
-import {
-  DEFAULT_TAGS_DATA,
-  normalizeLocalTicket,
-  type LocalSettings,
-  type LocalTagsData,
-  type LocalTicket,
-} from './types';
-import { META_FILE, PRIVATE_META_FILE, TAGS_FILE } from './storagePaths';
-import { resolveTicketTagRefs } from './tag-refs';
+import { type LocalSettings, type LocalTicket } from './types';
+import { META_FILE, PRIVATE_META_FILE } from './storagePaths';
+import { prepareTicketTagRefs, writeRestoredTicketMetadata } from './restoredTicketMetadata';
 
 export interface TicketMetadataStoreOptions {
   getBaseDir: () => string;
@@ -81,32 +75,11 @@ export class TicketMetadataStore {
 
   /** 写元数据前补齐稳定标签引用，并保留标签表中零计数标签的 ID。 */
   async prepareTagRefs(ticket: LocalTicket, stagingRoot?: string): Promise<LocalTicket> {
-    const tagsPath = `${this.options.getBaseDir()}/${TAGS_FILE}`;
-    const data = await this.options.readJson<LocalTagsData>(tagsPath, DEFAULT_TAGS_DATA);
-    const { refs } = resolveTicketTagRefs(ticket.tags, ticket.tagRefs, data.tags, () => Crypto.randomUUID());
-    const createdTagIds: string[] = [];
-    for (const ref of refs) {
-      if (!data.tags.some(tag => tag.id === ref.id || tag.name === ref.name)) {
-        data.tags.push({ id: ref.id, name: ref.name, count: 0, isCloudSynced: false });
-        createdTagIds.push(ref.id);
-      }
-    }
-    // 与显式恢复标签相同：先落日志再写活动标签表，确保发布回滚能撤销这些隐式新建项。
-    if (stagingRoot && createdTagIds.length > 0) {
-      await this.options.recordStagedRestoreSideEffects(stagingRoot, [], createdTagIds);
-    }
-    if (createdTagIds.length > 0) {
-      data.lastUpdated = new Date().toISOString();
-      await this.options.writeJson(tagsPath, data);
-    }
-    return { ...ticket, tags: refs.map(ref => ref.name), tagRefs: refs };
+    return prepareTicketTagRefs(this.options, ticket, stagingRoot);
   }
 
   /** 恢复流程写元数据：先补齐标签引用，再按当前字段定义归一化。 */
   async writeRestored(directory: string, ticket: LocalTicket, stagingRoot?: string): Promise<void> {
-    const prepared = await this.options.prepareTagRefs(ticket, stagingRoot);
-    const settings = await this.options.getSettings();
-    const normalized = normalizeLocalTicket(prepared, settings.ticketFieldDefinitions ?? []);
-    await this.options.writeMetadata(directory, normalized);
+    return writeRestoredTicketMetadata(this.options, directory, ticket, stagingRoot);
   }
 }

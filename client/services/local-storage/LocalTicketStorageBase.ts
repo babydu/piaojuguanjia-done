@@ -13,7 +13,9 @@ import { exportBridge } from '@/services/export/NativeExport';
 import { TicketIndex, TicketIndexItem, LocalTicket, LocalImage, LocalCollection, LocalTag, LocalSettings } from './types';
 import { type TicketFieldDefinition } from '@/services/ticket-fields/ticketFields';
 import type { BatchDeleteResult, LocalTicketCreateInput, LocalTicketMutationContext, LocalTicketUpdateInput } from './serviceContracts';
-import { BASE_DIR, TICKETS_DIR, TRASH_DIR, PRIVATE_META_FILE, getBaseDirectory, getFileExtension, isSafeRelativeImagePath, isSafeTicketId, type LocalTicketLegacyCloudFields, type PrivateMigration, type StagedRestoreJournal } from './storagePaths';
+import { BASE_DIR, TICKETS_DIR, PRIVATE_META_FILE, getBaseDirectory, getFileExtension, isSafeRelativeImagePath, isSafeTicketId, type LocalTicketLegacyCloudFields, type PrivateMigration, type StagedRestoreJournal } from './storagePaths';
+import { buildTicketImagePath, checkTicketImageFileExists } from './ticketMediaFiles';
+import { dropTicketIndexItem, mergeRestoredTicketIndexItem, upsertTicketIndexItem, type TicketIndexAccessOptions } from './ticketIndexAccess';
 import { buildTicketSearchHaystack, createPrivateIndexPlaceholder, createTicketIndexItem, isTicketIndexSnapshot } from './ticketIndexMapping';
 import { readLocalJsonFile, recoverAtomicFile, recoverIndexFile, writeLocalJsonFile } from './jsonFileStore';
 import { TicketIndexCacheController } from './TicketIndexCacheController';
@@ -655,6 +657,17 @@ export abstract class LocalTicketStorageBase {
     return this.indexCacheController.flushNow();
   }
 
+  /** 索引项合并/替换/移除所需的读写入口，保持与索引缓存控制器同一份快照。 */
+  private get ticketIndexAccess(): TicketIndexAccessOptions {
+    return {
+      readIndex: () => this.getTicketIndexInternal(),
+      readRawIndex: () => this.readTicketIndexRaw(),
+      createIndexItem: ticket => this.createTicketIndexItem(ticket),
+      createPrivatePlaceholder: ticketId => this.createPrivateIndexPlaceholder(ticketId),
+      updateIndex: index => this.updateTicketIndexInternal(index),
+    };
+  }
+
   /**
    * 增量恢复时添加/更新票据索引项
    * 用于备份恢复，不会覆盖较新的本地数据
@@ -664,28 +677,7 @@ export abstract class LocalTicketStorageBase {
   }
 
   protected async addToIndexAfterRestoreInternal(item: TicketIndexItem): Promise<void> {
-    item = item.isPrivate ? this.createPrivateIndexPlaceholder(item.id) : item;
-    const index = await this.getTicketIndexInternal();
-
-    // 检查是否已存在
-    const existingIndex = index.tickets.findIndex(t => t.id === item.id);
-
-    if (existingIndex >= 0) {
-      // 已存在，比较更新时间
-      const existing = index.tickets[existingIndex];
-      const existingTime = new Date(existing.updatedAt || existing.createdAt).getTime();
-      const newItemTime = new Date(item.updatedAt || item.createdAt).getTime();
-
-      // 只有当新数据更新时才替换
-      if (newItemTime > existingTime) {
-        index.tickets[existingIndex] = item;
-        await this.updateTicketIndexInternal(index);
-      }
-    } else {
-      // 不存在，添加到最前面
-      index.tickets.unshift(item);
-      await this.updateTicketIndexInternal(index);
-    }
+    return mergeRestoredTicketIndexItem(this.ticketIndexAccess, item);
   }
 
   /**
@@ -700,27 +692,14 @@ export abstract class LocalTicketStorageBase {
    * 添加票据到索引
    */
   protected async addToIndex(ticket: LocalTicket): Promise<void> {
-    const index = await this.readTicketIndexRaw();
-    const indexItem = this.createTicketIndexItem(ticket);
-
-    // 检查是否已存在
-    const existingIndex = index.tickets.findIndex(t => t.id === ticket.id);
-    if (existingIndex >= 0) {
-      index.tickets[existingIndex] = indexItem;
-    } else {
-      index.tickets.unshift(indexItem); // 新票据放在最前面
-    }
-
-    await this.updateTicketIndexInternal(index);
+    return upsertTicketIndexItem(this.ticketIndexAccess, ticket);
   }
 
   /**
    * 从索引中移除票据
    */
   protected async removeFromIndex(ticketId: string): Promise<void> {
-    const index = await this.getTicketIndexInternal();
-    index.tickets = index.tickets.filter(t => t.id !== ticketId);
-    await this.updateTicketIndexInternal(index);
+    return dropTicketIndexItem(this.ticketIndexAccess, ticketId);
   }
 
   // ==================== 票据CRUD操作 ====================
@@ -824,14 +803,7 @@ export abstract class LocalTicketStorageBase {
    * 获取票据图片的完整URI
    */
   getTicketImageUri(ticketId: string, imagePath: string, location: 'active' | 'trash' = 'active'): string {
-    // imagePath 格式: images/original_0.jpg
-    // 完整路径: baseDir/tickets/ticketId/images/original_0.jpg
-    if (!this.isSafeTicketId(ticketId) || !this.isSafeRelativeImagePath(imagePath)) {
-      throw new Error('图片路径无效');
-    }
-    const directory = location === 'trash' ? TRASH_DIR : TICKETS_DIR;
-    const fullPath = `${this.baseDir}/${directory}/${ticketId}/${imagePath}`;
-    return fullPath;
+    return buildTicketImagePath(this.baseDir, ticketId, imagePath, location);
   }
 
   async resolveTicketImageUri(ticketId: string, imagePath: string, location: 'active' | 'trash' = 'active'): Promise<string> {
@@ -862,22 +834,7 @@ export abstract class LocalTicketStorageBase {
    * Web平台返回false（不支持本地文件系统）
    */
   async checkImageExists(ticketId: string, imagePath: string): Promise<boolean> {
-    // Web平台不支持文件系统
-    if (Platform.OS === 'web') {
-      return false;
-    }
-
-    const fullPath = this.getTicketImageUri(ticketId, imagePath);
-    try {
-      const info = await FileSystem.getInfoAsync(fullPath);
-      if (!info.exists) {
-        console.log(`[LocalStorage] 图片不存在: ${fullPath}`);
-      }
-      return info.exists;
-    } catch (error) {
-      console.error('[LocalStorage] checkImageExists error:', error, 'path:', fullPath);
-      return false;
-    }
+    return checkTicketImageFileExists(this.baseDir, ticketId, imagePath);
   }
 
   /**
