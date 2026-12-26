@@ -9,23 +9,14 @@ import type { BackupTimeRange } from '@/services/backup/BackupSelection';
 import {
   MAX_BACKUP_PASSWORD_LENGTH,
   MIN_BACKUP_PASSWORD_LENGTH,
-  MIN_IMPORT_BACKUP_PASSWORD_LENGTH,
 } from '@/services/backup/BackupCryptoService';
 import type { createStyles } from '../styles';
 
 type BackupStyles = ReturnType<typeof createStyles>;
-type Translate = ReturnType<typeof useI18n>['t'];
 
-interface ThemedModalProps {
+interface ThemedProps {
   theme: Theme;
   styles: BackupStyles;
-}
-
-export interface BackupResultData {
-  success: boolean;
-  title: string;
-  message: string;
-  details?: string;
 }
 
 export function BackupScopeModal({
@@ -39,7 +30,7 @@ export function BackupScopeModal({
   onConfirm,
   theme,
   styles,
-}: ThemedModalProps & {
+}: ThemedProps & {
   visible: boolean;
   onClose: () => void;
   selectedTimeRange: BackupTimeRange;
@@ -194,203 +185,12 @@ export function BackupScopeModal({
   );
 }
 
-export function BackupResultModal({
-  visible,
-  result,
-  canUpload,
-  onClose,
-  onUpload,
-  theme,
-  styles,
-}: ThemedModalProps & {
-  visible: boolean;
-  result: BackupResultData | null;
-  canUpload: boolean;
-  onClose: () => void;
-  onUpload: () => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <MotionModal visible={visible} onRequestClose={onClose} panelStyle={styles.modalPanel}>
-      <View style={{
-        paddingVertical: Spacing.lg,
-        paddingHorizontal: Spacing.xl,
-        borderBottomWidth: 1,
-        borderBottomColor: theme.borderLight,
-        alignItems: 'center',
-      }}>
-        <View style={{
-          width: 48,
-          height: 48,
-          borderRadius: 24,
-          backgroundColor: result?.success ? theme.success + '20' : theme.error + '20',
-          justifyContent: 'center',
-          alignItems: 'center',
-          marginBottom: Spacing.sm,
-        }}>
-          <FontAwesome6
-            name={result?.success ? 'check' : 'xmark'}
-            size={24}
-            color={result?.success ? theme.success : theme.error}
-          />
-        </View>
-        <ThemedText variant="h4" color={theme.textPrimary}>{result?.title}</ThemedText>
-      </View>
-
-      <View style={{ padding: Spacing.lg }}>
-        <ThemedText variant="body" color={theme.textPrimary} style={{ textAlign: 'center' }}>
-          {result?.message}
-        </ThemedText>
-        {result?.details && (
-          <ThemedText variant="small" color={theme.textMuted} style={{ textAlign: 'center', marginTop: Spacing.sm }}>
-            {result.details}
-          </ThemedText>
-        )}
-      </View>
-
-      <View style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: theme.borderLight }}>
-        {canUpload && (
-          <PressableScale
-            style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', borderRightWidth: 1, borderRightColor: theme.borderLight }}
-            onPress={onUpload}
-          >
-            <ThemedText variant="bodyMedium" color={theme.accent}>{t('上传到 WebDAV')}</ThemedText>
-          </PressableScale>
-        )}
-        <PressableScale
-          style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', backgroundColor: theme.accent }}
-          onPress={onClose}
-        >
-          <ThemedText variant="bodyMedium" color={theme.onAccent}>{t('我知道了')}</ThemedText>
-        </PressableScale>
-      </View>
-    </MotionModal>
-  );
-}
-
-export function RestoreConfirmationModal({
-  visible,
-  ticketCount,
-  imageCount,
-  isPlain,
-  onCancel,
-  onConfirm,
-  theme,
-  styles,
-}: ThemedModalProps & {
-  visible: boolean;
-  ticketCount: number;
-  imageCount: number;
-  isPlain: boolean;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <MotionModal visible={visible} onRequestClose={onCancel} panelStyle={styles.modalPanel}>
-      <View style={{ paddingVertical: Spacing.lg, paddingHorizontal: Spacing.xl, borderBottomWidth: 1, borderBottomColor: theme.borderLight }}>
-        <ThemedText variant="h4" color={theme.textPrimary} style={{ textAlign: 'center' }}>
-          {t('增量恢复确认')}
-        </ThemedText>
-      </View>
-      <View style={{ padding: Spacing.lg, gap: Spacing.sm }}>
-        <ThemedText variant="body" color={theme.textPrimary}>
-          {t('检测到 {count} 张票据和 {total} 张图片。', { count: ticketCount, total: imageCount })}
-        </ThemedText>
-        <ThemedText variant="small" color={theme.textMuted}>
-          {t('将进行增量恢复：新增缺失数据，更新较旧数据，保留现有数据。')}
-        </ThemedText>
-        {isPlain && (
-          <ThemedText variant="small" color={theme.warning}>
-            {t('注意：此备份未加密，请确认来源可信后再恢复。')}
-          </ThemedText>
-        )}
-      </View>
-      <View style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: theme.borderLight }}>
-        <PressableScale
-          style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', borderRightWidth: 1, borderRightColor: theme.borderLight }}
-          onPress={onCancel}
-        >
-          <ThemedText variant="body" color={theme.textMuted}>{t('取消')}</ThemedText>
-        </PressableScale>
-        <PressableScale
-          style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', backgroundColor: theme.accent }}
-          onPress={onConfirm}
-        >
-          <ThemedText variant="bodyMedium" color={theme.onAccent}>{t('确认恢复')}</ThemedText>
-        </PressableScale>
-      </View>
-    </MotionModal>
-  );
-}
-
-export function ImportPasswordModal({
-  visible,
-  fileName,
-  password,
-  submitting,
-  onChangePassword,
-  onCancel,
-  onConfirm,
-  theme,
-  styles,
-}: ThemedModalProps & {
-  visible: boolean;
-  fileName?: string;
-  password: string;
-  submitting: boolean;
-  onChangePassword: (value: string) => void;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <MotionModal visible={visible} onRequestClose={onCancel} panelStyle={styles.modalPanel}>
-      <View style={{ paddingVertical: Spacing.lg, paddingHorizontal: Spacing.xl, borderBottomWidth: 1, borderBottomColor: theme.borderLight }}>
-        <ThemedText variant="h4" color={theme.textPrimary} style={{ textAlign: 'center' }}>
-          {t('输入备份密码')}
-        </ThemedText>
-      </View>
-      <View style={{ padding: Spacing.lg, gap: Spacing.sm }}>
-        <ThemedText variant="small" color={theme.textMuted}>
-          {t('已选择文件：{name}', { name: fileName || t('未命名备份文件') })}
-        </ThemedText>
-        <TextInput
-          value={password}
-          onChangeText={onChangePassword}
-          placeholder={t('至少 {size} 个字符', { size: MIN_IMPORT_BACKUP_PASSWORD_LENGTH })}
-          placeholderTextColor={theme.textMuted}
-          secureTextEntry
-          autoCapitalize="none"
-          autoCorrect={false}
-          style={styles.passwordInput}
-        />
-      </View>
-      <View style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: theme.borderLight }}>
-        <PressableScale
-          style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', borderRightWidth: 1, borderRightColor: theme.borderLight }}
-          onPress={onCancel}
-        >
-          <ThemedText variant="body" color={theme.textMuted}>{t('取消')}</ThemedText>
-        </PressableScale>
-        <PressableScale
-          style={{ flex: 1, paddingVertical: Spacing.lg, alignItems: 'center', backgroundColor: theme.accent, opacity: submitting ? 0.5 : 1 }}
-          disabled={submitting}
-          onPress={onConfirm}
-        >
-          <ThemedText variant="bodyMedium" color={theme.onAccent}>{t('开始恢复')}</ThemedText>
-        </PressableScale>
-      </View>
-    </MotionModal>
-  );
-}
-
 export function BackupPasswordField({
   password,
   onChangePassword,
   theme,
   styles,
-}: ThemedModalProps & { password: string; onChangePassword: (value: string) => void }) {
+}: ThemedProps & { password: string; onChangePassword: (value: string) => void }) {
   const { t } = useI18n();
   return (
     <View style={styles.section}>
@@ -416,5 +216,3 @@ export function BackupPasswordField({
     </View>
   );
 }
-
-export type { Translate };
