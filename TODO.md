@@ -18,11 +18,10 @@
 
 ## P0 · 产品化收尾
 
-- [ ] **隐私政策补充「第三方 AI 服务」条款**
-      现状：政策写「不会与任何第三方共享您的个人信息」，但设置中可配置 OpenAI 兼容地址，识图时会把图片发往用户指定的第三方。
-      证据：`site/privacy-policy.html:64`、`client/screens/settings/index.tsx:270`、`client/services/ai/VisionImagePayload.ts`。
-      做法：政策新增一节；首次开启 LLM 时二次确认并展示将发送的数据范围；关闭时不留残留凭据（已有 `SecureCredentialStore`，确认清理路径）。
-      验收：政策页可查到该条款；首次开启有确认弹窗；关闭后凭据被删除。
+- [x] **隐私政策补充「第三方 AI 服务」条款 + 开启时二次确认**（2026-12-25 完成）
+      官网政策重写第 4 节（4.2 第三方 AI、4.3 WebDAV），并修正 1.2/2.3/2.4 中与实现不符的「设备标识、崩溃日志、使用统计」表述；App 内政策新增 2.6 条并更新日期；
+      设置页开启「启用用户 LLM」时弹二次确认，说明数据流向与「不经过票夹管家服务器、私密票据不发送」。
+      证据：`site/privacy-policy.html:63-67`、`client/screens/privacy-policy/index.tsx:37`、`client/screens/settings/index.tsx:269-282`。
 - [ ] **应用内更新检查**
       现状：侧载分发，用户装完 1.0.17 不会知道有新版。
       做法：官网新增静态 `version.json`（version / versionCode / apk 地址 / sha256），App 启动静默拉取，有新版只在「设置-关于」提示，不强制。失败必须静默。
@@ -45,7 +44,10 @@
       `screens/login` 未注册任何路由；`server/`（Express + JWT + 上传）客户端完全不调用，仅在 `SYNC_MODE=cloud` 时挂载路由。
       证据：`client/app/_layout.tsx:61`、`server/src/index.ts:84-100`。
       做法：客户端删除 login 路由；server 要么标注「未启用」并从主仓拆出，要么补 cloud 模式的文档与开关入口。
-- [ ] **拆分超大文件**：`LocalTicketStorageBase.ts`（1099 行）、`BackupStreamService.ts`（1082 行）、`screens/backup/index.tsx`（983 行）、`screens/ticket-upload/index.tsx`（890 行）。
+- [x] **拆分 `BackupStreamService.ts`**（2026-12-25 完成）：抽出 `backupBinary.ts`（71 行，CRC/整型/断言）、`backupZipFormat.ts`（76 行，路径与 zip 头编解码）、`backupStreamCrypto.ts`（109 行，KDF/分块/AAD/加密流头）；主文件 1082 → 860 行，公开导出的 `BACKUP_STREAM_CHUNK_BYTES` 由主文件再导出，四个引用方无需改动。备份格式 TKB3 与错误文案保持不变，`services/backup` 下 134 个用例全绿。
+- [ ] **拆分 `LocalTicketStorageBase.ts`**（1099 行）：先收敛 `protected` 成员，再按索引 / 媒体 / 集合标签设置三块抽出；`startup-chain.test.ts`（1694 行）作为行为基线。
+- [ ] **拆分 `screens/backup/index.tsx`**（983 行）：**先补 `screens/backup/index.test.tsx`**（渲染 + 关键流程，参考 `pdf-export` 的 Alert mock 写法），再抽 `useBackupExport` / `useBackupRestore` / `useWebDavBackup` 与子组件。
+- [ ] **拆分 `screens/ticket-upload/index.tsx`**（890 行）：录入流程的拍照、OCR、表单、LLM 整理可拆为独立 hook。
 - [ ] **CI 增强**：加入 `eslint-plugin-react-native-a11y`；条件允许时用 Maestro 跑核心链路（拍照 → 识别 → 保存 → 搜索 → 导出）。
 
 ## P2 · 体验优化
