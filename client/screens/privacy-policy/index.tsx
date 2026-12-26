@@ -17,7 +17,7 @@ export default function PrivacyPolicyScreen() {
       <AppHeader title={t("隐私政策")} />
       <ScrollView style={styles.container} contentContainerStyle={styles.content}>
         <ThemedText variant="caption" color={theme.textMuted} style={styles.updateTime}>
-          {t("生效日期：2026-11-30")}{'\n'}{t("更新日期：2026-11-30")}</ThemedText>
+          {t("生效日期：2026-11-30")}{'\n'}{t("更新日期：2026-12-25")}</ThemedText>
 
         <ThemedText variant="small" color={theme.textSecondary} style={styles.intro}>
           {t("我们重视您的个人信息与隐私保护。本政策说明票夹管家如何处理设备上的票据数据，以及您在启用文字大模型、云端多模态识别或 WebDAV 备份时的数据传输行为。")}</ThemedText>
@@ -34,6 +34,7 @@ export default function PrivacyPolicyScreen() {
           <ThemedText variant="small" color={theme.textSecondary}>{t("2.3 云端多模态识别：此功能默认关闭。启用后，每次点击识别仍会单独征得您的确认；确认后，应用会将同一票据的 1 至 9 张图片和已有表单文字发送到您配置的服务商与模型。图片会先重新编码为 JPEG 并尽量移除 EXIF 元数据，请求结束后会清理生成的临时图片。")}</ThemedText>
           <ThemedText variant="small" color={theme.textSecondary}>{t("2.4 私密票据禁止发送给文字 LLM 或云端多模态服务。私密票据只能使用设备端本地 OCR；您不应将高度敏感信息发送给不受信任的第三方服务。")}</ThemedText>
           <ThemedText variant="small" color={theme.textSecondary}>{t("2.5 OCR、文字 LLM 和多模态结果都可能出错，尤其是金额、日期、证件号码和有效期。请在保存、报销或用于其他重要用途前逐项核对原图。")}</ThemedText>
+          <ThemedText variant="small" color={theme.textSecondary}>{t("2.6 第三方服务的数据处理：上述文字 LLM 与云端多模态请求均由您的设备直接发送至您配置的服务商，不经过票夹管家的服务器。该服务商如何处理、存储和留存数据由其自身隐私政策决定，我们无法访问、删除或代为撤回；请在启用前确认您信任该服务商。")}</ThemedText>
         </Section>
 
         <Section title={t("3. 信息存储与保护")} theme={theme} styles={styles}>

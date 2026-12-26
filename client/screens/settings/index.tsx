@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Switch, View } from 'react-native';
+import { ActivityIndicator, Alert, ScrollView, StyleSheet, Switch, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import Constants from 'expo-constants';
 import Toast from 'react-native-toast-message';
@@ -266,7 +266,20 @@ export default function SettingsScreen() {
 
           <ThemedText variant="sectionTitle" color={theme.textMuted} style={styles.sectionTitle}>{t("LLM 服务")}</ThemedText>
           <Card padding={0} style={styles.group}>
-            {renderToggle(t("启用用户 LLM"), settings.llm.enabled, (enabled) => updateLlm({ enabled }))}
+            {renderToggle(t("启用用户 LLM"), settings.llm.enabled, (enabled) => {
+              if (!enabled) {
+                updateLlm({ enabled: false });
+                return;
+              }
+              Alert.alert(
+                t("启用第三方大模型服务"),
+                t("启用后，OCR 文本与表单内容会发送到您在下方自行配置的第三方接口；数据如何处理与留存由该服务商决定，不经过票夹管家的服务器。私密票据不会发送。是否继续？"),
+                [
+                  { text: t("取消"), style: 'cancel' },
+                  { text: t("我已了解，启用"), onPress: () => updateLlm({ enabled: true }) },
+                ],
+              );
+            })}
             <TextField label={t("OpenAI 兼容地址")} value={settings.llm.baseUrl} onChangeText={(baseUrl) => updateLlm({ baseUrl })} placeholder="https://api.example.com/v1" style={styles.field} />
             <ThemedText variant="caption" color={theme.textMuted} style={styles.hint}>{t("填写 API 根地址，例如 https://api.example.com/v1，也支持直接填写 /chat/completions 地址。")}</ThemedText>
             <TextField label={t("模型名称")} value={settings.llm.model} onChangeText={(model) => updateLlm({ model })} placeholder="model-name" style={styles.field} />
