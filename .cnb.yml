@@ -1,41 +1,40 @@
-# CNB -> GitHub 自动同步（目标：github.com/babydu/piaojuguanjia-done）
-# 凭据来自密钥仓库 github-sync.yml，注入 GIT_USERNAME / GIT_PASSWORD（GitHub PAT，需 repo 写权限）
-# 该文件声明了 allow_images，只能在插件任务上引用，不能放在 Pipeline/Job 外层
-.secret_imports: &secret_imports
-  - https://cnb.cool/foxzzz.site/piaojuguanjia-secrets/-/blob/main/github-sync.yml
-
-.sync_to_github: &sync_to_github
-  - name: sync to github
-    image: tencentcom/git-sync
-    imports: *secret_imports
-    settings:
-      target_url: https://github.com/babydu/piaojuguanjia-done.git
-      auth_type: https
-      username: ${GIT_USERNAME}
-      password: ${GIT_PASSWORD}
-      branch: ${CNB_BRANCH}
-      push_tags: "true"
-
-.sync_tag_to_github: &sync_tag_to_github
-  - name: sync tag to github
-    image: tencentcom/git-sync
-    imports: *secret_imports
-    settings:
-      target_url: https://github.com/babydu/piaojuguanjia-done.git
-      auth_type: https
-      username: ${GIT_USERNAME}
-      password: ${GIT_PASSWORD}
-      push_tags: "true"
-
+# CNB → GitHub 自动同步（目标：github.com/babydu/piaojuguanjia-done）
+# 凭据由密钥仓库 github-sync.yml 注入（GIT_USERNAME / GIT_PASSWORD）
+# 自定义事件必须以 api_trigger_ / web_trigger_ 开头
+# push 只跑 cnb:apply 触发 api_trigger_sync_github，避免密钥文件放行 push 事件
 "**":
-  push:
-    - name: sync branch to github
-      stages: *sync_to_github
+  api_trigger_sync_github:
+    - name: sync to github
+      stages:
+        - name: sync to github
+          image: tencentcom/git-sync
+          imports: https://cnb.cool/foxzzz.site/piaojuguanjia-secrets/-/blob/main/github-sync.yml
+          settings:
+            target_url: https://github.com/babydu/piaojuguanjia-done.git
+            auth_type: https
+            username: ${GIT_USERNAME}
+            password: ${GIT_PASSWORD}
+            sync_mode: push
+            push_tags: true
 
-$:
+  web_trigger_sync_github:
+    - name: sync to github
+      stages:
+        - name: sync to github
+          image: tencentcom/git-sync
+          imports: https://cnb.cool/foxzzz.site/piaojuguanjia-secrets/-/blob/main/github-sync.yml
+          settings:
+            target_url: https://github.com/babydu/piaojuguanjia-done.git
+            auth_type: https
+            username: ${GIT_USERNAME}
+            password: ${GIT_PASSWORD}
+            sync_mode: push
+            push_tags: true
+
   push:
-    - name: sync branch to github
-      stages: *sync_to_github
-  tag_push:
-    - name: sync tag to github
-      stages: *sync_tag_to_github
+    - stages:
+        - name: sync to github
+          type: cnb:apply
+          options:
+            event: api_trigger_sync_github
+            sync: true
