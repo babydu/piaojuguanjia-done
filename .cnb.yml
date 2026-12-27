@@ -35,14 +35,6 @@ $:
     - name: sync branch to github
       imports: *secret_imports
       stages: *sync_to_github
-
-v*:
-  tag_push:
-    - name: sync tag to github
-      imports: *secret_imports
-      stages: *sync_tag_to_github
-
-$:
   tag_push:
     - name: sync tag to github
       imports: *secret_imports
