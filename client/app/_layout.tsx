@@ -13,6 +13,7 @@ import { ThemeProvider } from '@/hooks/useTheme';
 import { lockPrivacySession } from '@/services/security/PrivacySession';
 import { localTicketService } from '@/services/local-storage/LocalTicketService';
 import { cleanupOldPdfExports } from '@/services/export/PdfExportService';
+import { prefetchUpdateInfo } from '@/services/updateCheck';
 
 // 过滤掉 React Native 内部的文本节点警告
 LogBox.ignoreLogs([
@@ -79,6 +80,8 @@ function LocalizedApp() {
   useEffect(() => {
     // 补偿进程退出时丢失的 PDF 延迟清理定时器；刚分享的文件保留 5 分钟。
     void cleanupOldPdfExports(5 * 60 * 1000);
+    // 预热更新清单，失败静默；首屏渲染不等待网络结果。
+    prefetchUpdateInfo();
     const subscription = AppState.addEventListener('change', state => {
       if (state !== 'active') {
         lockPrivacySession();

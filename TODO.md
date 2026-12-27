@@ -22,14 +22,12 @@
       官网政策重写第 4 节（4.2 第三方 AI、4.3 WebDAV），并修正 1.2/2.3/2.4 中与实现不符的「设备标识、崩溃日志、使用统计」表述；App 内政策新增 2.6 条并更新日期；
       设置页开启「启用用户 LLM」时弹二次确认，说明数据流向与「不经过票夹管家服务器、私密票据不发送」。
       证据：`site/privacy-policy.html:63-67`、`client/screens/privacy-policy/index.tsx:37`、`client/screens/settings/index.tsx:269-282`。
-- [ ] **应用内更新检查**
-      现状：侧载分发，用户装完 1.0.17 不会知道有新版。
-      做法：官网新增静态 `version.json`（version / versionCode / apk 地址 / sha256），App 启动静默拉取，有新版只在「设置-关于」提示，不强制。失败必须静默。
-      验收：发布新版本后旧版 App 能看到提示；断网无任何报错。
-- [ ] **版本号单一来源**
-      现状：`app.config.ts`、`build.gradle`、README、官网 JSON-LD 与下载链接各写一份。
-      做法：`scripts/release.mjs` 一次性改上述位置并校验一致；CI 增加一致性检查。
-      验收：改版本只需跑一条命令；CI 在版本不一致时失败。
+- [x] **应用内更新检查**（2026-12-27 完成）
+      做法：官网根目录新增静态 `version.json`（已上线，`content-type: application/json`）；App 侧 `client/services/updateCheck.ts` 启动静默预热（5 s 超时、6 h 内存缓存、单飞请求），`versionCode` 大于本机才提示；设置「关于」区域条件渲染「发现新版本 x.y.z / 点击下载更新」，点击走 gh-proxy 加速下载；任何失败静默。
+      证据：`site/version.json`、`client/services/updateCheck.ts`、`client/screens/settings/index.tsx#L303`、`client/app/_layout.tsx`。
+- [x] **版本号单一来源**（2026-12-27 完成）
+      做法：`scripts/release.mjs` 一条命令改 `package.json`、`app.config.ts`（含 versionCode）、`build.gradle`、两个 README、`site/index.html`（JSON-LD + 4 处下载链接 + 版本文案）并重生成 `site/version.json`（`--apk` 时算 sha256 与体积）；`--check` 只校验不改文件，已接入 CI；`--dry-run` 已实测零落盘。
+      验收：`node scripts/release.mjs --check` 通过；CI 在版本不一致时失败。
 
 ## P1 · 工程债
 

@@ -4,6 +4,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import SettingsScreen from './index';
 import { unifiedStorageService } from '@/services/local-storage';
 import { getEndpointCredential } from '@/services/security/SecureCredentialStore';
+import { checkForUpdate } from '@/services/updateCheck';
 
 let mockLanguage = 'zh-CN';
 const mockSetLanguage = jest.fn(async (language: string) => { mockLanguage = language; });
@@ -51,6 +52,7 @@ jest.mock('@/services/ai/UserAiService', () => ({
   validateUserApiKey: jest.fn(value => value),
   validateUserLlmConfig: jest.fn(value => value),
 }));
+jest.mock('@/services/updateCheck', () => ({ checkForUpdate: jest.fn(async () => null), prefetchUpdateInfo: jest.fn() }));
 
 const initialize = unifiedStorageService.initialize as jest.Mock;
 const getSettings = unifiedStorageService.getSettings as jest.Mock;
@@ -132,6 +134,18 @@ describe('SettingsScreen 加载恢复', () => {
 
     expect(initialize).toHaveBeenCalledTimes(1);
     expect(tree.root.findAllByType(TextInput).filter(node => node.props.secureTextEntry)[0].props.value).toBe('draft-secret');
+    await act(async () => tree.unmount());
+  });
+
+  it('没有新版本时不渲染额外的更新行', async () => {
+    (checkForUpdate as jest.Mock).mockResolvedValueOnce(null);
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<SettingsScreen />); });
+
+    const texts = tree.root.findAllByType(Text).map(node => node.props.children);
+    expect(texts).toContain('版本');
+    expect(texts.some(text => typeof text === 'string' && text.includes('发现新版本'))).toBe(false);
+    expect(texts).not.toContain('点击下载更新');
     await act(async () => tree.unmount());
   });
 });

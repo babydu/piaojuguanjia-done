@@ -1,5 +1,5 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, ScrollView, StyleSheet, Switch, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, Linking, ScrollView, StyleSheet, Switch, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import Constants from 'expo-constants';
 import Toast from 'react-native-toast-message';
@@ -15,6 +15,7 @@ import { validateWebDavConfig } from '@/services/backup/WebDavBackupService';
 import { validateUserApiKey, validateUserLlmConfig } from '@/services/ai/UserAiService';
 import { getEndpointCredential, removeCredential, saveEndpointCredential } from '@/services/security/SecureCredentialStore';
 import { useSafeRouter } from '@/hooks/useSafeRouter';
+import { checkForUpdate, type UpdateInfo } from '@/services/updateCheck';
 import { useI18n } from '@/contexts/I18nProvider';
 import type { AppLanguage } from '@/i18n';
 import type { UserLlmConfig, WebDavBackupConfig } from '@/services/local-storage/types';
@@ -50,6 +51,7 @@ export default function SettingsScreen() {
   const [hasWebDavPassword, setHasWebDavPassword] = useState(false);
   const [hasLlmApiKey, setHasLlmApiKey] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
 
   const THEME_MODE_LABEL: Record<ThemeMode, string> = {
     light: t("浅色"),
@@ -100,6 +102,14 @@ export default function SettingsScreen() {
     void loadSettings();
     return () => { loadRequestRef.current += 1; };
   }, [loadSettings]));
+
+  useEffect(() => {
+    let cancelled = false;
+    void checkForUpdate().then((info) => {
+      if (!cancelled) setUpdateInfo(info);
+    });
+    return () => { cancelled = true; };
+  }, []);
 
   const updateWebDav = (value: Partial<WebDavBackupConfig>) => setSettings((current) => current ? { ...current, webdav: { ...current.webdav!, ...value } } : current);
   const updateLlm = (value: Partial<UserLlmConfig>) => setSettings((current) => current ? { ...current, llm: { ...current.llm!, ...value } } : current);
@@ -305,6 +315,13 @@ export default function SettingsScreen() {
           <ThemedText variant="sectionTitle" color={theme.textMuted} style={styles.sectionTitle}>{t("关于")}</ThemedText>
           <Card padding={0} style={styles.group}>
             <ListRow title={t("版本")} subtitle={APP_VERSION} showChevron={false} />
+            {updateInfo && (
+              <ListRow
+                title={t("发现新版本 {version}", { version: updateInfo.version })}
+                subtitle={t("点击下载更新")}
+                onPress={() => { void Linking.openURL(updateInfo.downloadUrl).catch(() => undefined); }}
+              />
+            )}
             <View style={styles.noteRow}>
               <ThemedText variant="body" color={theme.textPrimary}>{t("数据处理说明")}</ThemedText>
               <ThemedText variant="caption" color={theme.textMuted}>{t("本地 OCR 不上传图片；文字 LLM 发送 OCR 与表单文字；云端多模态仅在启用并逐次确认后发送图片。")}</ThemedText>

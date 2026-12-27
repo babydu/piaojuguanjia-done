@@ -973,6 +973,8 @@ export const en: Record<string, string> = {
   "开启多模态识别需要配置支持图片输入的云端多模态大模型，不能仅使用文本大模型。": "Cloud multimodal recognition requires a cloud model that supports image input. A text-only model is not sufficient.",
   "启用后，主识别流程不再运行本地 OCR；只有主动选择“使用本地 OCR”或使用私密票据时才会运行本地 OCR。": "When enabled, the main recognition flow no longer runs local OCR. Local OCR runs only when you actively choose Use local OCR or when using a private ticket.",
   "版本": "Version",
+  "发现新版本 {version}": "New version {version} available",
+  "点击下载更新": "Tap to download the update",
   "数据处理说明": "Data processing information",
   "本地 OCR 不上传图片；文字 LLM 发送 OCR 与表单文字；云端多模态仅在启用并逐次确认后发送图片。": "Local OCR does not upload images. The text LLM sends OCR and form text. Cloud multimodal recognition sends images only after enabling it and confirming each request.",
   "云端识别时间过长，已停止本次识别": "Cloud recognition took too long and was stopped",

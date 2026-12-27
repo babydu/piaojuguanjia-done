@@ -39,6 +39,9 @@ jobs:
       - name: Ensure installation did not mutate manifests or lockfile
         run: git diff --exit-code -- package.json client/package.json server/package.json pnpm-lock.yaml
 
+      - name: Verify release version consistency
+        run: node scripts/release.mjs --check
+
       - name: Client typecheck
         run: pnpm --dir client typecheck
 
