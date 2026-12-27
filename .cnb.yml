@@ -38,3 +38,30 @@
           options:
             event: api_trigger_sync_github
             sync: true
+
+"$":
+  issue.comment@npc:
+    - docker:
+        image: cnbcool/default-npc:latest
+      stages:
+        - name: npc go
+          type: npc:go
+          options:
+            model: kimi-k3.2-flash
+            contextWindow: 1m
+            maxTokens: 64k
+            thinkingLevel: medium
+            supportImage: true
+
+  pull_request.comment@npc:
+    - docker:
+        image: cnbcool/default-npc:latest
+      stages:
+        - name: npc go
+          type: npc:go
+          options:
+            model: kimi-k3.2-flash
+            contextWindow: 1m
+            maxTokens: 64k
+            thinkingLevel: medium
+            supportImage: true
