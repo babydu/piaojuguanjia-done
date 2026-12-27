@@ -1,5 +1,5 @@
 # CNB -> GitHub 自动同步（目标：github.com/babydu/piaojuguanjia-done）
-# 凭据来自密钥仓库文件，注入 GIT_USERNAME / GIT_PASSWORD（GitHub PAT，需 repo 写权限）
+# 凭据来自密钥仓库 github-sync.yml，注入 GIT_USERNAME / GIT_PASSWORD（GitHub PAT，需 repo 写权限）
 .sync_to_github: &sync_to_github
   - name: sync to github
     image: tencentcom/git-sync
@@ -11,31 +11,39 @@
       branch: ${CNB_BRANCH}
       push_tags: "true"
 
+.sync_tag_to_github: &sync_tag_to_github
+  - name: sync tag to github
+    image: tencentcom/git-sync
+    settings:
+      target_url: https://github.com/babydu/piaojuguanjia-done.git
+      auth_type: https
+      username: ${GIT_USERNAME}
+      password: ${GIT_PASSWORD}
+      push_tags: "true"
+
+.secret_imports: &secret_imports
+  - https://cnb.cool/foxzzz.site/piaojuguanjia-secrets/-/blob/main/github-sync.yml
+
 "**":
   push:
     - name: sync branch to github
-      imports:
-        - https://cnb.cool/foxzzz.site/piaojuguanjia-secrets/-/blob/main/github-sync.yml
+      imports: *secret_imports
       stages: *sync_to_github
 
 $:
   push:
     - name: sync branch to github
-      imports:
-        - https://cnb.cool/foxzzz.site/piaojuguanjia-secrets/-/blob/main/github-sync.yml
+      imports: *secret_imports
       stages: *sync_to_github
 
 v*:
   tag_push:
     - name: sync tag to github
-      imports:
-        - https://cnb.cool/foxzzz.site/piaojuguanjia-secrets/-/blob/main/github-sync.yml
-      stages:
-        - name: sync tag to github
-          image: tencentcom/git-sync
-          settings:
-            target_url: https://github.com/babydu/piaojuguanjia-done.git
-            auth_type: https
-            username: ${GIT_USERNAME}
-            password: ${GIT_PASSWORD}
-            push_tags: "true"
+      imports: *secret_imports
+      stages: *sync_tag_to_github
+
+$:
+  tag_push:
+    - name: sync tag to github
+      imports: *secret_imports
+      stages: *sync_tag_to_github
