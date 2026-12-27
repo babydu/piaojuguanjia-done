@@ -1,8 +1,8 @@
 # 票夹管家（TicketKeeper）开发报告
 
-> 版本：1.0.11
-> 报告日期：2026-11-28（L17、P4 与最终复盘修复验证批次）
-> 仓库状态：`main`，跟踪 `origin/main`
+> 版本：1.0.17（`versionCode 18`，应用标识 `site.foxzzz.piaoju`）
+> 报告日期：2026-12-27（品牌/包名统一、千行模块拆分、搜索持久化与发布工具化批次）
+> 仓库状态：`main`，与 `origin/main` 同步（最新提交见 `git log`）
 
 本文档基于对仓库全量代码的只读审查、验证基线实测与产物盘点编写，面向 GitHub 公开后接续开发维护的开发者。所有事实均来自对代码与配置的核实，凡属推测之处已显式标注。
 
@@ -72,7 +72,13 @@
 | 2026-11-27 | v1.0.2 SQLite 与瘦身 | 引入 per-owner SQLite 影子索引（事务同步、故障降级、隐私占位、回滚与启动重建测试），移除 11 个未使用运行时依赖；正式签名 Release APK 构建与签名校验通过；Jest 18 套件 / 110 用例 |
 | 2026-11-28 | L17 + P4 + 最终复盘 | 清理无调用云端同步实现并保留历史数据兼容；原生端落地 `TKB3` 分块归档、认证加密、随机读取恢复与 WebDAV 文件任务；补齐全局独占锁、资源关闭、重复提交、分享失败保留及云字段恢复边界；最终静态门禁与正式签名 APK 验证见第 10 节 |
 
-工作区同步状态：2026-11-28 v1.0.2 + L17 + P4 + 最终复盘修复的代码与静态验证已完成，修改尚未提交。
+| 2026-12-25 | 品牌与包名统一 | 桌面名/文案统一为「票夹管家」；包名按域名反向统一为 `site.foxzzz.piaoju`（Kotlin 源码目录、namespace、applicationId、iOS bundleId 全量迁移）；`android.versionCode` 写入 `app.config.ts` 防止 prebuild 重置；Jest 42 套件 / 339 用例 |
+| 2026-12-25 | 隐私合规补丁 | 官网与 App 内隐私政策新增「第三方 AI 服务」与 WebDAV 条款，修正与实现不符的采集描述；开启用户 LLM 时增加二次确认；Jest 42 套件 / 339 用例 |
+| 2026-12-26 | 模块拆分批次 | `BackupStreamService` 1082→860（抽出 binary/zipFormat/streamCrypto）、`LocalTicketStorageBase` 1099→1056 并抽出索引/媒体/恢复元数据模块、`ticketCrudOperations` 739→497（+thumbnail/trash 两层）；`screens/backup` 983→315（先补 8 条测试）、`screens/ticket-upload` 890→545（先补 3 条图片队列测试）；行为与 i18n 文案零变化 |
+| 2026-12-26 | 搜索持久化预筛 | SQLite 影子库 schema v2，新增 `ticket_search(id, updated_at, definitions_hash, text)`；搜索先 LIKE 预筛，新鲜且未命中的票据零文件读取，首次搜索按旧路径回填；私密票据永不写入；`services` 443 用例通过 |
+| 2026-12-27 | 发布工具化 | 官网 `version.json` 上线；`updateCheck.ts` 启动静默检查（5s 超时、6h 缓存、versionCode 判重）、设置「关于」条件提示；`scripts/release.mjs` 一条命令改 7 处版本并生成清单，`--check` 接入 CI；Jest 62 套件 / 556 用例 |
+
+工作区同步状态：上述批次均已提交并推送至 `origin/main`，`node scripts/release.mjs --check` 通过。
 
 ---
 
@@ -394,6 +400,8 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 2026-11-28 L17 + P4 最终复盘实测：客户端 TypeScript 0 错误，ESLint 0 错误 / 0 警告，Jest 21 套件 / 181 用例全部通过；Web 生产导出通过（1479 个模块、37 个资源）。Android Release 使用正式 keystore 重建成功，`aapt` 确认为 `versionCode=3`、`versionName=1.0.2`、`arm64-v8a`，`apksigner` 验证 v2/v3 签名有效；APK 52,703,380 字节（约 50.26 MiB），SHA-256 `2cefeb2e105f635cb3c994145b397d4a45d54bf54757a17ad33ccb6d96455bbf`，ZIP 完整性检查通过，包含 `libexpo-sqlite.so` 与 `libhermes.so`。证书 SHA-256 与上一正式版一致。未连接 Android 设备，未执行真机安装与运行 smoke。
 
 2026-12-01 v1.0.13 全量复审实测：客户端 TypeScript 0 错误，ESLint 0 错误 / 0 警告，Jest 42 套件 / 339 用例全部通过（新增隐私会话过期读取用例），`git diff --check` 干净。Android Release 使用正式 keystore 构建成功，`aapt` 确认为 `versionCode=14`、`versionName=1.0.13`、`sdkVersion=24`、`targetSdkVersion=36`、仅含 26 个 `arm64-v8a` 原生库，Hermes 包内已确认包含本轮新增文案与代码；`apksigner` 验证 v2/v3 签名有效，证书 SHA-256 与上一正式版一致。APK 52,908,514 字节（约 50.46 MiB），SHA-256 `656ccc06fb6d5b72df6c31ca37962c938d04437e03de11fe18993c54a8a38bf7`。未连接 Android 设备，真机安装与运行 smoke 仍待人工验收。
+
+2026-12-27 拆分与工具化批次实测：客户端 TypeScript 0 错误，ESLint 0 错误 / 0 警告，Jest **62 套件 / 556 用例**全部通过（含新增 8 条备份屏用例、3 条图片队列用例、6 条更新检查用例、14 条搜索预筛用例）；`node scripts/release.mjs --check` 通过（1.0.17 / versionCode 18 全仓一致），`--dry-run` 实测零落盘；官网 `https://piaoju.foxzzz.site/version.json` 返回 `application/json` 且字段完整。本轮未重新构建 APK，真机验收仍待下一次发版。
 
 ### 10.2 测试覆盖
 
@@ -794,7 +802,7 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 
 ### 16.3 第三优先级（工程化与一致性）
 
-1. **千行屏拆解（Q1/Q4）**：抽 `useBackupExport`/`useOcrRecognize` 等 hook，备份屏的打包/加密/上传下沉为 `services/backup` 门面（`createBackup/restoreBackup`），屏内只剩进度态。
+1. ~~**千行屏拆解（Q1/Q4）**~~：已完成——`screens/backup` 983→315、`screens/ticket-upload` 890→545、`ticketCrudOperations` 739→497、`BackupStreamService` 1082→860，均先补测试再拆分，行为零变化。
 2. **统一工具模块（Q2/Q6/Q7）**：日期格式化收敛到 `utils/dateParser`（补测试）；权限请求抽 `useMediaPermission`；URL 校验共享；凭据键名常量化。
 3. **错误处理规范（Q3/Q5）**：定义 `AppError(code, userMessage)` 基类替代字符串判型；加载失败必须 Toast 降级、消灭纯 console 吞错；`JSON.parse` 后统一走结构校验。
 4. **M 系列残留**：M6 类型逃逸与 L17 死代码链已清理。M1–M15 已落地。
@@ -806,7 +814,7 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 2. **结构化提取**：基于 OCR 文本识别金额/日期/商家预填表单；统计看板（激活 `react-native-chart-kit`）。
 3. **i18n 基础（Q8）**：至少先把 Toast/Alert 文案收敛为常量出口，为国际化留唯一改点。
 4. ~~**备份流式化（P4）**~~：原生导出/上传/恢复已落地，见 11.14；后续观察真机大文件耗时、低存储与中断恢复。
-5. **远期**：iOS 原生适配、WebDAV 双向同步（含冲突策略）、Web IndexedDB 持久化、搜索倒排索引/中文分词。
+5. **远期**：iOS 原生适配、WebDAV 双向同步（含冲突策略）、Web IndexedDB 持久化。搜索已改为「文本持久化 + SQL 预筛」（2026-12-26），票据量超 5 万且 LIKE 扫描超过 200 ms 时再评估 FTS5（trigram + ≤2 字回退 LIKE）。
 
 ---
 
