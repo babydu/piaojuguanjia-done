@@ -3,6 +3,9 @@
 # 自定义事件必须以 api_trigger_ / web_trigger_ 开头
 # push 只跑 cnb:apply 触发 api_trigger_sync_github，避免密钥文件放行 push 事件
 "**":
+  runner:
+    cpus: 2
+
   api_trigger_sync_github:
     - name: sync to github
       stages:
@@ -40,6 +43,9 @@
             sync: true
 
 "$":
+  runner:
+    cpus: 2
+
   issue.comment@npc:
     - docker:
         image: cnbcool/default-npc:latest
