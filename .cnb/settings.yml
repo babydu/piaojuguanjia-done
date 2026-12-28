@@ -1,3 +1,7 @@
+workspace:
+  launch:
+    cpus: 2
+
 npc:
   roles:
     - name: 专家

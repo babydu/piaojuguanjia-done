@@ -3,6 +3,9 @@
 # 自定义事件必须以 api_trigger_ / web_trigger_ 开头
 # push 只跑 cnb:apply 触发 api_trigger_sync_github，避免密钥文件放行 push 事件
 "**":
+  runner:
+    cpus: 2
+
   api_trigger_sync_github:
     - name: sync to github
       stages:
@@ -40,8 +43,22 @@
             sync: true
 
 "$":
+  runner:
+    cpus: 2
+
+  vscode:
+    - runner:
+        cpus: 2
+      services:
+        - vscode
+      stages:
+        - name: 环境已创建
+          script: echo "development environment created"
+
   issue.comment@npc:
-    - docker:
+    - runner:
+        cpus: 2
+      docker:
         image: cnbcool/default-npc:latest
       stages:
         - name: npc go
@@ -54,7 +71,9 @@
             supportImage: true
 
   pull_request.comment@npc:
-    - docker:
+    - runner:
+        cpus: 2
+      docker:
         image: cnbcool/default-npc:latest
       stages:
         - name: npc go
