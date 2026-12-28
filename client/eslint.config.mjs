@@ -25,6 +25,7 @@ const pluginReact = requireDependency('eslint-plugin-react');
 const reactHooks = requireDependency('eslint-plugin-react-hooks');
 const regexp = requireDependency('eslint-plugin-regexp');
 const pluginImport = requireDependency('eslint-plugin-import');
+const a11y = requireDependency('eslint-plugin-react-native-a11y');
 
 export default [
   {
@@ -77,6 +78,7 @@ export default [
       fontawesome6,
       reanimated,
       reactnative,
+      'react-native-a11y': a11y,
     },
     rules: {
       // 关闭代码风格规则
@@ -115,6 +117,15 @@ export default [
         },
       ],
       'reactnative/wrap-horizontal-scrollview-inside-view': ['error'],
+      // 无障碍规则：只保留高信噪比的几条，先以 warning 接入，避免历史代码噪音淹没真实问题。
+      // 触摸控件嵌套属于真实交互缺陷，直接按 error 处理。
+      // has-valid-accessibility-descriptors / has-accessibility-hint 在项目里误报较多（自定义组件透传），暂不启用。
+      'react-native-a11y/no-nested-touchables': 'error',
+      'react-native-a11y/has-valid-accessibility-role': 'warn',
+      'react-native-a11y/has-valid-accessibility-state': 'warn',
+      'react-native-a11y/has-valid-accessibility-value': 'warn',
+      'react-native-a11y/has-valid-accessibility-live-region': 'warn',
+      'react-native-a11y/has-valid-important-for-accessibility': 'warn',
     },
   },
 
