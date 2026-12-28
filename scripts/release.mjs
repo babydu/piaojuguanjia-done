@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 票夹管家发版脚本：把版本号一次性写入所有需要同步的位置，并重生成 site/version.json。
+ * 票夹管家发版脚本：把版本号一次性写入所有需要同步的位置，并重生成 site/version.json 与 site/changelog.json。
  *
  * 用法：
  *   node scripts/release.mjs <version> [--code <n>] [--apk <path>] [--notes <text>] [--size <bytes>] [--dry-run]
@@ -21,6 +21,7 @@ const FILE = {
   readmeEn: 'README.en.md',
   indexHtml: 'site/index.html',
   versionJson: 'site/version.json',
+  changelogJson: 'site/changelog.json',
 };
 
 const ANDROID_PACKAGE = 'site.foxzzz.piaoju';
@@ -83,6 +84,25 @@ function readVersionJson() {
   } catch (error) {
     throw new ReleaseError(`${FILE.versionJson} 不是合法 JSON：${error.message}`);
   }
+}
+
+/** 缺文件时按空清单处理；文件存在但内容不合法时失败，避免把坏数据覆盖成新清单。 */
+function readChangelog() {
+  if (!exists(FILE.changelogJson)) return [];
+  let list;
+  try {
+    list = JSON.parse(read(FILE.changelogJson));
+  } catch (error) {
+    throw new ReleaseError(`${FILE.changelogJson} 不是合法 JSON：${error.message}`);
+  }
+  if (!Array.isArray(list)) throw new ReleaseError(`${FILE.changelogJson} 顶层应为数组`);
+  return list;
+}
+
+function splitNotes(notes) {
+  if (typeof notes !== 'string' || notes.trim() === '') return ['常规更新'];
+  const items = notes.split(/[；\n\r]+/).map(item => item.trim()).filter(Boolean);
+  return items.length > 0 ? items : ['常规更新'];
 }
 
 // ---------------------------------------------------------------- 只改版本相关片段
@@ -199,6 +219,15 @@ function buildVersionJson({ version, versionCode, apkPath, size, notes }) {
   };
 }
 
+/** 新版本条目置顶；同版本重跑时替换旧条目，避免重复。 */
+function buildChangelogEdit({ version, versionCode, notes }) {
+  const before = exists(FILE.changelogJson) ? read(FILE.changelogJson) : '';
+  const entries = readChangelog().filter(entry => !(entry && entry.version === version));
+  const entry = { version, versionCode, date: localDate(), notes: splitNotes(notes) };
+  const after = `${JSON.stringify([entry, ...entries], null, 2)}\n`;
+  return { file: FILE.changelogJson, before, after };
+}
+
 // ---------------------------------------------------------------- 校验
 
 function check() {
@@ -243,6 +272,20 @@ function check() {
     if (!(field in versionJson)) problems.push(`${FILE.versionJson} 缺少字段 ${field}`);
   }
   if ('sha256' in versionJson && typeof versionJson.sha256 !== 'string') problems.push(`${FILE.versionJson} sha256 必须是字符串`);
+
+  if (!exists(FILE.changelogJson)) {
+    problems.push(`${FILE.changelogJson} 不存在`);
+  } else {
+    let changelog = null;
+    try {
+      changelog = readChangelog();
+    } catch (error) {
+      problems.push(error.message);
+    }
+    if (changelog && !changelog.some(entry => entry && entry.version === versionJson.version)) {
+      problems.push(`${FILE.changelogJson} 缺少当前版本 ${versionJson.version} 的条目`);
+    }
+  }
 
   const indexHtml = read(FILE.indexHtml);
   const hrefs = [...indexHtml.matchAll(/href="([^"]+)"/g)].map(match => match[1])
@@ -333,6 +376,7 @@ function release(options) {
     notes: options.notes,
   }), null, 2)}\n`;
   edits.push({ file: FILE.versionJson, before: versionJsonBefore, after: versionJsonAfter });
+  edits.push(buildChangelogEdit({ version, versionCode, notes: options.notes }));
 
   console.log(options.dryRun ? `即将发布 ${version}（versionCode ${versionCode}），dry-run 模式不落盘：` : `写入版本 ${version}（versionCode ${versionCode}）：`);
   let changedFiles = 0;

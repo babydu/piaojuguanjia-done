@@ -373,6 +373,8 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 
 ## 9. 服务端历史兼容层
 
+> **定位更新（2026-12-28）**：服务端代码**保留、不删除**。它是后续云端版本的实现基础（12 组路由、多租户隔离、对象存储生命周期、数据库迁移脚本均已具备），删除后重建成本远高于维护成本；CI 持续执行 `typecheck / build / test` 保证其不腐化。`client/app/login` 同样保留——它不是死代码，而是旧版 `/login` 深链接的重定向占位，云端版接入账号体系时替换为真实登录页。
+
 服务端（Express + TypeScript + Zod + PostgreSQL 自研查询构建器 + S3 兼容对象存储）作为历史云端能力保留，**不属于个人版交付范围**。维护须知：
 
 - `SYNC_MODE` 默认 `local`：仅注册 `/api/v1/health`、`/api/v1/config-status`（生产 404）。

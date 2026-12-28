@@ -9,6 +9,7 @@
 > Version: 1.0.17 (`versionCode 18`)
 > Application ID: `site.foxzzz.piaoju`
 > Current release target: Android 7.0 (API 24) or newer, `arm64-v8a`, signed Release APK
+> Repository: [CNB](https://cnb.cool/foxzzz.site/piaojuguanjia) is the source of truth; GitHub is an automatically synced mirror. Open commits, branches and PRs on CNB.
 
 TicketKeeper is a local-first personal ticket and receipt manager for Android. Capture or import ticket images, organize them on the device, use on-device OCR, manage tags and collections, search your archive, recover deleted tickets, create encrypted backups, and export A4 PDFs. Business data stays on the device by default; the app does not require an account or a project-operated cloud service.
 
@@ -216,7 +217,9 @@ pnpm --dir client export:web
 git diff --check
 ```
 
-Independent checks for the legacy server compatibility layer:
+The server (`server/`) is **not enabled** in the personal edition: with `SYNC_MODE` defaulting to `local` it only exposes health checks, and the client never calls `/api/v1/*`. It is kept as the full implementation reserved for a future cloud edition (12 route groups, multi-tenant, object-storage lifecycle) and stays green through CI typecheck / build / test; see section 9 of [DEVELOPMENT_REPORT](./DEVELOPMENT_REPORT.md). `app/login` is not dead code either — it redirects the legacy `/login` deep link and will become the real sign-in screen once accounts return.
+
+Run them separately when needed:
 
 ```bash
 pnpm --dir server typecheck

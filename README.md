@@ -9,6 +9,7 @@
 > 版本：1.0.17（`versionCode 18`）
 > 应用标识：`site.foxzzz.piaoju`
 > 当前验收目标：Android 7.0（API 24）及以上、`arm64-v8a` Release APK
+> 仓库：源仓库为 [CNB](https://cnb.cool/foxzzz.site/piaojuguanjia)，GitHub 为其自动同步镜像；提交、分支与 PR 请走 CNB
 
 票夹管家是一款**本地优先**的个人票据收藏与管理应用。你可以拍照或从相册导入票据，在设备端完成图片整理、OCR 识别、标签与合集管理、全文搜索、回收站恢复、加密备份和 A4 PDF 导出。业务数据默认保存在设备本地，不依赖账号、项目自有云端服务或强制会员体系。
 
@@ -216,7 +217,9 @@ pnpm --dir client export:web
 git diff --check
 ```
 
-历史服务端兼容层的独立检查：
+服务端（`server/`）当前**未启用**，个人版不依赖它：`SYNC_MODE` 默认 `local` 时只暴露健康检查，客户端也不调用任何 `/api/v1/*` 接口。这套代码是为**后续云端版本预留**的完整实现（12 组路由、多租户、对象存储生命周期），因此不删除，由 CI 持续 typecheck / build / test 防止腐化；当前定位与已知缺口见 [DEVELOPMENT_REPORT 第 9 节](./DEVELOPMENT_REPORT.md)。`app/login` 也不是死代码，它是旧版深链接 `/login` 的重定向占位，云端版接入账号体系时会替换为真实登录页。
+
+需要单独验证时可运行：
 
 ```bash
 pnpm --dir server typecheck
@@ -232,7 +235,7 @@ GitHub Actions（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）在 
 - Android Release 打包流程；CI 使用一次性证书验证签名链路，不产出可公开发布的 APK
 - 服务端 Dockerfile 构建检查
 
-1.0.14 功能回归基线为 42 个测试套件、340 个测试用例，覆盖多语言翻译完整性、云端多模态确认与取消、图片预算、结果校验、本地 OCR、备份恢复锁、隐私箱、SQLite 影子索引和 PDF 路由等能力。真机网络与低存储场景仍需发布前人工验收。
+2026-12-27 回归基线为 62 个测试套件、556 个测试用例，覆盖多语言翻译完整性、云端多模态确认与取消、图片预算、结果校验、本地 OCR、备份恢复锁、隐私箱、SQLite 影子索引与搜索预筛、更新检查、PDF 路由等能力。真机网络与低存储场景仍需发布前人工验收。
 
 ## Android 发布构建
 

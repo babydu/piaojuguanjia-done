@@ -37,20 +37,22 @@
       实测（10 万字符级、1 万行 / 2.9 MB 文本）：LIKE 查询 24–33 ms（本机内存库）；检索语义与排序规则与改造前一致。
       证据：`client/services/local-storage/SqliteTicketIndexStore.ts`、`TicketSearchService.ts`、`TicketIndexCacheController.ts#L131`。
       后续：票据量级超过 5 万且 LIKE 扫描超过 200 ms 时，再评估 FTS5（trigram + ≤2 字回退 LIKE）。
-- [ ] **索引库加 schema 版本号**
-      现状：只有 `CREATE TABLE IF NOT EXISTS`，没有 `PRAGMA user_version`，将来加字段只能兼容读或整库重建。
-      做法：引入版本号 + 重建开关，与 `TicketIndexMaintenance` 对齐。
-- [ ] **清理死代码 / 空转模块**
-      `screens/login` 未注册任何路由；`server/`（Express + JWT + 上传）客户端完全不调用，仅在 `SYNC_MODE=cloud` 时挂载路由。
-      证据：`client/app/_layout.tsx:61`、`server/src/index.ts:84-100`。
-      做法：客户端删除 login 路由；server 要么标注「未启用」并从主仓拆出，要么补 cloud 模式的文档与开关入口。
+- [x] **索引库加 schema 版本号**（2026-12-28 完成）
+      做法：`SqliteTicketIndexStore` 增加 `PRAGMA user_version`（当前 v2）：旧库/无版本库补建表并保留数据后补写版本号；检测到更高版本（用户降级安装）时丢弃影子库重建，等下一次索引同步回填；新增公开 `rebuildSchema()` 作为重建开关，供索引损坏时调用。
+      证据：`client/services/local-storage/SqliteTicketIndexStore.ts`（`ensureSchema` / `readVersion` / `writeVersion` / `rebuildSchema`）；测试新增 4 条（新库写版本、旧库升级保留数据、高版本重建、手动重建）。
+      后续：真正需要 v3 迁移时，在 `ensureSchema` 里按 `current` 分支补迁移步骤即可。
+- [x] **死代码 / 空转模块：研判后决定「文档声明、不删除」**（2026-12-28 完成）
+      结论：**两块都不删**。① `server/` 共 46 个 TS 文件、约 9000 行，是完整的云端后端（12 组路由、多租户、对象存储生命周期、7 个迁移脚本），后续云端版可直接复用，删除后重建成本远高于维护成本；CI 已持续 typecheck / build / test，能防止腐化。② `client/screens/login` 不是死代码——它是旧版 `/login` 深链接的 `Redirect` 占位，删掉会让老链接 404，云端版接入账号体系时替换为真实登录页即可。
+      已落地：README / README.en 新增「服务端未启用、为云端版预留」说明，DEVELOPMENT_REPORT 第 9 节补充定位更新。
+      后续云端版启动时的动作：把 `SYNC_MODE=cloud` 的部署文档补回 README，并让登录页从重定向占位改为真实账号入口。
 - [x] **拆分 `BackupStreamService.ts`**（2026-12-25 完成）：抽出 `backupBinary.ts`（71 行，CRC/整型/断言）、`backupZipFormat.ts`（76 行，路径与 zip 头编解码）、`backupStreamCrypto.ts`（109 行，KDF/分块/AAD/加密流头）；主文件 1082 → 860 行，公开导出的 `BACKUP_STREAM_CHUNK_BYTES` 由主文件再导出，四个引用方无需改动。备份格式 TKB3 与错误文案保持不变，`services/backup` 下 134 个用例全绿。
 - [~] **拆分 `LocalTicketStorageBase.ts`**（1099 → 1056 行，2026-12-26 部分完成）：抽出 `ticketMediaFiles.ts`（50 行，图片路径与存在性检查）、`ticketIndexAccess.ts`（80 行，索引合并/替换/移除）、`restoredTicketMetadata.ts`（77 行，恢复元数据写入，原在 `TicketMetadataStore`）；`services/local-storage` 12 套件 / 105 用例保持全绿。
       结论：该文件剩余部分由 124 行 abstract 契约 + 约 370 行 public 薄封装 + 生命周期/并发闸门组成，**继续拆需要把继承改成组合**（牵动 3 个子类），收益有限、风险偏高，建议暂缓。真正的方法体集中在 `ticketCrudOperations.ts`（739 行）。
 - [x] **拆分 `ticketCrudOperations.ts`**（2026-12-26 完成）：739 → 497 行；抽出 `ticketThumbnailOperations.ts`（53 行，缩略图生成与补全）、`ticketTrashOperations.ts`（204 行，删除/回收站/恢复/彻底删除/过期清理）。继承链变为 `Base → Restore → Collection → Thumbnail → Crud → Trash → LocalTicketService`，`services` 层 41 套件 / 429 用例全绿。
 - [x] **拆分 `screens/backup/index.tsx`**（2026-12-26 完成）：983 → 315 行；先补 `index.test.tsx`（8 条行为用例：初始态、导出原生/浏览器分支、密码过短拦截、导入解密失败、恢复参数、WebDAV 未配置），再抽出 `hooks/useBackupExport.ts`（311 行）、`hooks/useBackupRestore.ts`（454 行），展示层拆为 `components/BackupExportModals.tsx`、`BackupResultModal.tsx`、`RestoreModals.tsx`（原 420 行 `BackupModals.tsx` 删除）。旧 i18n key 108 条无缺失，`screens` 9 套件 / 72 用例全绿。
 - [x] **拆分 `screens/ticket-upload/index.tsx`**（2026-12-26 完成）：890 → 545 行；先补 3 条图片编辑队列测试（进入编辑器、逐张保存推进队列、取消后丢弃剩余并清理草稿图），再抽 `hooks/useTicketImages.ts`（236 行）、`hooks/useTicketSubmit.ts`（147 行），`handleOrganizeWithLlm` 并入 `useTicketOcr`（529 行）。标签/合集/定位因耦合低、拆分只增加 setter 传递，保留在页面。`screens` 75 用例全绿，54 条旧 i18n key 无缺失。
-- [ ] **CI 增强**：加入 `eslint-plugin-react-native-a11y`；条件允许时用 Maestro 跑核心链路（拍照 → 识别 → 保存 → 搜索 → 导出）。
+- [x] **CI 增强 · a11y 静态检查**（2026-12-28 完成）：接入 `eslint-plugin-react-native-a11y`，`no-nested-touchables` 按 error、`has-valid-accessibility-role/state/value/live-region` 与 `has-valid-important-for-accessibility` 按 warning；`has-valid-accessibility-descriptors`、`has-accessibility-hint` 因自定义组件透传误报过多暂不启用（已在配置里注明原因）。实测全仓 lint 零 error 零 warning。
+- [ ] **CI 增强 · E2E**：条件允许时用 Maestro 跑核心链路（拍照 → 识别 → 保存 → 搜索 → 导出）。
 
 ## P2 · 体验优化
 
@@ -64,7 +66,8 @@
 
 ## P3 · 发布与合规
 
-- [ ] 输出 AAB 并走 Play 内部测试轨道；官网补更新日志页。
+- [ ] 输出 AAB 并走 Play 内部测试轨道。
+- [x] **官网更新日志页**（2026-12-28 完成）：新增 `site/changelog.html` + `site/changelog.json`（1.0.17 / 1.0.14 两条，内容取自 README 与 release-assets，未编造），页面顶部读 `version.json` 展示当前版本/日期/体积/SHA256 并提供加速下载，时间线由 `changelog.json` 渲染，两处加载失败均有提示；首页导航与页脚加入口、sitemap 已更新、已部署上线（`/changelog.html` 200）。`scripts/release.mjs` 升级版本时自动把新条目置顶（同版本覆盖），`--check` 校验日志包含当前版本。
 - [ ] 官网下载区显示当前版本号与 APK SHA256（目前版本号硬编码在 `site/index.html:43` 与下载链接中）。
 - [ ] 明确 ABI 策略：补 `armeabi-v7a`，或在下载页显著标注「仅支持 arm64-v8a」。
 - [ ] `site/index.html` 的本地改动及时提交，避免线上与仓库不一致。

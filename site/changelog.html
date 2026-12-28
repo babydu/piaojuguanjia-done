@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="index, follow" />
+  <title>票夹管家更新日志</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+      background: #F7FAFC;
+      color: #1F2937;
+      line-height: 1.75;
+      -webkit-font-smoothing: antialiased;
+    }
+    .container { max-width: 720px; margin: 0 auto; padding: 32px 20px 64px; }
+    h1 { font-size: 24px; font-weight: 700; color: #111827; margin-bottom: 8px; }
+    .meta { font-size: 13px; color: #6B7280; margin-bottom: 24px; }
+    h2 { font-size: 17px; font-weight: 600; color: #111827; margin: 28px 0 10px; }
+    p { font-size: 15px; margin-bottom: 8px; }
+    .intro { font-size: 15px; color: #374151; margin-bottom: 8px; }
+    .footer-note { margin-top: 40px; padding-top: 16px; border-top: 1px solid #E5E7EB; font-size: 12px; color: #9CA3AF; }
+    .back { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 20px; color: #2F6FBF; font-size: 14px; text-decoration: none; }
+    .back:hover { text-decoration: underline; }
+    a { color: #2F6FBF; }
+
+    .card { background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 14px; padding: 18px 20px 20px; }
+    .card h2 { margin-top: 0; }
+    .facts { display: grid; gap: 10px; margin-bottom: 16px; }
+    .fact { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; }
+    .fact dt { min-width: 88px; font-size: 13px; color: #6B7280; }
+    .fact dd { font-size: 15px; color: #1F2937; word-break: break-all; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+    .btn { display: inline-flex; align-items: center; gap: 6px; padding: 9px 18px; border-radius: 999px; background: #2F6FBF; color: #FFFFFF; font-size: 14px; font-weight: 600; text-decoration: none; }
+    .btn:hover { background: #265C9F; }
+    .btn[hidden] { display: none; }
+    .status { margin-top: 12px; font-size: 13px; color: #6B7280; }
+    .status:empty { display: none; }
+
+    .timeline { list-style: none; }
+    .timeline-item { position: relative; padding: 0 0 22px 20px; border-left: 2px solid #E5E7EB; }
+    .timeline-item:last-child { border-left-color: transparent; padding-bottom: 0; }
+    .timeline-item::before { content: ""; position: absolute; left: -6px; top: 7px; width: 10px; height: 10px; border-radius: 50%; background: #2F6FBF; }
+    .timeline-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 6px; }
+    .timeline-version { font-size: 16px; font-weight: 600; color: #111827; }
+    .timeline-date { font-size: 12.5px; color: #6B7280; }
+    .notes { padding-left: 20px; }
+    .notes li { font-size: 14.5px; margin-bottom: 4px; }
+
+    @media (prefers-color-scheme: dark) {
+      body { background: #0B1220; color: #DCE7F5; }
+      h1, h2 { color: #F0F6FF; }
+      .meta, .footer-note, .status { color: #93A9C4; }
+      .intro { color: #C3D2E4; }
+      .footer-note { border-top-color: #22334C; }
+      .back, a { color: #8FC1F5; }
+      .card { background: #111C2E; border-color: #22334C; }
+      .fact dt, .timeline-date { color: #93A9C4; }
+      .fact dd { color: #DCE7F5; }
+      .btn { background: #3A7CC9; color: #FFFFFF; }
+      .btn:hover { background: #2F6FBF; }
+      .timeline-item { border-left-color: #22334C; }
+      .timeline-item:last-child { border-left-color: transparent; }
+      .timeline-item::before { background: #8FC1F5; }
+      .timeline-version { color: #F0F6FF; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <a class="back" href="/">← 返回票夹管家</a>
+    <main id="main">
+      <h1>更新日志</h1>
+      <div class="meta">本页读取站点根目录的 version.json 与 changelog.json，发版时自动更新。</div>
+
+      <section class="card" aria-labelledby="current-version-heading">
+        <h2 id="current-version-heading">当前版本</h2>
+        <dl class="facts">
+          <div class="fact"><dt>版本</dt><dd id="current-version-value">加载中…</dd></div>
+          <div class="fact"><dt>发布日期</dt><dd id="current-date-value">加载中…</dd></div>
+          <div class="fact"><dt>安装包大小</dt><dd id="current-size-value">加载中…</dd></div>
+          <div class="fact"><dt>SHA-256</dt><dd id="current-sha256-value" class="mono">加载中…</dd></div>
+        </dl>
+        <a class="btn" id="apk-link" href="/" rel="noopener" hidden>下载 APK</a>
+        <p class="status" id="version-status" role="status" aria-live="polite">正在加载当前版本…</p>
+      </section>
+
+      <section aria-labelledby="timeline-heading">
+        <h2 id="timeline-heading">版本时间线</h2>
+        <ol class="timeline" id="timeline"></ol>
+        <p class="status" id="timeline-status" role="status" aria-live="polite">正在加载更新日志…</p>
+      </section>
+
+      <noscript><p class="status">更新日志由 JavaScript 读取 version.json 与 changelog.json 后渲染，请启用 JavaScript 后查看。</p></noscript>
+    </main>
+
+    <div class="footer-note">更新日志仅记录已发布版本的变更要点，具体安装包与校验值以 version.json 为准。</div>
+  </div>
+  <script>
+    (function () {
+      var TIMEOUT_MS = 5000;
+      var PROXY = 'https://gh-proxy.com/';
+      var ERROR_TEXT = '暂时无法加载更新日志，请稍后再试';
+
+      function fetchJson(url) {
+        var controller = typeof AbortController === 'function' ? new AbortController() : null;
+        var timer = null;
+        var request = fetch(url, controller ? { cache: 'no-cache', signal: controller.signal } : { cache: 'no-cache' })
+          .then(function (response) {
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            return response.json();
+          });
+        var timeout = new Promise(function (resolve, reject) {
+          timer = setTimeout(function () {
+            if (controller) controller.abort();
+            reject(new Error('timeout'));
+          }, TIMEOUT_MS);
+        });
+        var settle = function (value) {
+          clearTimeout(timer);
+          return value;
+        };
+        return Promise.race([request, timeout]).then(settle, function (error) {
+          clearTimeout(timer);
+          throw error;
+        });
+      }
+
+      function setText(id, text) {
+        var element = document.getElementById(id);
+        if (element) element.textContent = text;
+      }
+
+      function setStatus(id, text) {
+        var element = document.getElementById(id);
+        if (!element) return;
+        element.textContent = text;
+        element.hidden = text === '';
+      }
+
+      function formatSize(sizeBytes) {
+        if (typeof sizeBytes !== 'number' || !isFinite(sizeBytes) || sizeBytes <= 0) return '未提供';
+        return (sizeBytes / 1024 / 1024).toFixed(1) + ' MB';
+      }
+
+      function resetVersionFacts() {
+        setText('current-version-value', '—');
+        setText('current-date-value', '—');
+        setText('current-size-value', '—');
+        setText('current-sha256-value', '—');
+      }
+
+      function loadVersion() {
+        fetchJson('version.json').then(function (data) {
+          setText('current-version-value', data && data.version ? String(data.version) : '—');
+          setText('current-date-value', data && data.releasedAt ? String(data.releasedAt) : '—');
+          setText('current-size-value', formatSize(data ? data.sizeBytes : null));
+          var sha256 = data && typeof data.sha256 === 'string' ? data.sha256.trim() : '';
+          setText('current-sha256-value', sha256 === '' ? '未提供' : sha256);
+
+          var link = document.getElementById('apk-link');
+          if (link && data) {
+            if (typeof data.apkUrl === 'string' && data.apkUrl !== '') {
+              link.href = PROXY + data.apkUrl;
+              link.hidden = false;
+            } else if (typeof data.downloadPage === 'string' && data.downloadPage !== '') {
+              link.href = data.downloadPage;
+              link.hidden = false;
+            }
+          }
+          setStatus('version-status', '');
+        }).catch(function () {
+          resetVersionFacts();
+          setStatus('version-status', ERROR_TEXT);
+        });
+      }
+
+      function renderEntry(entry) {
+        var item = document.createElement('li');
+        item.className = 'timeline-item';
+
+        var head = document.createElement('div');
+        head.className = 'timeline-head';
+
+        var version = document.createElement('span');
+        version.className = 'timeline-version';
+        version.textContent = 'v' + entry.version;
+        head.appendChild(version);
+
+        if (entry.date) {
+          var date = document.createElement('time');
+          date.className = 'timeline-date';
+          date.setAttribute('datetime', String(entry.date));
+          date.textContent = String(entry.date);
+          head.appendChild(date);
+        }
+        item.appendChild(head);
+
+        if (Array.isArray(entry.notes) && entry.notes.length > 0) {
+          var notes = document.createElement('ul');
+          notes.className = 'notes';
+          entry.notes.forEach(function (note) {
+            var line = document.createElement('li');
+            line.textContent = String(note);
+            notes.appendChild(line);
+          });
+          item.appendChild(notes);
+        }
+        return item;
+      }
+
+      function loadChangelog() {
+        fetchJson('changelog.json').then(function (list) {
+          var container = document.getElementById('timeline');
+          var entries = Array.isArray(list) ? list.filter(function (entry) {
+            return entry && typeof entry.version === 'string' && entry.version !== '';
+          }) : [];
+          if (entries.length === 0) {
+            setStatus('timeline-status', '暂无更新记录。');
+            return;
+          }
+          entries.forEach(function (entry) {
+            container.appendChild(renderEntry(entry));
+          });
+          setStatus('timeline-status', '');
+        }).catch(function () {
+          setStatus('timeline-status', ERROR_TEXT);
+        });
+      }
+
+      loadVersion();
+      loadChangelog();
+    })();
+  </script>
+</body>
+</html>
