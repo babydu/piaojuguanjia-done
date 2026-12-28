@@ -46,8 +46,19 @@
   runner:
     cpus: 2
 
+  vscode:
+    - runner:
+        cpus: 2
+      services:
+        - vscode
+      stages:
+        - name: 环境已创建
+          script: echo "development environment created"
+
   issue.comment@npc:
-    - docker:
+    - runner:
+        cpus: 2
+      docker:
         image: cnbcool/default-npc:latest
       stages:
         - name: npc go
@@ -60,7 +71,9 @@
             supportImage: true
 
   pull_request.comment@npc:
-    - docker:
+    - runner:
+        cpus: 2
+      docker:
         image: cnbcool/default-npc:latest
       stages:
         - name: npc go
