@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 const { existsSync, readFileSync } = require("node:fs");
-const { join, resolve } = require("node:path");
+const { join, relative, resolve } = require("node:path");
 const test = require("node:test");
 
 const serverRoot = resolve(__dirname, "..");
@@ -101,10 +101,15 @@ test("Android Release requires an explicit signing key and consistent version me
   const gradle = readFileSync(join(repositoryRoot, "client/android/app/build.gradle"), "utf8");
   const appConfig = readFileSync(join(repositoryRoot, "client/app.config.ts"), "utf8");
   const clientPackage = JSON.parse(readFileSync(join(repositoryRoot, "client/package.json"), "utf8"));
-  const mainActivity = readFileSync(
-    join(repositoryRoot, "client/android/app/src/main/java/com/ticketkeeper/app/MainActivity.kt"),
-    "utf8",
+  const namespace = gradle.match(/^\s*namespace\s+["']([^"']+)["']/m)?.[1];
+  assert.ok(namespace, "build.gradle 缺少 namespace");
+  const mainActivityPath = join(
+    repositoryRoot,
+    "client/android/app/src/main/java",
+    ...namespace.split("."),
+    "MainActivity.kt",
   );
+  const mainActivity = readFileSync(mainActivityPath, "utf8");
   const versionCode = gradle.match(/versionCode\s+(\d+)/)?.[1];
   const versionName = gradle.match(/versionName\s+["']([^"']+)["']/)?.[1];
   assert.ok(versionCode && Number.isInteger(Number(versionCode)) && Number(versionCode) > 0);
@@ -115,6 +120,11 @@ test("Android Release requires an explicit signing key and consistent version me
   assert.match(gradle, /rootProject\.file\(releaseKeystoreFile\)/);
   assert.match(gradle, /throw new GradleException\('Release 构建缺少正式签名配置/);
   assert.match(mainActivity, /window\.addFlags\(WindowManager\.LayoutParams\.FLAG_SECURE\)/);
+  const ciWorkflow = readFileSync(join(repositoryRoot, ".github/workflows/ci.yml"), "utf8");
+  assert.ok(
+    ciWorkflow.includes(relative(repositoryRoot, mainActivityPath)),
+    "CI 的 FLAG_SECURE 检查路径与 Android namespace 不一致",
+  );
   assert.match(
     gradle,
     /tasks\.matching \{ it\.name in \[[^\]]*'assembleRelease'[^\]]*'bundleRelease'[^\]]*\] \}\.configureEach/

@@ -92,7 +92,7 @@ jobs:
         run: pnpm --dir client prepare-native-ocr
 
       - name: Verify secure window flag remains enabled
-        run: grep -F "window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)" client/android/app/src/main/java/com/ticketkeeper/app/MainActivity.kt
+        run: grep -F "window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)" client/android/app/src/main/java/site/foxzzz/piaoju/MainActivity.kt
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
