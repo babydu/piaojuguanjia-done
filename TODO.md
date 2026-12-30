@@ -1,7 +1,7 @@
 # 待办清单
 
-> 最后更新：2026-12-25
-> 依据：2026-12-25 对客户端（Expo/RN + 原生模块）、服务端（Express）、官网与发布链路的代码审阅结论。
+> 最后更新：2026-12-30
+> 依据：2026-12-25 对客户端（Expo/RN + 原生模块）、服务端（Express）、官网与发布链路的代码审阅结论；2026-12-30 核对 CNB Issue #8 反馈并补充门禁项。
 
 ## 已完成
 
@@ -52,6 +52,7 @@
 - [x] **拆分 `screens/backup/index.tsx`**（2026-12-26 完成）：983 → 315 行；先补 `index.test.tsx`（8 条行为用例：初始态、导出原生/浏览器分支、密码过短拦截、导入解密失败、恢复参数、WebDAV 未配置），再抽出 `hooks/useBackupExport.ts`（311 行）、`hooks/useBackupRestore.ts`（454 行），展示层拆为 `components/BackupExportModals.tsx`、`BackupResultModal.tsx`、`RestoreModals.tsx`（原 420 行 `BackupModals.tsx` 删除）。旧 i18n key 108 条无缺失，`screens` 9 套件 / 72 用例全绿。
 - [x] **拆分 `screens/ticket-upload/index.tsx`**（2026-12-26 完成）：890 → 545 行；先补 3 条图片编辑队列测试（进入编辑器、逐张保存推进队列、取消后丢弃剩余并清理草稿图），再抽 `hooks/useTicketImages.ts`（236 行）、`hooks/useTicketSubmit.ts`（147 行），`handleOrganizeWithLlm` 并入 `useTicketOcr`（529 行）。标签/合集/定位因耦合低、拆分只增加 setter 传递，保留在页面。`screens` 75 用例全绿，54 条旧 i18n key 无缺失。
 - [x] **CI 增强 · a11y 静态检查**（2026-12-28 完成）：接入 `eslint-plugin-react-native-a11y`，`no-nested-touchables` 按 error、`has-valid-accessibility-role/state/value/live-region` 与 `has-valid-important-for-accessibility` 按 warning；`has-valid-accessibility-descriptors`、`has-accessibility-hint` 因自定义组件透传误报过多暂不启用（已在配置里注明原因）。实测全仓 lint 零 error 零 warning。
+- [x] **CNB 源仓库门禁**（2026-12-30 完成）：在 `.cnb.yml` 为 `main` 的 `pull_request` 与 `push` 增加同一套校验（冻结安装、版本一致性、客户端 typecheck/lint/test、服务端 typecheck/build/test、`git diff --check`），不再只依赖 GitHub Actions 镜像。
 - [ ] **CI 增强 · E2E**：条件允许时用 Maestro 跑核心链路（拍照 → 识别 → 保存 → 搜索 → 导出）。
 
 ## P2 · 体验优化
@@ -68,6 +69,5 @@
 
 - [ ] 输出 AAB 并走 Play 内部测试轨道。
 - [x] **官网更新日志页**（2026-12-28 完成）：新增 `site/changelog.html` + `site/changelog.json`（1.0.17 / 1.0.14 两条，内容取自 README 与 release-assets，未编造），页面顶部读 `version.json` 展示当前版本/日期/体积/SHA256 并提供加速下载，时间线由 `changelog.json` 渲染，两处加载失败均有提示；首页导航与页脚加入口、sitemap 已更新、已部署上线（`/changelog.html` 200）。`scripts/release.mjs` 升级版本时自动把新条目置顶（同版本覆盖），`--check` 校验日志包含当前版本。
-- [ ] 官网下载区显示当前版本号与 APK SHA256（目前版本号硬编码在 `site/index.html:43` 与下载链接中）。
+- [ ] 官网下载区显示当前版本号与 APK SHA256（目前版本号硬编码在 `site/index.html:43` 与下载链接中；`site/version.json` 已补真实体积与 SHA256）。
 - [ ] 明确 ABI 策略：补 `armeabi-v7a`，或在下载页显著标注「仅支持 arm64-v8a」。
-- [ ] `site/index.html` 的本地改动及时提交，避免线上与仓库不一致。

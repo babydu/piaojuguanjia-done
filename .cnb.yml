@@ -84,3 +84,40 @@
             maxTokens: 64k
             thinkingLevel: medium
             supportImage: true
+
+# main 分支与目标的 PR 都在 CNB 源仓库跑同一套门禁，
+# 避免把质量检查完全依赖镜像上的 GitHub Actions（曾连续红 12 次无人发现）。
+main:
+  runner:
+    cpus: 2
+
+  pull_request:
+    - &verify
+      name: verify
+      docker:
+        image: node:20
+      stages:
+        - name: install dependencies
+          script: |
+            corepack enable
+            corepack prepare pnpm@9.0.0 --activate
+            pnpm install --frozen-lockfile
+        - name: verify release version
+          script: node scripts/release.mjs --check
+        - name: client typecheck
+          script: pnpm --dir client typecheck
+        - name: client lint
+          script: pnpm --dir client lint
+        - name: client tests
+          script: pnpm --dir client test -- --runInBand
+        - name: server typecheck
+          script: pnpm --dir server typecheck
+        - name: server build
+          script: pnpm --dir server build
+        - name: server tests
+          script: pnpm --dir server test
+        - name: check patch whitespace
+          script: git diff --check
+
+  push:
+    - *verify
