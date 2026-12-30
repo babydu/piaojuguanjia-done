@@ -57,7 +57,8 @@
 
 ## P2 · 体验优化
 
-- [ ] 隐私箱支持可选生物识别解锁（当前 `app.config.ts` 的 `blockedPermissions` 显式禁用了 `USE_BIOMETRIC` / `USE_FINGERPRINT`）。
+- [x] **隐私箱支持可选生物识别解锁**（2026-12-30 完成）：`app.config.ts` 移除 `USE_BIOMETRIC` / `USE_FINGERPRINT` 禁用并接入 `expo-local-authentication`（含 Face ID 用途说明），`AndroidManifest.xml` 同步放开权限；新增 `PrivacyBiometricService`（Android 仅接受 Class 3 强生物识别、`disableDeviceFallback: true`，开启前必须完成一次真实验证，开关持久化到 SecureStore 的 `privacy-biometric.v1`）；隐私密码页增加启用/关闭开关，隐私箱（进入自动唤起一次 + 手动按钮）、票据详情、票据编辑、回收站、PDF 导出的隐私验证页均提供生物识别入口，取消/失败/不可用一律不解锁并保留密码兜底。新增服务 7 条、Hook 3 条测试。
+      证据：`client/services/security/PrivacyBiometricService.ts`、`client/hooks/usePrivacyBiometricUnlock.ts`、`client/screens/privacy-password/index.tsx`、`client/screens/privacy-box/index.tsx`。
 - [ ] 从系统分享菜单直接收图；桌面小组件秒拍。
 - [ ] 报销场景导出：CSV / Excel 汇总（日期、金额、商户、标签），按月打包。
 - [ ] WebDAV 定时自动增量备份 + 恢复前 SHA256 校验。

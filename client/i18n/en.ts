@@ -1066,6 +1066,22 @@ export const en: Record<string, string> = {
   '请检查金额和自定义字段': 'Check the amount and custom fields',
   '输入格式不正确': 'Invalid input format',
 
+  // Privacy Box biometric unlock
+  '验证生物识别以解锁隐私箱': 'Verify your biometrics to unlock the Privacy Box',
+  '验证生物识别以启用隐私箱解锁': 'Verify your biometrics to enable Privacy Box unlock',
+  '生物识别不可用，请使用密码解锁': 'Biometrics are unavailable. Unlock with your password.',
+  '生物识别已暂时锁定，请使用密码解锁': 'Biometrics are temporarily locked. Unlock with your password.',
+  '生物识别验证失败，请使用密码解锁': 'Biometric verification failed. Unlock with your password.',
+  '无法进行生物识别验证，请使用密码解锁': 'Could not run biometric verification. Unlock with your password.',
+  '使用生物识别解锁': 'Unlock with biometrics',
+  '启用生物识别解锁': 'Enable biometric unlock',
+  '使用指纹或面容快速解锁隐私箱；密码仍可作为备用方式。': 'Use fingerprint or face to unlock the Privacy Box quickly; your password still works as a fallback.',
+  '当前设备不支持或未录入安全生物识别': 'This device does not support or have secure biometrics enrolled.',
+  '已开启生物识别解锁': 'Biometric unlock enabled',
+  '已关闭生物识别解锁': 'Biometric unlock disabled',
+  '开启生物识别解锁失败': 'Could not enable biometric unlock',
+  '无法关闭生物识别解锁': 'Could not disable biometric unlock',
+
   // PDF export labels
   '未命名票据': 'Untitled ticket',
   '到期日期': 'Expiry date',

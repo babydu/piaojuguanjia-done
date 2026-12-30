@@ -1,6 +1,6 @@
 import { useI18n } from '@/contexts/I18nProvider';
 import React, { useEffect, useMemo, useState } from 'react';
-import { Keyboard, ScrollView, View } from 'react-native';
+import { Keyboard, ScrollView, Switch, View } from 'react-native';
 import { FontAwesome6 } from '@expo/vector-icons';
 import Toast from 'react-native-toast-message';
 import { useTheme } from '@/hooks/useTheme';
@@ -19,6 +19,11 @@ import {
   PRIVACY_PASSWORD_MAX_LENGTH,
   PRIVACY_PASSWORD_MIN_LENGTH,
 } from '@/services/security/PrivacyPasswordService';
+import {
+  disablePrivacyBiometricUnlock,
+  enablePrivacyBiometricUnlock,
+  getPrivacyBiometricState,
+} from '@/services/security/PrivacyBiometricService';
 
 export default function PrivacyPasswordScreen() {
   const { t } = useI18n();
@@ -33,6 +38,9 @@ export default function PrivacyPasswordScreen() {
   const [isLoading, setIsLoading] = useState(false);
   // 首次提交前不打扰用户；提交后改为字段级内联错误。
   const [submitted, setSubmitted] = useState(false);
+  const [biometricSupported, setBiometricSupported] = useState(false);
+  const [biometricEnabled, setBiometricEnabled] = useState(false);
+  const [biometricBusy, setBiometricBusy] = useState(false);
 
   useEffect(() => {
     getPrivacyPasswordStatus()
@@ -41,7 +49,54 @@ export default function PrivacyPasswordScreen() {
         setPasswordHint(status.hint ?? '');
       })
       .catch(() => Toast.show({ type: 'error', text1: t("无法读取隐私箱配置") }));
+    getPrivacyBiometricState()
+      .then((state) => {
+        setBiometricSupported(state.supported);
+        setBiometricEnabled(state.enabled);
+      })
+      .catch(() => {
+        setBiometricSupported(false);
+        setBiometricEnabled(false);
+      });
   }, [t]);
+
+  const handleToggleBiometric = async (nextEnabled: boolean) => {
+    if (biometricBusy) return;
+    setBiometricBusy(true);
+    try {
+      if (!nextEnabled) {
+        try {
+          await disablePrivacyBiometricUnlock();
+          setBiometricEnabled(false);
+          Toast.show({ type: 'success', text1: t("已关闭生物识别解锁") });
+        } catch {
+          Toast.show({ type: 'error', text1: t("无法关闭生物识别解锁") });
+        }
+        return;
+      }
+
+      const result = await enablePrivacyBiometricUnlock({
+        promptMessage: t("验证生物识别以启用隐私箱解锁"),
+        cancelLabel: t("取消"),
+      });
+      if (result.success) {
+        setBiometricEnabled(true);
+        Toast.show({ type: 'success', text1: t("已开启生物识别解锁") });
+        return;
+      }
+      if (result.reason === 'cancelled') return;
+      if (result.reason === 'unavailable') {
+        setBiometricSupported(false);
+        Toast.show({ type: 'info', text1: t("当前设备不支持或未录入安全生物识别") });
+      } else if (result.reason === 'lockout') {
+        Toast.show({ type: 'error', text1: t("生物识别已暂时锁定，请使用密码解锁") });
+      } else {
+        Toast.show({ type: 'error', text1: t("开启生物识别解锁失败") });
+      }
+    } finally {
+      setBiometricBusy(false);
+    }
+  };
 
   const currentPasswordError = submitted && hasPassword && !currentPassword
     ? t("请输入当前密码")
@@ -132,6 +187,26 @@ export default function PrivacyPasswordScreen() {
             {passwordHint.length}/{PRIVACY_PASSWORD_HINT_MAX_LENGTH}
           </ThemedText>
         </View>
+        {hasPassword && (
+          <View style={[styles.biometricCard, { backgroundColor: theme.backgroundTertiary }]}>
+            <View style={styles.biometricInfo}>
+              <ThemedText variant="bodyMedium" color={theme.textPrimary}>
+                {t("启用生物识别解锁")}
+              </ThemedText>
+              <ThemedText variant="small" color={theme.textMuted} style={styles.biometricDesc}>
+                {biometricSupported
+                  ? t("使用指纹或面容快速解锁隐私箱；密码仍可作为备用方式。")
+                  : t("当前设备不支持或未录入安全生物识别")}
+              </ThemedText>
+            </View>
+            <Switch
+              value={biometricEnabled}
+              onValueChange={(value) => { void handleToggleBiometric(value); }}
+              disabled={!biometricSupported || biometricBusy}
+              accessibilityLabel={t("启用生物识别解锁")}
+            />
+          </View>
+        )}
         <Button
           label={hasPassword ? t("保存修改") : t("设置密码")}
           onPress={() => { void handleSubmit(); }}

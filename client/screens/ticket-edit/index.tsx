@@ -26,6 +26,7 @@ import { ThemedText } from '@/components/ThemedText';
 import { useSafeRouter, useSafeSearchParams } from '@/hooks/useSafeRouter';
 import { unifiedStorageService } from '@/services/local-storage/UnifiedStorageService';
 import AppHeader from '@/components/AppHeader';
+import { Button } from '@/components/ui';
 import { DropdownPicker } from '@/components/DropdownPicker';
 import { TicketStructuredFieldsEditor } from '@/components/ticket-fields/TicketStructuredFieldsEditor';
 import { Spacing, BorderRadius } from '@/constants/theme';
@@ -34,6 +35,7 @@ import Toast from 'react-native-toast-message';
 import { createStyles } from './styles';
 import { getPrivacyPasswordStatus, verifyPrivacyPassword } from '@/services/security/PrivacyPasswordService';
 import { isPrivacySessionUnlocked, subscribePrivacySession, unlockPrivacySession } from '@/services/security/PrivacySession';
+import { usePrivacyBiometricUnlock } from '@/hooks/usePrivacyBiometricUnlock';
 import { parseLocalDate } from '@/utils/dateParser';
 import {
   CREDIT_CURRENCY,
@@ -302,6 +304,13 @@ export default function TicketEditScreen() {
     fetchData();
   }, [goBack, params.id, privacyVerified, t]);
 
+  const completePrivacyUnlock = () => {
+    setPrivacyPassword('');
+    setRequiresPrivacyVerification(false);
+    unlockPrivacySession();
+    setPrivacyVerified(true);
+  };
+
   const handleVerifyPrivacy = async () => {
     if (!privacyPassword) {
       Toast.show({ type: 'error', text1: t("请输入隐私箱密码") });
@@ -321,16 +330,15 @@ export default function TicketEditScreen() {
         Toast.show({ type: 'error', text1: t("密码错误") });
         return;
       }
-      setPrivacyPassword('');
-      setRequiresPrivacyVerification(false);
-      unlockPrivacySession();
-      setPrivacyVerified(true);
+      completePrivacyUnlock();
     } catch {
       Toast.show({ type: 'error', text1: t("无法验证隐私箱密码") });
     } finally {
       setIsPrivacyVerifying(false);
     }
   };
+
+  const { biometricAvailable, biometricAuthenticating, unlockWithBiometrics } = usePrivacyBiometricUnlock(completePrivacyUnlock);
 
   // 监听数据变化
   useEffect(() => {
@@ -535,6 +543,18 @@ export default function TicketEditScreen() {
           >
             {isPrivacyVerifying ? <ActivityIndicator color={theme.onAccent} /> : <ThemedText variant="bodyMedium" color={theme.onAccent}>{t("验证")}</ThemedText>}
           </TouchableOpacity>
+          {biometricAvailable ? (
+            <Button
+              label={t("使用生物识别解锁")}
+              icon="fingerprint"
+              variant="secondary"
+              onPress={() => { void unlockWithBiometrics(); }}
+              loading={biometricAuthenticating}
+              disabled={isPrivacyVerifying}
+              fullWidth
+              style={{ marginTop: Spacing.md }}
+            />
+          ) : null}
         </View>
       </Screen>
     );

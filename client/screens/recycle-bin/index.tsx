@@ -17,6 +17,7 @@ import { IconSize, Spacing } from '@/constants/theme';
 import { localTicketService, type LocalTicket } from '@/services/local-storage';
 import { isPrivacySessionUnlocked, subscribePrivacySession, unlockPrivacySession } from '@/services/security/PrivacySession';
 import { verifyPrivacyPassword } from '@/services/security/PrivacyPasswordService';
+import { usePrivacyBiometricUnlock } from '@/hooks/usePrivacyBiometricUnlock';
 import { PressableScale, MotionModal } from '@/components/Motion';
 import { Button, ConfirmDialog, EmptyState, TextField, TicketListSkeleton } from '@/components/ui';
 import { createStyles } from './styles';
@@ -91,9 +92,17 @@ export default function RecycleBinScreen() {
     setPendingDelete(item);
   };
 
-  const handlePrivacyVerified = async () => {
+  const finishPrivacyUnlock = async () => {
     const pending = pendingPrivacyAction;
-    if (!pending || !privacyPassword) {
+    unlockPrivacySession();
+    setPendingPrivacyAction(null);
+    setPrivacyPassword('');
+    if (pending?.type === 'restore') await performRestore(pending.item);
+    else if (pending) setPendingDelete(pending.item);
+  };
+
+  const handlePrivacyVerified = async () => {
+    if (!pendingPrivacyAction || !privacyPassword) {
       Toast.show({ type: 'error', text1: t("请输入密码") });
       return;
     }
@@ -103,17 +112,15 @@ export default function RecycleBinScreen() {
         Toast.show({ type: 'error', text1: t("密码错误") });
         return;
       }
-      unlockPrivacySession();
-      setPendingPrivacyAction(null);
-      setPrivacyPassword('');
-      if (pending.type === 'restore') await performRestore(pending.item);
-      else setPendingDelete(pending.item);
+      await finishPrivacyUnlock();
     } catch {
       Toast.show({ type: 'error', text1: t("无法验证隐私箱密码") });
     } finally {
       setVerifyingPrivacy(false);
     }
   };
+
+  const { biometricAvailable, biometricAuthenticating, unlockWithBiometrics } = usePrivacyBiometricUnlock(finishPrivacyUnlock);
 
   const confirmPermanentDelete = async () => {
     const item = pendingDelete;
@@ -278,6 +285,17 @@ export default function RecycleBinScreen() {
           editable={!verifyingPrivacy}
           onSubmitEditing={() => { void handlePrivacyVerified(); }}
         />
+        {biometricAvailable ? (
+          <Button
+            label={t("使用生物识别解锁")}
+            icon="fingerprint"
+            variant="secondary"
+            onPress={() => { void unlockWithBiometrics(); }}
+            loading={biometricAuthenticating}
+            disabled={verifyingPrivacy}
+            fullWidth
+          />
+        ) : null}
         <View style={styles.unlockActions}>
           <Button
             label={t("取消")}

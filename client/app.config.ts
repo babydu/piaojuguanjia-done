@@ -37,8 +37,6 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.WRITE_EXTERNAL_STORAGE",
         "android.permission.MODIFY_AUDIO_SETTINGS",
-        "android.permission.USE_BIOMETRIC",
-        "android.permission.USE_FINGERPRINT",
         "com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE"
       ]
     },
@@ -72,6 +70,12 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         }
       ],
       "./plugins/withAndroidMlKitOcr",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "允许票夹管家使用 Face ID 解锁隐私箱。"
+        }
+      ],
       "expo-secure-store"
     ],
     "experiments": {

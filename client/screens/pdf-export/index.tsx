@@ -16,6 +16,7 @@ import { PressableScale } from '@/components/Motion';
 import { unifiedStorageService, type LocalImage, type LocalTicket } from '@/services/local-storage';
 import { getPrivacySessionDeadline, getPrivacySessionGeneration, subscribePrivacySession, unlockPrivacySession } from '@/services/security/PrivacySession';
 import { verifyPrivacyPassword } from '@/services/security/PrivacyPasswordService';
+import { usePrivacyBiometricUnlock } from '@/hooks/usePrivacyBiometricUnlock';
 import { parsePdfTicketIds } from '@/services/export/PdfExportService';
 import { ExportSession, exportSnapshots, type ExportSnapshot } from '@/services/export/ExportSession';
 import { defaultExportOptions, ExportRevision, groupsFromTickets, moveItem, selectedImages, WATERMARK_GAP, type ExportGroup, type ExportOptions } from '@/services/export/exportModel';
@@ -323,6 +324,21 @@ export default function PdfExportScreen() {
     } catch { setMessage(t('验证失败，请稍后重试')); }
     finally { busyRef.current = false; if (mounted.current) setBusy(false); }
   };
+  const handleBiometricUnlocked = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true; setBusy(true);
+    const generation = getPrivacySessionGeneration();
+    try {
+      if (!mounted.current || AppState.currentState !== 'active' || generation !== getPrivacySessionGeneration()) return;
+      unlockPrivacySession(); setPassword('');
+      busyRef.current = false;
+      await load();
+    } finally {
+      busyRef.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  };
+  const { biometricAvailable, biometricAuthenticating, unlockWithBiometrics } = usePrivacyBiometricUnlock(handleBiometricUnlocked);
   const button = (label: string, action: () => void, disabled = false, selected = false) => (
     <PressableScale accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: disabled || busy, selected }} disabled={disabled || busy} onPress={action} style={[styles.control, selected && styles.layoutSelected, (disabled || busy) && styles.exportButtonDisabled]}>
       <ThemedText style={{ color: selected ? theme.accent : theme.textPrimary }}>{label}</ThemedText>
@@ -384,6 +400,7 @@ export default function PdfExportScreen() {
           <ThemedText style={styles.sectionTitle}>{t('解锁后需重新预览及确认，不会自动外发')}</ThemedText>
           <TextInput secureTextEntry value={password} onChangeText={setPassword} editable={!busy} maxLength={128} autoCorrect={false} accessibilityLabel={t('隐私箱密码')} style={styles.input} />
           {button(t('解锁'), () => { void unlock(); }, !password)}
+          {biometricAvailable ? button(t('使用生物识别解锁'), () => { void unlockWithBiometrics(); }, busy || biometricAuthenticating) : null}
         </View> : !tickets.length && !busy ? button(t('重新读取选择'), () => { void load(); }) : <ThemedText style={styles.sectionTitle}>{t('图片选择与顺序')}</ThemedText>}
         <ThemedText style={styles.sectionHint}>{t('仅加载可见且已选图片的缩略图；缺失时留空，原图仅在生成实际预览后读取。')}</ThemedText>
         {residual !== 0 && <ThemedText accessibilityLiveRegion="polite" style={styles.error}>{t('未能确认清理的目标数量：{count}，请检查系统文件位置。', { count: residual < 0 ? '?' : residual })}</ThemedText>}

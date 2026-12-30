@@ -51,6 +51,10 @@ export const createStyles = (theme: Theme) => {
       flex: 1,
     },
 
+    biometricButton: {
+      marginTop: Spacing.md,
+    },
+
     // 票据列表
     scrollContent: {
       flexGrow: 1,

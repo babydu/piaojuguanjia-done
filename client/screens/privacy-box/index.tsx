@@ -1,5 +1,5 @@
 import { useI18n } from '@/contexts/I18nProvider';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, FlatList, Image, View } from 'react-native';
 import { FontAwesome6 } from '@expo/vector-icons';
 import Toast from 'react-native-toast-message';
@@ -14,6 +14,7 @@ import { IconSize, Spacing } from '@/constants/theme';
 import { LocalTicket, unifiedStorageService } from '@/services/local-storage';
 import { getPrivacyPasswordStatus, verifyPrivacyPassword } from '@/services/security/PrivacyPasswordService';
 import { isPrivacySessionUnlocked, lockPrivacySession, subscribePrivacySession, unlockPrivacySession } from '@/services/security/PrivacySession';
+import { usePrivacyBiometricUnlock } from '@/hooks/usePrivacyBiometricUnlock';
 import { localTicketService } from '@/services/local-storage/LocalTicketService';
 import { createStyles } from './styles';
 
@@ -135,6 +136,20 @@ export default function PrivacyBoxScreen() {
     }
   };
 
+  const { biometricAvailable, biometricAuthenticating, unlockWithBiometrics } = usePrivacyBiometricUnlock(() => {
+    unlockPrivacySession();
+    setIsUnlocked(true);
+    void loadPrivateTickets();
+  });
+  const biometricAutoPromptedRef = useRef(false);
+
+  // 已开启生物识别时进入锁定页自动唤起一次，取消后仍可手动点击按钮或输入密码。
+  useEffect(() => {
+    if (hasPassword !== true || isUnlocked || !biometricAvailable || biometricAutoPromptedRef.current) return;
+    biometricAutoPromptedRef.current = true;
+    void unlockWithBiometrics();
+  }, [hasPassword, isUnlocked, biometricAvailable, unlockWithBiometrics]);
+
   const screenProps = {
     backgroundColor: theme.backgroundRoot,
     statusBarStyle: (isDark ? 'light' : 'dark') as 'light' | 'dark',
@@ -220,6 +235,19 @@ export default function PrivacyBoxScreen() {
             size="lg"
             fullWidth
           />
+          {biometricAvailable ? (
+            <Button
+              label={t("使用生物识别解锁")}
+              icon="fingerprint"
+              variant="secondary"
+              onPress={() => { void unlockWithBiometrics(); }}
+              loading={biometricAuthenticating}
+              disabled={verifying}
+              size="lg"
+              fullWidth
+              style={styles.biometricButton}
+            />
+          ) : null}
         </View>
       </Screen>
     );

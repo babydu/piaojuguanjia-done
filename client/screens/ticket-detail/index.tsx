@@ -25,11 +25,13 @@ import { ThemedText } from '@/components/ThemedText';
 import { ThemedView } from '@/components/ThemedView';
 import { useSafeRouter, useSafeSearchParams } from '@/hooks/useSafeRouter';
 import AppHeader from '@/components/AppHeader';
+import { Button } from '@/components/ui';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import Toast from 'react-native-toast-message';
 import { unifiedStorageService, LocalTicket } from '@/services/local-storage';
 import { getPrivacyPasswordStatus, verifyPrivacyPassword } from '@/services/security/PrivacyPasswordService';
 import { isPrivacySessionUnlocked, subscribePrivacySession, unlockPrivacySession } from '@/services/security/PrivacySession';
+import { usePrivacyBiometricUnlock } from '@/hooks/usePrivacyBiometricUnlock';
 import { createStyles } from './styles';
 import { parseLocalDate } from '@/utils/dateParser';
 import { TicketStructuredFieldsView } from '@/components/ticket-fields/TicketStructuredFieldsView';
@@ -365,6 +367,13 @@ export default function TicketDetailScreen() {
     };
   }, [params.id, privacyUnlocked]));
 
+  const completePrivacyUnlock = () => {
+    unlockPrivacySession();
+    setPrivacyUnlocked(true);
+    setNeedPrivacyVerify(false);
+    setPrivacyPassword('');
+  };
+
   // 验证隐私密码
   const handleVerifyPrivacy = async () => {
     if (!privacyPassword) {
@@ -381,10 +390,7 @@ export default function TicketDetailScreen() {
         return;
       }
       if (await verifyPrivacyPassword(privacyPassword)) {
-        unlockPrivacySession();
-        setPrivacyUnlocked(true);
-        setNeedPrivacyVerify(false);
-        setPrivacyPassword('');
+        completePrivacyUnlock();
         Toast.show({ type: 'success', text1: t("验证成功") });
       } else {
         setPasswordHint(status.hint);
@@ -396,6 +402,11 @@ export default function TicketDetailScreen() {
       setVerifying(false);
     }
   };
+
+  const { biometricAvailable, biometricAuthenticating, unlockWithBiometrics } = usePrivacyBiometricUnlock(() => {
+    completePrivacyUnlock();
+    Toast.show({ type: 'success', text1: t("验证成功") });
+  });
 
   const handleDeleteConfirm = async () => {
     if (!ticket || isDeleting) return;
@@ -557,6 +568,19 @@ export default function TicketDetailScreen() {
               <ThemedText style={styles.privacyButtonText}>{t("验证")}</ThemedText>
             )}
           </TouchableOpacity>
+
+          {biometricAvailable ? (
+            <Button
+              label={t("使用生物识别解锁")}
+              icon="fingerprint"
+              variant="secondary"
+              onPress={() => { void unlockWithBiometrics(); }}
+              loading={biometricAuthenticating}
+              disabled={verifying}
+              fullWidth
+              style={{ marginTop: Spacing.md }}
+            />
+          ) : null}
 
         <TouchableOpacity
           style={styles.forgotButton}
