@@ -88,12 +88,11 @@
 # main 分支与目标的 PR 都在 CNB 源仓库跑同一套门禁，
 # 避免把质量检查完全依赖镜像上的 GitHub Actions（曾连续红 12 次无人发现）。
 main:
-  runner:
-    cpus: 2
-
   pull_request:
     - &verify
       name: verify
+      runner:
+        cpus: 2
       docker:
         image: node:20
       stages:
