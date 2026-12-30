@@ -75,25 +75,7 @@ export class SqliteTicketIndexStore {
     if (!this.databasePromise) {
       const pending = openDatabaseAsync(DATABASE_FILE, undefined, this.databaseDirectory).then(async database => {
         try {
-          await database.execAsync(`
-            CREATE TABLE IF NOT EXISTS ticket_index (
-              id TEXT PRIMARY KEY NOT NULL,
-              position INTEGER NOT NULL,
-              payload TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS ticket_index_position
-              ON ticket_index(position);
-            CREATE TABLE IF NOT EXISTS index_meta (
-              key TEXT PRIMARY KEY NOT NULL,
-              value TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS ticket_search (
-              id TEXT PRIMARY KEY NOT NULL,
-              updated_at TEXT NOT NULL,
-              definitions_hash TEXT NOT NULL,
-              text TEXT NOT NULL
-            );
-          `);
+          await this.ensureSchema(database);
           return database;
         } catch (error) {
           await database.closeAsync().catch(() => undefined);
@@ -106,6 +88,74 @@ export class SqliteTicketIndexStore {
       });
     }
     return this.databasePromise;
+  }
+
+  /**
+   * 建表语句保持幂等，供首次启动与重建共用。
+   * JSON 索引始终是权威数据源，影子库任何时候都可以整库丢弃重建。
+   */
+  private static async applySchema(database: SQLiteDatabase): Promise<void> {
+    await database.execAsync(`
+      CREATE TABLE IF NOT EXISTS ticket_index (
+        id TEXT PRIMARY KEY NOT NULL,
+        position INTEGER NOT NULL,
+        payload TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS ticket_index_position
+        ON ticket_index(position);
+      CREATE TABLE IF NOT EXISTS index_meta (
+        key TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS ticket_search (
+        id TEXT PRIMARY KEY NOT NULL,
+        updated_at TEXT NOT NULL,
+        definitions_hash TEXT NOT NULL,
+        text TEXT NOT NULL
+      );
+    `);
+  }
+
+  private static async dropSchema(database: SQLiteDatabase): Promise<void> {
+    await database.runAsync('DROP TABLE IF EXISTS ticket_index');
+    await database.runAsync('DROP TABLE IF EXISTS ticket_search');
+    await database.runAsync('DROP TABLE IF EXISTS index_meta');
+  }
+
+  /**
+   * 结构版本检查：`PRAGMA user_version` 记录当前结构版本。
+   * - 旧版本（含此前未写入版本号的库）：补建表并标记为当前版本，数据原样保留；
+   * - 更高版本（用户降级安装）：影子库可直接丢弃重建，等待下一次索引同步回填。
+   */
+  private async ensureSchema(database: SQLiteDatabase): Promise<void> {
+    const current = await SqliteTicketIndexStore.readVersion(database);
+    if (current > SCHEMA_VERSION) {
+      await SqliteTicketIndexStore.dropSchema(database);
+    }
+    await SqliteTicketIndexStore.applySchema(database);
+    if (current !== SCHEMA_VERSION) {
+      await SqliteTicketIndexStore.writeVersion(database, SCHEMA_VERSION);
+    }
+  }
+
+  private static async readVersion(database: SQLiteDatabase): Promise<number> {
+    const rows = await database.getAllAsync<{ user_version?: number }>('PRAGMA user_version');
+    const value = rows[0]?.user_version;
+    return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  }
+
+  private static async writeVersion(database: SQLiteDatabase, version: number): Promise<void> {
+    await database.runAsync(`PRAGMA user_version = ${version}`);
+  }
+
+  /** 重建开关：清空影子索引并按当前结构重建，供索引损坏或结构升级失败时手动调用。 */
+  rebuildSchema(): Promise<void> {
+    return this.enqueue(async () => {
+      const database = await this.getDatabase();
+      await SqliteTicketIndexStore.dropSchema(database);
+      await SqliteTicketIndexStore.applySchema(database);
+      await SqliteTicketIndexStore.writeVersion(database, SCHEMA_VERSION);
+    });
   }
 
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {

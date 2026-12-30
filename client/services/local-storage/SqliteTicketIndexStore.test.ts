@@ -3,7 +3,7 @@ import type { TicketIndex, TicketIndexItem } from './types';
 
 jest.mock('expo-sqlite');
 
-const { mockSqliteControls } = jest.requireMock('expo-sqlite') as typeof import('../../__mocks__/expo-sqlite');
+const { mockSqliteControls, openDatabaseAsync } = jest.requireMock('expo-sqlite') as typeof import('../../__mocks__/expo-sqlite');
 
 const createItem = (id: string, overrides: Partial<TicketIndexItem> = {}): TicketIndexItem => ({
   id,
@@ -244,6 +244,68 @@ describe('SqliteTicketIndexStore 搜索文本', () => {
     await store.clearSearchTexts();
     expect(await store.searchIds('invoice')).toEqual([]);
     expect((await store.getSearchRows()).size).toBe(0);
+    await store.close();
+  });
+
+  it('新库初始化时写入结构版本号', async () => {
+    const store = new SqliteTicketIndexStore('file:///docs/TicketManager');
+    await store.replaceAll(createIndex([createItem('a')]));
+    const database = await openDatabaseAsync('ticket-index.sqlite', undefined, 'file:///docs/TicketManager');
+    const rows = await database.getAllAsync<{ user_version: number }>('PRAGMA user_version');
+
+    expect(rows[0]?.user_version).toBe(2);
+    await store.close();
+  });
+
+  it('无版本号的旧库升级后保留原有数据并补写版本号', async () => {
+    const legacy = await openDatabaseAsync('ticket-index.sqlite', undefined, 'file:///docs/TicketManager');
+    await legacy.runAsync('INSERT INTO ticket_index (id, position, payload) VALUES (?, ?, ?)', [
+      'legacy',
+      0,
+      JSON.stringify(createItem('legacy')),
+    ]);
+
+    const store = new SqliteTicketIndexStore('file:///docs/TicketManager');
+    const restored = await store.getAll();
+    const database = await openDatabaseAsync('ticket-index.sqlite', undefined, 'file:///docs/TicketManager');
+    const rows = await database.getAllAsync<{ user_version: number }>('PRAGMA user_version');
+
+    expect(restored.tickets.map(item => item.id)).toEqual(['legacy']);
+    expect(rows[0]?.user_version).toBe(2);
+    await store.close();
+  });
+
+  it('结构版本高于当前版本时丢弃影子库并重建', async () => {
+    const newer = await openDatabaseAsync('ticket-index.sqlite', undefined, 'file:///docs/TicketManager');
+    await newer.runAsync('INSERT INTO ticket_index (id, position, payload) VALUES (?, ?, ?)', [
+      'ghost',
+      0,
+      JSON.stringify(createItem('ghost')),
+    ]);
+    await newer.runAsync('PRAGMA user_version = 99');
+
+    const store = new SqliteTicketIndexStore('file:///docs/TicketManager');
+    const restored = await store.getAll();
+    const database = await openDatabaseAsync('ticket-index.sqlite', undefined, 'file:///docs/TicketManager');
+    const rows = await database.getAllAsync<{ user_version: number }>('PRAGMA user_version');
+
+    expect(restored.tickets).toEqual([]);
+    expect(rows[0]?.user_version).toBe(2);
+    await store.close();
+  });
+
+  it('rebuildSchema 清空影子索引与搜索文本并保持结构版本', async () => {
+    const store = new SqliteTicketIndexStore('file:///docs/TicketManager');
+    await store.replaceAll(createIndex([createItem('a')]));
+    await store.upsertSearchTexts([createSearchEntry('a', 'invoice 一')]);
+
+    await store.rebuildSchema();
+    const database = await openDatabaseAsync('ticket-index.sqlite', undefined, 'file:///docs/TicketManager');
+    const rows = await database.getAllAsync<{ user_version: number }>('PRAGMA user_version');
+
+    expect((await store.getAll()).tickets).toEqual([]);
+    expect(await store.getSearchRows()).toEqual(new Map());
+    expect(rows[0]?.user_version).toBe(2);
     await store.close();
   });
 });

@@ -43,6 +43,7 @@ class MockDatabase {
   readonly rows = new Map<string, { position: number; payload: string }>();
   readonly meta = new Map<string, string>();
   readonly searchRows = new Map<string, MockSearchRow>();
+  userVersion = 0;
   closed = false;
 
   async execAsync(): Promise<void> {
@@ -57,6 +58,23 @@ class MockDatabase {
     if (failNextWrite) {
       failNextWrite = false;
       throw new Error('simulated SQLite write failure');
+    }
+    if (source.startsWith('PRAGMA user_version')) {
+      const value = Number(source.split('=')[1]);
+      this.userVersion = Number.isFinite(value) ? value : 0;
+      return;
+    }
+    if (source === 'DROP TABLE IF EXISTS ticket_index') {
+      this.rows.clear();
+      return;
+    }
+    if (source === 'DROP TABLE IF EXISTS ticket_search') {
+      this.searchRows.clear();
+      return;
+    }
+    if (source === 'DROP TABLE IF EXISTS index_meta') {
+      this.meta.clear();
+      return;
     }
     if (source === 'DELETE FROM ticket_index') {
       this.rows.clear();
@@ -103,6 +121,9 @@ class MockDatabase {
 
   async getAllAsync<T>(source: string, parameters: (string | number)[] = []): Promise<T[]> {
     if (this.closed) throw new Error('database is closed');
+    if (source.startsWith('PRAGMA user_version')) {
+      return [{ user_version: this.userVersion } as T];
+    }
     if (source.startsWith('SELECT id, position, payload')) {
       return [...this.rows.entries()].map(([id, row]) => ({ id, ...row }) as T);
     }
@@ -175,6 +196,7 @@ export const openDatabaseAsync = jest.fn(async (
       for (const [key, value] of database.rows) reopened.rows.set(key, value);
       for (const [key, value] of database.meta) reopened.meta.set(key, value);
       for (const [key, value] of database.searchRows) reopened.searchRows.set(key, value);
+      reopened.userVersion = database.userVersion;
     }
     database = reopened;
     databases.set(databasePath, database);

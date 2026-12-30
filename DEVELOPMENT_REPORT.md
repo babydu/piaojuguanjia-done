@@ -1,7 +1,7 @@
 # 票夹管家（TicketKeeper）开发报告
 
 > 版本：1.0.17（`versionCode 18`，应用标识 `site.foxzzz.piaoju`）
-> 报告日期：2026-12-27（品牌/包名统一、千行模块拆分、搜索持久化与发布工具化批次）
+> 报告日期：2026-12-30（Issue #8 核查：CI 路径修复确认、schema/a11y 变更合入、CNB 源仓门禁）
 > 仓库状态：`main`，与 `origin/main` 同步（最新提交见 `git log`）
 
 本文档基于对仓库全量代码的只读审查、验证基线实测与产物盘点编写，面向 GitHub 公开后接续开发维护的开发者。所有事实均来自对代码与配置的核实，凡属推测之处已显式标注。
@@ -77,8 +77,9 @@
 | 2026-12-26 | 模块拆分批次 | `BackupStreamService` 1082→860（抽出 binary/zipFormat/streamCrypto）、`LocalTicketStorageBase` 1099→1056 并抽出索引/媒体/恢复元数据模块、`ticketCrudOperations` 739→497（+thumbnail/trash 两层）；`screens/backup` 983→315（先补 8 条测试）、`screens/ticket-upload` 890→545（先补 3 条图片队列测试）；行为与 i18n 文案零变化 |
 | 2026-12-26 | 搜索持久化预筛 | SQLite 影子库 schema v2，新增 `ticket_search(id, updated_at, definitions_hash, text)`；搜索先 LIKE 预筛，新鲜且未命中的票据零文件读取，首次搜索按旧路径回填；私密票据永不写入；`services` 443 用例通过 |
 | 2026-12-27 | 发布工具化 | 官网 `version.json` 上线；`updateCheck.ts` 启动静默检查（5s 超时、6h 缓存、versionCode 判重）、设置「关于」条件提示；`scripts/release.mjs` 一条命令改 7 处版本并生成清单，`--check` 接入 CI；Jest 62 套件 / 556 用例 |
+| 2026-12-30 | Issue #8 核查 | 确认 PR #9 已修复包名迁移后的 CI 路径（GitHub Actions 在 `7c94906` 转绿）；将 `PRAGMA user_version` / a11y 分支变基到 main 并合入；`version.json` 补真实体积与 SHA256；`.cnb.yml` 增加 main push / PR 门禁；TODO 与代码状态重新对齐 |
 
-工作区同步状态：上述批次均已提交并推送至 `origin/main`，`node scripts/release.mjs --check` 通过。
+工作区同步状态：上述批次均已提交并推送至 CNB `origin/main`（由 CNB 自动同步 GitHub 镜像），`node scripts/release.mjs --check` 通过。2026-12-30 的 Issue #8 修复批次已写入分支并走 PR 合入。
 
 ---
 
