@@ -32,7 +32,7 @@
 <meta name="twitter:description" content="拍照即存档，数据只留在设备里。Android APK 免费下载。" />
 <meta name="twitter:image" content="https://piaoju.foxzzz.site/assets/og.jpg" />
 
-<script type="application/ld+json">
+<script type="application/ld+json" id="software-schema">
 {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
@@ -536,6 +536,8 @@
   .download-actions .btn { min-width: 210px; }
   .download-meta { margin: 20px 0 0; color: var(--muted); font-size: 13px; }
   .download-meta a { font-weight: 550; }
+  p.download-sha { margin: 10px auto 0; max-width: 36em; color: var(--muted); font-size: 12px; word-break: break-all; }
+  .download-sha code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; color: var(--ink-2); }
   .install-note {
     margin: 26px auto 0;
     max-width: 520px;
@@ -769,7 +771,7 @@
           拍照即存档。票夹管家在设备本地完成图片整理、离线 OCR、标签与合集管理、相关度搜索、加密备份和 A4 PDF 导出。没有账号体系，也不依赖项目自有云端，票据数据默认只留在你的设备里。
         </p>
         <div class="actions">
-          <a class="btn btn-primary" href="https://gh-proxy.com/https://github.com/babydu/piaojuguanjia-done/releases/download/v1.0.17/piaojuguanjia-v1.0.17-release.apk" rel="noopener">
+          <a class="btn btn-primary" href="https://gh-proxy.com/https://github.com/babydu/piaojuguanjia-done/releases/download/v1.0.17/piaojuguanjia-v1.0.17-release.apk" rel="noopener" data-download="proxy">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M5 19h14"/></svg>
             下载 Android APK
           </a>
@@ -781,7 +783,7 @@
           <li>加密备份</li>
           <li>简体 / 繁体 / English</li>
         </ul>
-        <p class="hero-meta">v1.0.17 · Android 7.0+ · arm64-v8a · 约 50.6 MB</p>
+        <p class="hero-meta"><span data-download-version>v1.0.17</span> · Android 7.0+ · arm64-v8a · <span data-download-size>约 50.6 MB</span></p>
       </div>
 
       <div class="hero-visual" aria-hidden="true">
@@ -1066,16 +1068,17 @@
         <h2>现在开始，整理你的票据</h2>
         <p>下载 Android 安装包，拍照导入第一张票据。数据留在本地，随时可导出、可备份。</p>
         <div class="download-actions">
-          <a class="btn btn-primary" href="https://gh-proxy.com/https://github.com/babydu/piaojuguanjia-done/releases/download/v1.0.17/piaojuguanjia-v1.0.17-release.apk" rel="noopener">
+          <a class="btn btn-primary" href="https://gh-proxy.com/https://github.com/babydu/piaojuguanjia-done/releases/download/v1.0.17/piaojuguanjia-v1.0.17-release.apk" rel="noopener" data-download="proxy">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M5 19h14"/></svg>
-            加速下载 APK · v1.0.17
+            <span class="btn-label">加速下载 APK · <span data-download-version>v1.0.17</span></span>
           </a>
-          <a class="btn btn-ghost" href="https://github.com/babydu/piaojuguanjia-done/releases/download/v1.0.17/piaojuguanjia-v1.0.17-release.apk" rel="noopener">
+          <a class="btn btn-ghost" href="https://github.com/babydu/piaojuguanjia-done/releases/download/v1.0.17/piaojuguanjia-v1.0.17-release.apk" rel="noopener" data-download="direct">
             GitHub 原站下载
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
           </a>
         </div>
-        <p class="download-meta">Android 7.0+ · arm64-v8a · 约 50.6 MB · <a href="https://github.com/babydu/piaojuguanjia-done/releases" rel="noopener">版本历史</a></p>
+        <p class="download-meta">Android 7.0+ · arm64-v8a · <span data-download-size>约 50.6 MB</span> · <a href="https://github.com/babydu/piaojuguanjia-done/releases" rel="noopener">版本历史</a></p>
+        <p class="download-sha">SHA256：<code data-download-sha>—</code></p>
         <div class="install-note">
           安装提示：首次安装需在系统设置中允许“安装未知来源应用”。APK 使用正式签名，升级安装不会清除已有票据；重要数据建议先做一次加密备份。加速下载使用第三方 GitHub 代理，若不可用请改用 GitHub 原站。
         </div>
@@ -1152,6 +1155,59 @@
       syncTheme();
     });
     syncTheme();
+
+    // 下载区：读取站点根目录的 version.json，渲染版本、体积、下载地址与 SHA256。
+    // 静态 HTML 中保留当前值作为无 JS 回退，脚本加载成功后用最新 manifest 覆盖。
+    var formatDownloadSize = function (bytes) {
+      if (typeof bytes !== 'number' || !isFinite(bytes) || bytes <= 0) return '';
+      return '约 ' + (bytes / 1024 / 1024).toFixed(1) + ' MB';
+    };
+    var applyDownloadVersion = function (info) {
+      if (!info || typeof info.version !== 'string' || typeof info.apkUrl !== 'string' || !info.apkUrl) return;
+      var versionLabel = 'v' + info.version;
+      Array.prototype.forEach.call(document.querySelectorAll('[data-download-version]'), function (el) {
+        el.textContent = versionLabel;
+      });
+      var sizeLabel = formatDownloadSize(info.sizeBytes);
+      if (sizeLabel) {
+        Array.prototype.forEach.call(document.querySelectorAll('[data-download-size]'), function (el) {
+          el.textContent = sizeLabel;
+        });
+      }
+      Array.prototype.forEach.call(document.querySelectorAll('[data-download]'), function (el) {
+        var kind = el.getAttribute('data-download');
+        el.setAttribute('href', kind === 'proxy' ? 'https://gh-proxy.com/' + info.apkUrl : info.apkUrl);
+      });
+      var sha256 = typeof info.sha256 === 'string' ? info.sha256.trim() : '';
+      Array.prototype.forEach.call(document.querySelectorAll('[data-download-sha]'), function (el) {
+        el.textContent = sha256 || '—';
+        if (sha256) el.setAttribute('title', 'SHA-256: ' + sha256);
+      });
+      var schema = document.getElementById('software-schema');
+      if (schema) {
+        try {
+          var data = JSON.parse(schema.textContent);
+          data.softwareVersion = info.version;
+          data.downloadUrl = info.apkUrl;
+          schema.textContent = JSON.stringify(data);
+        } catch (e) {}
+      }
+    };
+    if (window.fetch) {
+      var versionController = 'AbortController' in window ? new AbortController() : null;
+      var versionTimer = setTimeout(function () {
+        if (versionController) versionController.abort();
+      }, 5000);
+      fetch('version.json', {
+        cache: 'no-store',
+        signal: versionController ? versionController.signal : undefined
+      }).then(function (response) {
+        if (!response.ok) throw new Error('version.json ' + response.status);
+        return response.json();
+      }).then(applyDownloadVersion).catch(function () {}).then(function () {
+        clearTimeout(versionTimer);
+      });
+    }
 
     // 反馈表单：以 JSON 提交到站点同源的 PHP 接口。
     var form = document.getElementById('feedback-form');

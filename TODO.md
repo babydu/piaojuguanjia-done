@@ -69,5 +69,5 @@
 
 - [ ] 输出 AAB 并走 Play 内部测试轨道。
 - [x] **官网更新日志页**（2026-12-28 完成）：新增 `site/changelog.html` + `site/changelog.json`（1.0.17 / 1.0.14 两条，内容取自 README 与 release-assets，未编造），页面顶部读 `version.json` 展示当前版本/日期/体积/SHA256 并提供加速下载，时间线由 `changelog.json` 渲染，两处加载失败均有提示；首页导航与页脚加入口、sitemap 已更新、已部署上线（`/changelog.html` 200）。`scripts/release.mjs` 升级版本时自动把新条目置顶（同版本覆盖），`--check` 校验日志包含当前版本。
-- [ ] 官网下载区显示当前版本号与 APK SHA256（目前版本号硬编码在 `site/index.html:43` 与下载链接中；`site/version.json` 已补真实体积与 SHA256）。
+- [x] **官网下载区读取 `version.json` 渲染**（2026-12-30 完成）：首页 hero 与下载区通过 `data-download-*` 钩子读取 `version.json`，动态渲染版本号、体积、加速/原站下载链接、SHA256 与 JSON-LD；静态内容保留作为无 JS 回退。`scripts/release.mjs` 的版本替换规则同步兼容新标记结构。
 - [ ] 明确 ABI 策略：补 `armeabi-v7a`，或在下载页显著标注「仅支持 arm64-v8a」。

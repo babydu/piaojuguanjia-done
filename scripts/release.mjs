@@ -109,8 +109,8 @@ function splitNotes(notes) {
 
 const ASSET_URL_PATTERN = /releases\/download\/v[\w.]+?\/piaojuguanjia-v[\w.]+?-release\.apk/g;
 const SOFTWARE_VERSION_PATTERN = /("softwareVersion":\s*")[^"]+(")/;
-const HERO_META_PATTERN = /(<p class="hero-meta">)v[0-9][0-9A-Za-z.-]*/;
-const DOWNLOAD_BUTTON_PATTERN = /(加速下载 APK · )v[0-9][0-9A-Za-z.-]*/;
+const HERO_META_PATTERN = /(<p class="hero-meta">(?:<span data-download-version>)?)v[0-9][0-9A-Za-z.-]*/;
+const DOWNLOAD_BUTTON_PATTERN = /(加速下载 APK · (?:<span data-download-version>)?)v[0-9][0-9A-Za-z.-]*/;
 
 function rewriteTextFiles(version, versionCode) {
   const edits = [];
