@@ -1,4 +1,5 @@
 let mockStoredCredential: string | null = null;
+let mockPasswordCredential: string | null = JSON.stringify({ version: 2, salt: 's', verifier: 'verifier-a' });
 const mockPlatform: { OS: 'android' | 'ios' | 'web' } = { OS: 'android' };
 
 const mockHasHardwareAsync = jest.fn(async () => true);
@@ -21,12 +22,16 @@ jest.mock('expo-local-authentication', () => ({
 }));
 
 jest.mock('./SecureCredentialStore', () => ({
-  getCredential: jest.fn(async () => mockStoredCredential),
-  saveCredential: jest.fn(async (_name: string, value: string) => {
-    mockStoredCredential = value;
+  getCredential: jest.fn(async (name: string) => (
+    name === 'privacy-biometric.v1' ? mockStoredCredential : mockPasswordCredential
+  )),
+  saveCredential: jest.fn(async (name: string, value: string) => {
+    if (name === 'privacy-biometric.v1') mockStoredCredential = value;
+    else mockPasswordCredential = value;
   }),
-  removeCredential: jest.fn(async () => {
-    mockStoredCredential = null;
+  removeCredential: jest.fn(async (name: string) => {
+    if (name === 'privacy-biometric.v1') mockStoredCredential = null;
+    else mockPasswordCredential = null;
   }),
 }));
 
@@ -43,6 +48,7 @@ function loadService(): PrivacyBiometricService {
 describe('PrivacyBiometricService', () => {
   beforeEach(() => {
     mockStoredCredential = null;
+    mockPasswordCredential = JSON.stringify({ version: 2, salt: 's', verifier: 'verifier-a' });
     mockPlatform.OS = 'android';
     mockHasHardwareAsync.mockResolvedValue(true);
     mockIsEnrolledAsync.mockResolvedValue(true);
@@ -61,7 +67,7 @@ describe('PrivacyBiometricService', () => {
     });
 
     await expect(service.enablePrivacyBiometricUnlock({ promptMessage: '启用', cancelLabel: '取消' })).resolves.toEqual({ success: true });
-    expect(JSON.parse(mockStoredCredential!)).toEqual({ version: 1, enabled: true });
+    expect(JSON.parse(mockStoredCredential!)).toEqual({ version: 1, enabled: true, passwordVerifier: 'verifier-a' });
     await expect(service.getPrivacyBiometricState()).resolves.toEqual({
       supported: true,
       enabled: true,
@@ -156,6 +162,33 @@ describe('PrivacyBiometricService', () => {
 
     mockAuthenticateAsync.mockRejectedValue(new Error('native failure'));
     await expect(service.authenticatePrivacyBiometric()).resolves.toEqual({ success: false, reason: 'error' });
+  });
+
+  it('invalidates legacy unbound flags and flags bound to an old password', async () => {
+    const service = loadService();
+    mockStoredCredential = JSON.stringify({ version: 1, enabled: true });
+    await expect(service.getPrivacyBiometricState()).resolves.toMatchObject({ enabled: false });
+    await expect(service.authenticatePrivacyBiometric()).resolves.toEqual({ success: false, reason: 'disabled' });
+
+    await service.enablePrivacyBiometricUnlock();
+    mockPasswordCredential = JSON.stringify({ version: 2, salt: 's2', verifier: 'verifier-b' });
+    await expect(service.getPrivacyBiometricState()).resolves.toMatchObject({ enabled: false });
+    await expect(service.authenticatePrivacyBiometric()).resolves.toEqual({ success: false, reason: 'disabled' });
+  });
+
+  it('does not enable biometrics when there is no password or password changes during prompt', async () => {
+    const service = loadService();
+    mockPasswordCredential = null;
+    await expect(service.enablePrivacyBiometricUnlock()).resolves.toEqual({ success: false, reason: 'error' });
+    expect(mockAuthenticateAsync).not.toHaveBeenCalled();
+
+    mockPasswordCredential = JSON.stringify({ version: 2, salt: 's', verifier: 'verifier-a' });
+    mockAuthenticateAsync.mockImplementationOnce(async () => {
+      mockPasswordCredential = JSON.stringify({ version: 2, salt: 's2', verifier: 'verifier-b' });
+      return { success: true };
+    });
+    await expect(service.enablePrivacyBiometricUnlock()).resolves.toEqual({ success: false, reason: 'error' });
+    expect(mockStoredCredential).toBeNull();
   });
 
   it('disables unlock and clears the stored preference', async () => {

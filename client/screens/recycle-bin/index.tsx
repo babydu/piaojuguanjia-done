@@ -1,10 +1,11 @@
 import { useI18n } from '@/contexts/I18nProvider';
-import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useFocusEffect } from 'expo-router';
 import {
   View,
   FlatList,
   ActivityIndicator,
+  AppState,
 } from 'react-native';
 import { FontAwesome6 } from '@expo/vector-icons';
 import Toast from 'react-native-toast-message';
@@ -15,7 +16,7 @@ import AppHeader from '@/components/AppHeader';
 import { Image } from 'expo-image';
 import { IconSize, Spacing } from '@/constants/theme';
 import { localTicketService, type LocalTicket } from '@/services/local-storage';
-import { isPrivacySessionUnlocked, subscribePrivacySession, unlockPrivacySession } from '@/services/security/PrivacySession';
+import { getPrivacySessionGeneration, isPrivacySessionUnlocked, subscribePrivacySession, unlockPrivacySession } from '@/services/security/PrivacySession';
 import { verifyPrivacyPassword } from '@/services/security/PrivacyPasswordService';
 import { usePrivacyBiometricUnlock } from '@/hooks/usePrivacyBiometricUnlock';
 import { PressableScale, MotionModal } from '@/components/Motion';
@@ -34,10 +35,30 @@ export default function RecycleBinScreen() {
   const [privacyPassword, setPrivacyPassword] = useState('');
   const [verifyingPrivacy, setVerifyingPrivacy] = useState(false);
   const [, setPrivacyRevision] = useState(0);
+  const mountedRef = useRef(true);
+  const pendingPrivacyActionRef = useRef(pendingPrivacyAction);
+  pendingPrivacyActionRef.current = pendingPrivacyAction;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   useEffect(() => subscribePrivacySession(() => {
     setPrivacyRevision(revision => revision + 1);
   }), []);
+
+  const closePrivacyPrompt = () => {
+    pendingPrivacyActionRef.current = null;
+    setPendingPrivacyAction(null);
+  };
+
+  const canContinuePrivacyUnlock = (generation: number): boolean => (
+    mountedRef.current
+    && AppState.currentState === 'active'
+    && pendingPrivacyActionRef.current !== null
+    && generation === getPrivacySessionGeneration()
+  );
 
   // 未解锁的私密票据在当前页验证，避免跳转隐私箱后失焦自动锁定形成死循环。
   const requirePrivacyUnlock = (item: LocalTicket, type: 'restore' | 'delete'): boolean => {
@@ -93,9 +114,11 @@ export default function RecycleBinScreen() {
   };
 
   const finishPrivacyUnlock = async () => {
-    const pending = pendingPrivacyAction;
+    // Hook 已完成会话 generation 校验；这里再确认弹窗未被取消/关闭且仍在后台之外。
+    if (!canContinuePrivacyUnlock(getPrivacySessionGeneration())) return;
+    const pending = pendingPrivacyActionRef.current;
+    closePrivacyPrompt();
     unlockPrivacySession();
-    setPendingPrivacyAction(null);
     setPrivacyPassword('');
     if (pending?.type === 'restore') await performRestore(pending.item);
     else if (pending) setPendingDelete(pending.item);
@@ -107,16 +130,18 @@ export default function RecycleBinScreen() {
       return;
     }
     setVerifyingPrivacy(true);
+    const generation = getPrivacySessionGeneration();
     try {
       if (!(await verifyPrivacyPassword(privacyPassword))) {
         Toast.show({ type: 'error', text1: t("密码错误") });
         return;
       }
+      if (!canContinuePrivacyUnlock(generation)) return;
       await finishPrivacyUnlock();
     } catch {
       Toast.show({ type: 'error', text1: t("无法验证隐私箱密码") });
     } finally {
-      setVerifyingPrivacy(false);
+      if (mountedRef.current) setVerifyingPrivacy(false);
     }
   };
 
@@ -269,7 +294,7 @@ export default function RecycleBinScreen() {
       <MotionModal
         visible={pendingPrivacyAction !== null}
         onRequestClose={() => {
-          if (!verifyingPrivacy) setPendingPrivacyAction(null);
+          if (!verifyingPrivacy) closePrivacyPrompt();
         }}
         panelStyle={[styles.unlockPanel, { backgroundColor: theme.surfaceRaised }]}
       >
@@ -299,7 +324,7 @@ export default function RecycleBinScreen() {
         <View style={styles.unlockActions}>
           <Button
             label={t("取消")}
-            onPress={() => setPendingPrivacyAction(null)}
+            onPress={() => closePrivacyPrompt()}
             variant="secondary"
             size="md"
             style={styles.unlockButton}

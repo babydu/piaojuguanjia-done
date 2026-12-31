@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { getCredential, removeCredential, saveCredential } from './SecureCredentialStore';
+import { getPrivacyPasswordVerifier } from './PrivacyPasswordService';
 
 const CREDENTIAL_NAME = 'privacy-biometric.v1';
 
@@ -39,6 +40,8 @@ export interface PrivacyBiometricPromptOptions {
 interface BiometricPreferenceRecord {
   version: 1;
   enabled: boolean;
+  /** 开启时的密码校验值：密码修改后旧开关自动失效，必须重新验证生物识别开启。 */
+  passwordVerifier: string;
 }
 
 function isBiometricAuthType(type: LocalAuthentication.AuthenticationType): boolean {
@@ -107,10 +110,16 @@ async function runBiometricPrompt(options?: PrivacyBiometricPromptOptions): Prom
 async function isBiometricPreferenceEnabled(): Promise<boolean> {
   if (Platform.OS === 'web') return false;
   try {
-    const raw = await getCredential(CREDENTIAL_NAME);
-    if (!raw) return false;
+    const [raw, passwordVerifier] = await Promise.all([
+      getCredential(CREDENTIAL_NAME),
+      getPrivacyPasswordVerifier(),
+    ]);
+    if (!raw || !passwordVerifier) return false;
     const record = JSON.parse(raw) as BiometricPreferenceRecord;
-    return record.version === 1 && record.enabled === true;
+    // 兼容说明：旧版本仅写入布尔标记的记录因缺少 passwordVerifier 视为未开启。
+    return record.version === 1 && record.enabled === true
+      && typeof record.passwordVerifier === 'string'
+      && record.passwordVerifier === passwordVerifier;
   } catch {
     return false;
   }
@@ -136,13 +145,19 @@ export async function getPrivacyBiometricState(): Promise<PrivacyBiometricState>
 export async function enablePrivacyBiometricUnlock(
   options?: PrivacyBiometricPromptOptions,
 ): Promise<BiometricAuthResult> {
+  const passwordVerifier = await getPrivacyPasswordVerifier();
+  if (!passwordVerifier) return { success: false, reason: 'error' };
   const result = await runBiometricPrompt({
     promptMessage: options?.promptMessage ?? '验证生物识别以启用隐私箱解锁',
     cancelLabel: options?.cancelLabel ?? '取消',
   });
   if (!result.success) return result;
   try {
-    const record: BiometricPreferenceRecord = { version: 1, enabled: true };
+    // 验证弹窗期间密码被修改时不落盘，避免把新密码绑定到旧授权上。
+    if ((await getPrivacyPasswordVerifier()) !== passwordVerifier) {
+      return { success: false, reason: 'error' };
+    }
+    const record: BiometricPreferenceRecord = { version: 1, enabled: true, passwordVerifier };
     await saveCredential(CREDENTIAL_NAME, JSON.stringify(record));
     return { success: true };
   } catch {

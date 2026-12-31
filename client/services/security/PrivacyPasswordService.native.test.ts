@@ -9,6 +9,7 @@ jest.mock('./SecureCredentialStore', () => ({
   saveCredential: jest.fn(async (_name: string, value: string) => {
     mockStoredCredential = value;
   }),
+  removeCredential: jest.fn(async () => undefined),
 }));
 
 jest.mock('@noble/hashes/pbkdf2.js', () => ({

@@ -1,6 +1,7 @@
 import { useI18n } from '@/contexts/I18nProvider';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Keyboard, ScrollView, Switch, View } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 import { FontAwesome6 } from '@expo/vector-icons';
 import Toast from 'react-native-toast-message';
 import { useTheme } from '@/hooks/useTheme';
@@ -42,6 +43,17 @@ export default function PrivacyPasswordScreen() {
   const [biometricEnabled, setBiometricEnabled] = useState(false);
   const [biometricBusy, setBiometricBusy] = useState(false);
 
+  const refreshBiometricState = useCallback(async () => {
+    try {
+      const state = await getPrivacyBiometricState();
+      setBiometricSupported(state.supported);
+      setBiometricEnabled(state.enabled);
+    } catch {
+      setBiometricSupported(false);
+      setBiometricEnabled(false);
+    }
+  }, []);
+
   useEffect(() => {
     getPrivacyPasswordStatus()
       .then((status) => {
@@ -49,16 +61,13 @@ export default function PrivacyPasswordScreen() {
         setPasswordHint(status.hint ?? '');
       })
       .catch(() => Toast.show({ type: 'error', text1: t("无法读取隐私箱配置") }));
-    getPrivacyBiometricState()
-      .then((state) => {
-        setBiometricSupported(state.supported);
-        setBiometricEnabled(state.enabled);
-      })
-      .catch(() => {
-        setBiometricSupported(false);
-        setBiometricEnabled(false);
-      });
-  }, [t]);
+    void refreshBiometricState();
+  }, [t, refreshBiometricState]);
+
+  // 从系统生物识别设置返回或修改密码后回到本页时，同步最新的硬件可用性与开关状态。
+  useFocusEffect(useCallback(() => {
+    void refreshBiometricState();
+  }, [refreshBiometricState]));
 
   const handleToggleBiometric = async (nextEnabled: boolean) => {
     if (biometricBusy) return;
@@ -72,6 +81,7 @@ export default function PrivacyPasswordScreen() {
         } catch {
           Toast.show({ type: 'error', text1: t("无法关闭生物识别解锁") });
         }
+        await refreshBiometricState();
         return;
       }
 
@@ -86,13 +96,13 @@ export default function PrivacyPasswordScreen() {
       }
       if (result.reason === 'cancelled') return;
       if (result.reason === 'unavailable') {
-        setBiometricSupported(false);
         Toast.show({ type: 'info', text1: t("当前设备不支持或未录入安全生物识别") });
       } else if (result.reason === 'lockout') {
         Toast.show({ type: 'error', text1: t("生物识别已暂时锁定，请使用密码解锁") });
       } else {
         Toast.show({ type: 'error', text1: t("开启生物识别解锁失败") });
       }
+      await refreshBiometricState();
     } finally {
       setBiometricBusy(false);
     }
