@@ -1,5 +1,6 @@
 import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { AppState } from 'react-native';
 import Toast from 'react-native-toast-message';
 import { authenticatePrivacyBiometric, getPrivacyBiometricState } from '@/services/security/PrivacyBiometricService';
 import { usePrivacyBiometricUnlock } from './usePrivacyBiometricUnlock';
@@ -8,6 +9,9 @@ jest.mock('react-native-toast-message', () => ({ show: jest.fn() }));
 jest.mock('@/services/security/PrivacyBiometricService', () => ({
   getPrivacyBiometricState: jest.fn(),
   authenticatePrivacyBiometric: jest.fn(),
+}));
+jest.mock('@/services/security/PrivacySession', () => ({
+  getPrivacySessionGeneration: jest.fn(() => 7),
 }));
 
 const getState = getPrivacyBiometricState as jest.Mock;
@@ -30,7 +34,10 @@ async function renderHook(onUnlocked: () => void | Promise<void>) {
 }
 
 describe('usePrivacyBiometricUnlock', () => {
+  const originalAppState = Object.getOwnPropertyDescriptor(AppState, 'currentState')!;
+
   beforeEach(() => {
+    Object.defineProperty(AppState, 'currentState', { configurable: true, value: 'active' });
     getState.mockResolvedValue({ supported: true, enabled: true, unavailableReason: null });
     authenticate.mockResolvedValue({ success: true });
     jest.clearAllMocks();
@@ -62,6 +69,40 @@ describe('usePrivacyBiometricUnlock', () => {
       cancelLabel: '取消',
     });
     await act(async () => { tree.unmount(); });
+  });
+
+  it('does not unlock when app leaves active state or session generation changes during prompt', async () => {
+    const { getPrivacySessionGeneration } = require('@/services/security/PrivacySession');
+    const onUnlocked = jest.fn();
+    const { result, tree } = await renderHook(onUnlocked);
+    const descriptor = Object.getOwnPropertyDescriptor(AppState, 'currentState')!;
+
+    try {
+      Object.defineProperty(AppState, 'currentState', { configurable: true, value: 'background' });
+      await act(async () => { await result.current.unlockWithBiometrics(); });
+      expect(onUnlocked).not.toHaveBeenCalled();
+
+      Object.defineProperty(AppState, 'currentState', { configurable: true, value: 'active' });
+      (getPrivacySessionGeneration as jest.Mock).mockReturnValueOnce(7).mockReturnValueOnce(8);
+      await act(async () => { await result.current.unlockWithBiometrics(); });
+      expect(onUnlocked).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(AppState, 'currentState', descriptor);
+      (getPrivacySessionGeneration as jest.Mock).mockReturnValue(7);
+    }
+    await act(async () => { tree.unmount(); });
+  });
+
+  it('does not call back after unmounting mid-prompt', async () => {
+    const onUnlocked = jest.fn();
+    const { result, tree } = await renderHook(onUnlocked);
+    let resolveAuth!: (value: { success: true }) => void;
+    authenticate.mockReturnValueOnce(new Promise(resolve => { resolveAuth = resolve; }));
+    let pending!: Promise<boolean>;
+    await act(async () => { pending = result.current.unlockWithBiometrics(); });
+    await act(async () => { tree.unmount(); });
+    await act(async () => { resolveAuth({ success: true }); await pending; });
+    expect(onUnlocked).not.toHaveBeenCalled();
   });
 
   it('keeps the session locked and notifies the user on cancellation, failure and unavailable', async () => {

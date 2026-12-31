@@ -1,9 +1,17 @@
 let mockStoredCredential: string | null = null;
+let mockBiometricCredential: string | null = null;
 
 jest.mock('./SecureCredentialStore', () => ({
-  getCredential: jest.fn(async () => mockStoredCredential),
-  saveCredential: jest.fn(async (_name: string, value: string) => {
-    mockStoredCredential = value;
+  getCredential: jest.fn(async (name: string) => (
+    name === 'privacy-biometric.v1' ? mockBiometricCredential : mockStoredCredential
+  )),
+  saveCredential: jest.fn(async (name: string, value: string) => {
+    if (name === 'privacy-biometric.v1') mockBiometricCredential = value;
+    else mockStoredCredential = value;
+  }),
+  removeCredential: jest.fn(async (name: string) => {
+    if (name === 'privacy-biometric.v1') mockBiometricCredential = null;
+    else mockStoredCredential = null;
   }),
 }));
 
@@ -35,6 +43,7 @@ function loadService(): PrivacyPasswordService {
 describe('PrivacyPasswordService', () => {
   beforeEach(() => {
     mockStoredCredential = null;
+    mockBiometricCredential = null;
     jest.clearAllMocks();
   });
 
@@ -58,6 +67,17 @@ describe('PrivacyPasswordService', () => {
       hasPassword: true,
       hint: '测试提示',
     });
+  });
+
+  it('clears biometric preference whenever password is set or changed', async () => {
+    const service = loadService();
+    mockBiometricCredential = JSON.stringify({ version: 1, enabled: true, passwordVerifier: 'old' });
+    await service.setPrivacyPassword('pass1234');
+    expect(mockBiometricCredential).toBeNull();
+
+    mockBiometricCredential = JSON.stringify({ version: 1, enabled: true, passwordVerifier: 'old' });
+    await service.setPrivacyPassword('pass1234', { currentPassword: 'pass1234' });
+    expect(mockBiometricCredential).toBeNull();
   });
 
   it('enforces the configured password length and complexity rules', async () => {

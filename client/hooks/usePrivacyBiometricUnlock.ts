@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 import Toast from 'react-native-toast-message';
 import { useI18n } from '@/contexts/I18nProvider';
 import {
   authenticatePrivacyBiometric,
   getPrivacyBiometricState,
 } from '@/services/security/PrivacyBiometricService';
+import { getPrivacySessionGeneration } from '@/services/security/PrivacySession';
 
 /**
  * 统一封装生物识别解锁：检测“已开启且设备可用”，并在验证成功时回调解锁动作。
@@ -15,6 +17,12 @@ export function usePrivacyBiometricUnlock(onUnlocked: () => void | Promise<void>
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricAuthenticating, setBiometricAuthenticating] = useState(false);
   const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const onUnlockedRef = useRef(onUnlocked);
   onUnlockedRef.current = onUnlocked;
 
@@ -35,12 +43,17 @@ export function usePrivacyBiometricUnlock(onUnlocked: () => void | Promise<void>
     if (busyRef.current) return false;
     busyRef.current = true;
     setBiometricAuthenticating(true);
+    const generation = getPrivacySessionGeneration();
     try {
       const result = await authenticatePrivacyBiometric({
         promptMessage: t('验证生物识别以解锁隐私箱'),
         cancelLabel: t('取消'),
       });
+      // 弹窗期间退后台或超时自动锁定会递增 generation；页面卸载或会话重新锁定后不再回调解锁。
       if (result.success) {
+        if (!mountedRef.current || AppState.currentState !== 'active' || generation !== getPrivacySessionGeneration()) {
+          return false;
+        }
         await onUnlockedRef.current();
         return true;
       }
@@ -59,7 +72,7 @@ export function usePrivacyBiometricUnlock(onUnlocked: () => void | Promise<void>
       return false;
     } finally {
       busyRef.current = false;
-      setBiometricAuthenticating(false);
+      if (mountedRef.current) setBiometricAuthenticating(false);
     }
   }, [t]);
 

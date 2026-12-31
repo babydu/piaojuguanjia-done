@@ -2,10 +2,11 @@ import * as Crypto from 'expo-crypto';
 import { pbkdf2Async } from '@noble/hashes/pbkdf2.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Base64 } from 'js-base64';
-import { getCredential, saveCredential } from './SecureCredentialStore';
+import { getCredential, removeCredential, saveCredential } from './SecureCredentialStore';
 import { nativePrivacyCrypto } from './NativePrivacyCrypto';
 
 const CREDENTIAL_NAME = 'privacy-password.v1';
+const BIOMETRIC_CREDENTIAL_NAME = 'privacy-biometric.v1';
 const MIN_PASSWORD_LENGTH = 4;
 const MAX_PASSWORD_LENGTH = 8;
 /** 验证时放宽到旧上限，保证历史版本（最长 128 位）设置的密码仍能正常解锁。 */
@@ -157,6 +158,12 @@ async function verifyPrivacyPasswordInternal(password: string): Promise<boolean>
   return true;
 }
 
+/** 供生物识别开关绑定当前密码版本；仅返回不可逆校验值，不暴露明文或盐值。 */
+export async function getPrivacyPasswordVerifier(): Promise<string | null> {
+  const record = await getRecord();
+  return record?.verifier ?? null;
+}
+
 /** 串行验证，避免并发请求绕过失败次数限制。 */
 export function verifyPrivacyPassword(password: string): Promise<boolean> {
   const result = verificationQueue.then(() => verifyPrivacyPasswordInternal(password));
@@ -193,4 +200,7 @@ export async function setPrivacyPassword(
     ...(options?.hint ? { hint: options.hint } : {}),
   };
   await saveCredential(CREDENTIAL_NAME, JSON.stringify(record));
+  // 设置或修改密码后使旧生物识别授权失效，需用户重新验证生物识别开启。
+  // 即使清理失败，PrivacyBiometricService 的 passwordVerifier 比对也会拒绝旧开关。
+  await removeCredential(BIOMETRIC_CREDENTIAL_NAME).catch(() => undefined);
 }
