@@ -1,4 +1,5 @@
 import Constants from 'expo-constants';
+import { Linking } from 'react-native';
 
 export interface UpdateInfo {
   version: string;
@@ -130,5 +131,14 @@ export async function checkForUpdate(): Promise<UpdateInfo | null> {
     return await loadUpdate();
   } catch {
     return null;
+  }
+}
+
+/** 优先打开加速下载地址；打不开（如代理失效）时自动回退 GitHub 原站地址。 */
+export async function openUpdateDownload(info: UpdateInfo): Promise<void> {
+  try {
+    await Linking.openURL(info.downloadUrl);
+  } catch {
+    await Linking.openURL(info.apkUrl);
   }
 }

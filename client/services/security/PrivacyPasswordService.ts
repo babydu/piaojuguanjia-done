@@ -7,6 +7,7 @@ import { nativePrivacyCrypto } from './NativePrivacyCrypto';
 
 const CREDENTIAL_NAME = 'privacy-password.v1';
 const BIOMETRIC_CREDENTIAL_NAME = 'privacy-biometric.v1';
+const LOCKOUT_CREDENTIAL_NAME = 'privacy-password-lockout.v1';
 const MIN_PASSWORD_LENGTH = 4;
 const MAX_PASSWORD_LENGTH = 8;
 /** 验证时放宽到旧上限，保证历史版本（最长 128 位）设置的密码仍能正常解锁。 */
@@ -123,20 +124,58 @@ export async function getPrivacyPasswordStatus(): Promise<{ hasPassword: boolean
   return { hasPassword: record !== null, hint: record?.hint ?? null };
 }
 
-function registerFailedAttempt(): void {
+async function loadLockoutState(): Promise<void> {
+  try {
+    const raw = await getCredential(LOCKOUT_CREDENTIAL_NAME);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { failedAttempts?: unknown; lockedUntil?: unknown };
+    if (
+      typeof parsed.failedAttempts === 'number' && Number.isInteger(parsed.failedAttempts) && parsed.failedAttempts >= 0 &&
+      typeof parsed.lockedUntil === 'number' && Number.isFinite(parsed.lockedUntil) && parsed.lockedUntil >= 0
+    ) {
+      failedAttempts = parsed.failedAttempts;
+      lockedUntil = parsed.lockedUntil;
+    }
+  } catch {
+    // 持久化不可用时退回内存计数，不阻断正常验证。
+  }
+}
+
+async function persistLockoutState(): Promise<void> {
+  try {
+    if (failedAttempts === 0 && lockedUntil === 0) {
+      await removeCredential(LOCKOUT_CREDENTIAL_NAME);
+    } else {
+      await saveCredential(LOCKOUT_CREDENTIAL_NAME, JSON.stringify({ failedAttempts, lockedUntil }));
+    }
+  } catch {
+    // 忽略写入失败，保留当前内存状态。
+  }
+}
+
+async function registerFailedAttempt(): Promise<void> {
   failedAttempts += 1;
   if (failedAttempts >= MAX_FAILED_ATTEMPTS) {
     failedAttempts = 0;
     lockedUntil = Date.now() + LOCKOUT_MS;
   }
+  await persistLockoutState();
+}
+
+async function resetLockoutState(): Promise<void> {
+  if (failedAttempts === 0 && lockedUntil === 0) return;
+  failedAttempts = 0;
+  lockedUntil = 0;
+  await persistLockoutState();
 }
 
 async function verifyPrivacyPasswordInternal(password: string): Promise<boolean> {
+  await loadLockoutState();
   if (Date.now() < lockedUntil) {
     throw new Error('尝试次数过多，请稍后再试');
   }
   if (password.length > MAX_VERIFY_PASSWORD_LENGTH) {
-    registerFailedAttempt();
+    await registerFailedAttempt();
     return false;
   }
   const record = await getRecord();
@@ -144,10 +183,10 @@ async function verifyPrivacyPasswordInternal(password: string): Promise<boolean>
 
   const verifier = await createVerifier(password, record.salt, record.version);
   if (!constantTimeEquals(verifier, record.verifier)) {
-    registerFailedAttempt();
+    await registerFailedAttempt();
     return false;
   }
-  failedAttempts = 0;
+  await resetLockoutState();
   if (record.version === 1) {
     await saveCredential(CREDENTIAL_NAME, JSON.stringify({
       ...record,
@@ -200,6 +239,9 @@ export async function setPrivacyPassword(
     ...(options?.hint ? { hint: options.hint } : {}),
   };
   await saveCredential(CREDENTIAL_NAME, JSON.stringify(record));
+  failedAttempts = 0;
+  lockedUntil = 0;
+  await persistLockoutState();
   // 设置或修改密码后使旧生物识别授权失效，需用户重新验证生物识别开启。
   // 即使清理失败，PrivacyBiometricService 的 passwordVerifier 比对也会拒绝旧开关。
   await removeCredential(BIOMETRIC_CREDENTIAL_NAME).catch(() => undefined);

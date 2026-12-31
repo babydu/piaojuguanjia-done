@@ -15,7 +15,7 @@ import { validateWebDavConfig } from '@/services/backup/WebDavBackupService';
 import { validateUserApiKey, validateUserLlmConfig } from '@/services/ai/UserAiService';
 import { getEndpointCredential, removeCredential, saveEndpointCredential } from '@/services/security/SecureCredentialStore';
 import { useSafeRouter } from '@/hooks/useSafeRouter';
-import { checkForUpdate, type UpdateInfo } from '@/services/updateCheck';
+import { openUpdateDownload, checkForUpdate, type UpdateInfo } from '@/services/updateCheck';
 import { useI18n } from '@/contexts/I18nProvider';
 import type { AppLanguage } from '@/i18n';
 import type { UserLlmConfig, WebDavBackupConfig } from '@/services/local-storage/types';
@@ -319,7 +319,7 @@ export default function SettingsScreen() {
               <ListRow
                 title={t("发现新版本 {version}", { version: updateInfo.version })}
                 subtitle={t("点击下载更新")}
-                onPress={() => { void Linking.openURL(updateInfo.downloadUrl).catch(() => undefined); }}
+                onPress={() => { void openUpdateDownload(updateInfo).catch(() => undefined); }}
               />
             )}
             <View style={styles.noteRow}>

@@ -27,6 +27,7 @@ const mockRunExclusive = async (_label: string, action: (value: unknown) => Prom
 const mockTicket = (id: string): LocalTicket => ({ id, title: `合成票据`, createdAt: '1', updatedAt: '1', isPrivate: mockPrivate, isCloudSynced: false, tags: [], images: mockImageCount === 2 ? [
   { id: 'front', fileName: 'front.jpg', localPath: 'front.jpg', sortOrder: 1 }, { id: 'back', fileName: 'back.jpg', localPath: 'back.jpg', sortOrder: 2 },
 ] : Array.from({ length: mockImageCount }, (_, i) => ({ id: `image-${i}`, fileName: `${i}.jpg`, localPath: `images/${i}.jpg`, thumbnailPath: `images/thumb-${i}.jpg`, sortOrder: i })) });
+jest.mock('expo-router', () => ({ useFocusEffect: (cb: () => void) => require('react').useEffect(cb, [cb]) }));
 jest.mock('@/hooks/useSafeRouter', () => ({ useSafeSearchParams: () => mockSearchParams }));
 jest.mock('expo-crypto', () => ({ randomUUID: () => '123e4567-e89b-42d3-a456-426614174000' }));
 jest.mock('expo-image', () => ({ Image: require('react-native').View }));

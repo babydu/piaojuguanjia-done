@@ -1,16 +1,21 @@
 let mockStoredCredential: string | null = null;
 let mockBiometricCredential: string | null = null;
+let mockLockoutCredential: string | null = null;
 
 jest.mock('./SecureCredentialStore', () => ({
-  getCredential: jest.fn(async (name: string) => (
-    name === 'privacy-biometric.v1' ? mockBiometricCredential : mockStoredCredential
-  )),
+  getCredential: jest.fn(async (name: string) => {
+    if (name === 'privacy-biometric.v1') return mockBiometricCredential;
+    if (name === 'privacy-password-lockout.v1') return mockLockoutCredential;
+    return mockStoredCredential;
+  }),
   saveCredential: jest.fn(async (name: string, value: string) => {
     if (name === 'privacy-biometric.v1') mockBiometricCredential = value;
+    else if (name === 'privacy-password-lockout.v1') mockLockoutCredential = value;
     else mockStoredCredential = value;
   }),
   removeCredential: jest.fn(async (name: string) => {
     if (name === 'privacy-biometric.v1') mockBiometricCredential = null;
+    else if (name === 'privacy-password-lockout.v1') mockLockoutCredential = null;
     else mockStoredCredential = null;
   }),
 }));
@@ -44,6 +49,7 @@ describe('PrivacyPasswordService', () => {
   beforeEach(() => {
     mockStoredCredential = null;
     mockBiometricCredential = null;
+    mockLockoutCredential = null;
     jest.clearAllMocks();
   });
 
@@ -132,5 +138,23 @@ describe('PrivacyPasswordService', () => {
       salt: 'legacy-salt',
       hint: '旧提示',
     });
+  });
+
+  it('persists lockout deadline across module reloads until it expires', async () => {
+    const first = loadService();
+    await first.setPrivacyPassword('pass1234');
+    const now = jest.spyOn(Date, 'now').mockReturnValue(10_000);
+    for (let i = 0; i < 5; i += 1) {
+      await expect(first.verifyPrivacyPassword('bad1234')).resolves.toBe(false);
+    }
+    expect(mockLockoutCredential).not.toBeNull();
+
+    // 模拟进程重启后模块重新加载，仍在锁定期内。
+    const reloaded = loadService();
+    await expect(reloaded.verifyPrivacyPassword('pass1234')).rejects.toThrow('尝试次数过多，请稍后再试');
+
+    now.mockReturnValue(40_001);
+    await expect(reloaded.verifyPrivacyPassword('pass1234')).resolves.toBe(true);
+    expect(mockLockoutCredential).toBeNull();
   });
 });
