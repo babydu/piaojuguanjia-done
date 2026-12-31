@@ -20,6 +20,8 @@ const manifest = {
 };
 
 const fetchMock = jest.fn();
+const mockOpenURL = jest.fn();
+jest.mock('react-native', () => ({ Linking: { openURL: (...args: unknown[]) => mockOpenURL(...args) } }));
 
 function jsonResponse(payload: unknown, ok = true): Response {
   return { ok, status: ok ? 200 : 500, json: async () => payload } as unknown as Response;
@@ -36,6 +38,7 @@ function loadModule(): typeof UpdateCheckModule {
 
 beforeEach(() => {
   fetchMock.mockReset();
+  mockOpenURL.mockReset();
   global.fetch = fetchMock as unknown as typeof fetch;
 });
 
@@ -103,5 +106,24 @@ describe('updateCheck', () => {
     expect(second).toEqual(first);
     expect(getCachedUpdate()).toEqual(first);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('openUpdateDownload', () => {
+  it('opens proxy URL first and falls back to original apkUrl when proxy fails', async () => {
+    mockOpenURL.mockRejectedValueOnce(new Error('proxy down')).mockResolvedValueOnce(undefined);
+    const { openUpdateDownload } = loadModule();
+    const info = { version: '1.0.18', versionCode: 19, apkUrl: APK_URL, downloadUrl: `https://gh-proxy.com/${APK_URL}` };
+
+    await expect(openUpdateDownload(info)).resolves.toBeUndefined();
+    expect(mockOpenURL).toHaveBeenNthCalledWith(1, info.downloadUrl);
+    expect(mockOpenURL).toHaveBeenNthCalledWith(2, APK_URL);
+  });
+
+  it('does not open fallback when proxy URL opens successfully', async () => {
+    mockOpenURL.mockResolvedValueOnce(undefined);
+    const { openUpdateDownload } = loadModule();
+    await openUpdateDownload({ version: '1.0.18', versionCode: 19, apkUrl: APK_URL, downloadUrl: `https://gh-proxy.com/${APK_URL}` });
+    expect(mockOpenURL).toHaveBeenCalledTimes(1);
   });
 });

@@ -5,7 +5,7 @@ jest.mock('./NativePrivacyCrypto', () => ({
 }));
 
 jest.mock('./SecureCredentialStore', () => ({
-  getCredential: jest.fn(async () => mockStoredCredential),
+  getCredential: jest.fn(async (name: string) => (name === 'privacy-password-lockout.v1' ? null : mockStoredCredential)),
   saveCredential: jest.fn(async (_name: string, value: string) => {
     mockStoredCredential = value;
   }),

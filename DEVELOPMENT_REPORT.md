@@ -154,7 +154,7 @@ publish/                 应用商店上架用隐私政策/用户协议静态页
 | 回收站 | 软删除、恢复、永久删除、30 天过期清理 | 完成 |
 | 备份 | 加密备份导出/恢复（校验清单、大小限制）、WebDAV 上传 | 完成 |
 | 个人中心 | 本地统计（票据/图片/OCR/存储实测占用）、预设头像 + 自定义头像（≤5MB） | 完成 |
-| 主题 | 跟随系统浅色/深色（`userInterfaceStyle: automatic`；`/themes` 手动切换页未接入导航） | 部分完成 |
+| 主题 | 浅色/深色/跟随系统与强调色换肤（设置页已进入 `/themes`） | 完成 |
 | 帮助 | 静态 FAQ + 调起系统邮件客户端反馈 | 完成 |
 | 法律条款 | 隐私政策、用户协议静态页（仓库内 + publish/ 上架页） | 完成 |
 
@@ -164,7 +164,7 @@ publish/                 应用商店上架用隐私政策/用户协议静态页
 |---|---|
 | 首页批量「移动」「分享」按钮 | 文案「敬请期待」占位 |
 | 合集页 `ticketCount` | 已按索引 `collectionId` 计数（M7） |
-| `/themes` 主题切换页 | 页面存在但无任何导航入口，主题实际跟随系统 |
+| `/themes` 主题切换页 | 已接入设置页「主题换肤」入口（`client/screens/settings/index.tsx`），支持主题模式与强调色切换 |
 | Web 平台持久化图片存储 | 不支持，创建票据给出明确提示（仅预览用） |
 | iOS 原生构建 / iOS ML Kit | 未纳入验收范围 |
 | 会员页 | 已收敛为本地功能静态说明，无付费能力（有意为之） |
@@ -178,7 +178,7 @@ publish/                 应用商店上架用隐私政策/用户协议静态页
 
 ### 5.1 本地存储层（`client/services/local-storage/`）
 
-**`LocalTicketService`**（约 2060 行，单例）——本地票据仓库：
+**`LocalTicketService`**（继承链 `LocalTicketService`（11 行薄壳）→ `ticketTrashOperations` → `ticketCrudOperations` 等模块 → `LocalTicketStorageBase`（1058 行））——本地票据仓库：
 
 - 目录布局：`TicketManager/`（个人版 guest 即根目录；多用户时 `TicketManager/{ownerId}/`）下 `tickets/index.json`、`tickets/{id}/meta.json | meta.enc`、`trash/`、`collections.json`、`tags.json`、`settings.json`、`sync_status.json`。
 - **启动自愈链** `initialize()`：`recoverPrivateMigrations()` 与 `cleanupOrphanTemporaryFiles()` **并行**，随后串行 `reconcileTicketIndex()`（索引与目录对账自愈）。
@@ -476,15 +476,15 @@ pnpm monorepo 解析：Expo SDK 54 自动识别 workspace root，`client/metro.c
 ### 11.3 低优先级 / 卫生
 
 - ~~死代码链：登录页、`AuthContext` 登录桩、`LoginPrompt` 与云同步队列~~：L17 已清理，`/login` 仅保留重定向；`SmartDateInput` / `utils` 无引用项可继续收敛。
-- `screens/themes` 主题切换页无任何导航入口（主题实际跟随系统），需接入入口或移除。
+- ~~`screens/themes` 主题切换页无导航入口~~ **已接入**：设置页「主题换肤」跳转 `/themes`。
 - `USER_GUIDE.md` 曾为云端旧版说明（含登录、会员、短信重置等已移除功能），已于 2026-09-02 重写为本地优先版本。
 - 可疑未用依赖：`zod`、`buffer`、`react-native-chart-kit`、`react-native-webview`、`@react-native-masked-view/masked-view`、`@react-native-picker/picker`、`expo-auth-session`、`expo-blur`、`expo-camera`、`expo-font`、`expo-haptics`、`expo-linear-gradient`、`expo-symbols`、`expo-system-ui`、`expo-web-browser`、`dayjs` 等（移除前用 `depcheck` 复核框架隐式依赖）。
 - `client/services/local-storage/DESIGN.md` 描述已废弃的 cloud-first 三模式，已于 2026-09-02 加弃用声明（仅作历史参考），可择期删除。
-- `client/.env.example` 为云端遗留：仅含 `EXPO_PUBLIC_BACKEND_BASE_URL`（指向扣子平台后端），本地优先版不使用项目 API 基址，易误导，应删除或改写为 `USER_LLM_BASE_URL` 等实际在用的变量说明。
+- ~~`client/.env.example` 为云端遗留~~ **已清理**：改为说明本地优先版无必填后端地址。
 - `.npmrc` 将 registry 固定为 npmmirror（中国镜像）：作为开源仓库发布时海外协作者会被强制走镜像，建议删除该文件或改用可覆盖配置。
 - `patches/expo@54.0.33.patch`（经 `patchedDependencies` 强制应用）为扣子平台 Web 端 HMR 等待逻辑，依赖 `EXPO_PUBLIC_COZE_PROJECT_ID`；本地优先版未设置该变量时逻辑跳过、无害，但属平台遗留，可评估移除以减负。
 - vim 交换文件已移出仓库（原 `.UnifiedStorageService.ts.swp` 不再被跟踪）。
-- `LocalTicketService.ts` 约 2060 行，建议按职责拆分（索引/隐私/回收站/迁移/恢复）。
+- ~~`LocalTicketService.ts` 约 2060 行待拆分~~ **已拆分**：现为 11 行入口薄壳，继承 `ticketTrashOperations` / `ticketCrudOperations` 等职责模块与 1058 行 `LocalTicketStorageBase`（继续拆基类需改继承为组合，暂缓）。
 - 过时注释：`getTickets` 声称避免 N+1，实际索引读取仍为并发 N+1。
 - `server`：验证码内存态（多实例前需替换）、`cleanupOldSessions` 空实现、`ws`/`opencv.js`/`dayjs` 冗余、根 `tsconfig.json` 为空对象、`client/package-lock.json` 与 pnpm 并存。
 

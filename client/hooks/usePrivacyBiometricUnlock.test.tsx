@@ -6,6 +6,16 @@ import { authenticatePrivacyBiometric, getPrivacyBiometricState } from '@/servic
 import { usePrivacyBiometricUnlock } from './usePrivacyBiometricUnlock';
 
 jest.mock('react-native-toast-message', () => ({ show: jest.fn() }));
+let mockFocusCallback: (() => void) | null = null;
+jest.mock('expo-router', () => ({
+  useFocusEffect: (callback: () => void) => {
+    require('react').useEffect(() => {
+      mockFocusCallback = callback;
+      callback();
+      return () => { if (mockFocusCallback === callback) mockFocusCallback = null; };
+    }, [callback]);
+  },
+}));
 jest.mock('@/services/security/PrivacyBiometricService', () => ({
   getPrivacyBiometricState: jest.fn(),
   authenticatePrivacyBiometric: jest.fn(),
@@ -52,6 +62,24 @@ describe('usePrivacyBiometricUnlock', () => {
     const disabled = await renderHook(jest.fn());
     expect(disabled.result.current.biometricAvailable).toBe(false);
     await act(async () => { disabled.tree.unmount(); });
+  });
+
+  it('refreshes availability on focus and when returning to foreground', async () => {
+    const appStateAdd = jest.spyOn(AppState, 'addEventListener');
+    const { result, tree } = await renderHook(jest.fn());
+    expect(result.current.biometricAvailable).toBe(true);
+
+    getState.mockResolvedValue({ supported: true, enabled: false, unavailableReason: null });
+    await act(async () => { mockFocusCallback?.(); });
+    expect(result.current.biometricAvailable).toBe(false);
+
+    getState.mockResolvedValue({ supported: true, enabled: true, unavailableReason: null });
+    const onChange = appStateAdd.mock.calls[0][1] as (state: string) => void;
+    await act(async () => { onChange('active'); });
+    expect(result.current.biometricAvailable).toBe(true);
+
+    appStateAdd.mockRestore();
+    await act(async () => { tree.unmount(); });
   });
 
   it('calls onUnlocked only after successful authentication', async () => {

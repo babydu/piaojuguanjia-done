@@ -1,6 +1,6 @@
 # 待办清单
 
-> 最后更新：2026-12-30
+> 最后更新：2026-12-31
 > 依据：2026-12-25 对客户端（Expo/RN + 原生模块）、服务端（Express）、官网与发布链路的代码审阅结论；2026-12-30 核对 CNB Issue #8 反馈并补充门禁项。
 
 ## 已完成
@@ -23,7 +23,7 @@
       设置页开启「启用用户 LLM」时弹二次确认，说明数据流向与「不经过票夹管家服务器、私密票据不发送」。
       证据：`site/privacy-policy.html:63-67`、`client/screens/privacy-policy/index.tsx:37`、`client/screens/settings/index.tsx:269-282`。
 - [x] **应用内更新检查**（2026-12-27 完成）
-      做法：官网根目录新增静态 `version.json`（已上线，`content-type: application/json`）；App 侧 `client/services/updateCheck.ts` 启动静默预热（5 s 超时、6 h 内存缓存、单飞请求），`versionCode` 大于本机才提示；设置「关于」区域条件渲染「发现新版本 x.y.z / 点击下载更新」，点击走 gh-proxy 加速下载；任何失败静默。
+      做法：官网根目录新增静态 `version.json`（已上线，`content-type: application/json`）；App 侧 `client/services/updateCheck.ts` 启动静默预热（5 s 超时、6 h 内存缓存、单飞请求），`versionCode` 大于本机才提示；设置「关于」区域条件渲染「发现新版本 x.y.z / 点击下载更新」，点击优先走 gh-proxy 加速下载，打不开时自动回退 GitHub 原站地址；检查更新失败静默。
       证据：`site/version.json`、`client/services/updateCheck.ts`、`client/screens/settings/index.tsx#L303`、`client/app/_layout.tsx`。
 - [x] **版本号单一来源**（2026-12-27 完成）
       做法：`scripts/release.mjs` 一条命令改 `package.json`、`app.config.ts`（含 versionCode）、`build.gradle`、两个 README、`site/index.html`（JSON-LD + 4 处下载链接 + 版本文案）并重生成 `site/version.json`（`--apk` 时算 sha256 与体积）；`--check` 只校验不改文件，已接入 CI；`--dry-run` 已实测零落盘。
@@ -71,4 +71,4 @@
 - [ ] 输出 AAB 并走 Play 内部测试轨道。
 - [x] **官网更新日志页**（2026-12-28 完成）：新增 `site/changelog.html` + `site/changelog.json`（1.0.17 / 1.0.14 两条，内容取自 README 与 release-assets，未编造），页面顶部读 `version.json` 展示当前版本/日期/体积/SHA256 并提供加速下载，时间线由 `changelog.json` 渲染，两处加载失败均有提示；首页导航与页脚加入口、sitemap 已更新、已部署上线（`/changelog.html` 200）。`scripts/release.mjs` 升级版本时自动把新条目置顶（同版本覆盖），`--check` 校验日志包含当前版本。
 - [x] **官网下载区读取 `version.json` 渲染**（2026-12-30 完成）：首页 hero 与下载区通过 `data-download-*` 钩子读取 `version.json`，动态渲染版本号、体积、加速/原站下载链接、SHA256 与 JSON-LD；静态内容保留作为无 JS 回退。`scripts/release.mjs` 的版本替换规则同步兼容新标记结构。
-- [ ] 明确 ABI 策略：补 `armeabi-v7a`，或在下载页显著标注「仅支持 arm64-v8a」。
+- [x] 明确 ABI 策略：仅在下载页显著标注「仅支持 arm64-v8a」，暂不补 `armeabi-v7a`（已在官网首页 hero、下载区及 FAQ 标注）。

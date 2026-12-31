@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 import Toast from 'react-native-toast-message';
 import { useI18n } from '@/contexts/I18nProvider';
 import {
@@ -35,8 +36,15 @@ export function usePrivacyBiometricUnlock(onUnlocked: () => void | Promise<void>
     }
   }, []);
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     void refreshBiometric();
+  }, [refreshBiometric]));
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') void refreshBiometric();
+    });
+    return () => subscription?.remove();
   }, [refreshBiometric]);
 
   const unlockWithBiometrics = useCallback(async (): Promise<boolean> => {

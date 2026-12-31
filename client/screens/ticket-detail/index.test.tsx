@@ -5,7 +5,7 @@ import TicketDetailScreen from './index';
 import { unifiedStorageService } from '@/services/local-storage';
 
 let mockParams: { id: string } = { id: 'ticket-a' };
-let mockFocusCallback: (() => void | (() => void)) | null = null;
+let mockFocusCallbacks: Array<() => void | (() => void)> = [];
 const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn() };
 const mockFormatDate = jest.fn((value: Date) =>
   `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`,
@@ -23,9 +23,9 @@ jest.mock('@/contexts/I18nProvider', () => ({
 jest.mock('expo-router', () => ({
   useFocusEffect: (callback: () => void | (() => void)) => {
     require('react').useEffect(() => {
-      mockFocusCallback = callback;
+      mockFocusCallbacks.push(callback);
       callback();
-      return () => { if (mockFocusCallback === callback) mockFocusCallback = null; };
+      return () => { mockFocusCallbacks = mockFocusCallbacks.filter(item => item !== callback); };
     }, [callback]);
   },
 }));
@@ -103,7 +103,7 @@ describe('TicketDetailScreen 加载与日期', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockParams = { id: 'ticket-a' };
-    mockFocusCallback = null;
+    mockFocusCallbacks = [];
     getTicketIndex.mockResolvedValue({ tickets: [] });
     getSettings.mockResolvedValue({ ticketFieldDefinitions: [] });
   });
@@ -131,7 +131,7 @@ describe('TicketDetailScreen 加载与日期', () => {
     await act(async () => { tree = create(<TicketDetailScreen />); });
     expect(tree.root.findAllByType(Text).map(node => node.props.children)).toContain('编辑前');
 
-    await act(async () => { mockFocusCallback?.(); });
+    await act(async () => { mockFocusCallbacks.forEach(cb => cb()); });
     expect(getTicket).toHaveBeenCalledTimes(2);
     expect(tree.root.findAllByType(Text).map(node => node.props.children)).toContain('编辑后');
     await act(async () => tree.unmount());
