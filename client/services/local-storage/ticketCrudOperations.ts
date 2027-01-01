@@ -206,6 +206,7 @@ export abstract class LocalTicketCrudOperations extends LocalTicketThumbnailOper
     sortBy?: 'newest' | 'oldest';
     tagFilter?: string;
     collectionFilter?: string;
+    includePrivatePlaceholders?: boolean;
   }): Promise<TicketIndexItem[]> {
     await this.ensureInitialized();
 
@@ -225,7 +226,11 @@ export abstract class LocalTicketCrudOperations extends LocalTicketThumbnailOper
     const needMetaFilter = Boolean(options?.tagFilter || options?.collectionFilter);
     const metaById = new Map<string, LocalTicket>();
     if (needMetaFilter) {
-      const metas = await Promise.all(tickets.map(item => this.getTicketInternal(item.id)));
+      // 锁定态的私密占位项不可读取密文元数据（读取也会返回 null），避免无意义扫描。
+      const metaTargets = options?.includePrivatePlaceholders && !isPrivacySessionUnlocked()
+        ? tickets.filter(item => item.isPrivate !== true)
+        : tickets;
+      const metas = await Promise.all(metaTargets.map(item => this.getTicketInternal(item.id)));
       metas.forEach((meta, i) => {
         if (meta) metaById.set(tickets[i].id, meta);
       });
@@ -298,7 +303,11 @@ export abstract class LocalTicketCrudOperations extends LocalTicketThumbnailOper
     }
 
     if (!isPrivacySessionUnlocked()) {
-      tickets = tickets.filter(item => item.isPrivate === false);
+      // 首页可显式请求保留私密占位项（仅含「私密票据」标题与锁标识，不含明文元数据）；
+      // 其余调用方（备份、导出、搜索等）默认仍过滤，保持最小暴露面。
+      tickets = options?.includePrivatePlaceholders
+        ? tickets.filter(item => item.isPrivate !== undefined)
+        : tickets.filter(item => item.isPrivate === false);
     }
 
     return tickets;

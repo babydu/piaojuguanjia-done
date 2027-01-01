@@ -26,6 +26,7 @@ type TicketOptions = {
   sortBy?: 'newest' | 'oldest';
   tagFilter?: string;
   collectionFilter?: string;
+  includePrivatePlaceholders?: boolean;
 };
 
 type TicketInput = LocalTicketCreateInput;

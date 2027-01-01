@@ -407,6 +407,14 @@ export default function TicketDetailScreen() {
     completePrivacyUnlock();
     Toast.show({ type: 'success', text1: t("验证成功") });
   });
+  const biometricAutoPromptedRef = useRef(false);
+
+  // 已开启生物识别时，打开私密票据自动唤起一次指纹/面容验证，取消后仍可输入密码。
+  useEffect(() => {
+    if (!needPrivacyVerify || privacyUnlocked || !biometricAvailable || biometricAutoPromptedRef.current) return;
+    biometricAutoPromptedRef.current = true;
+    void unlockWithBiometrics();
+  }, [needPrivacyVerify, privacyUnlocked, biometricAvailable, unlockWithBiometrics]);
 
   const handleDeleteConfirm = async () => {
     if (!ticket || isDeleting) return;

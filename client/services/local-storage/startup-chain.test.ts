@@ -1207,6 +1207,12 @@ describe('启动链集成（内存文件系统）', () => {
       expect((await service.getCollections()).some(collection => collection.name === '私密合集')).toBe(false);
       expect((await service.getStorageStats()).ticketCount).toBe(1);
 
+      const lockedPlaceholders = await service.getTickets({ includePrivatePlaceholders: true });
+      expect(lockedPlaceholders.map(item => item.id)).toContain(privateTicket.id);
+      const lockedPrivateItem = lockedPlaceholders.find(item => item.id === privateTicket.id);
+      expect(lockedPrivateItem).toMatchObject({ title: '私密票据', isPrivate: true, metadataPending: true });
+      expect(JSON.stringify(lockedPlaceholders)).not.toContain('私密标题不应落索引');
+
       unlockPrivacySession();
       const visible = await service.getTickets();
       expect(visible.find(item => item.id === privateTicket.id)?.title).toBe('私密标题不应落索引');

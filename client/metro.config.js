@@ -9,6 +9,10 @@ const projectReactNative = path.dirname(
 
 const defaultResolveRequest = config.resolver.resolveRequest;
 config.resolver.resolveRequest = (context, moduleName, platform) => {
+  if (moduleName.startsWith('@/')) {
+    return context.resolveRequest(context, path.resolve(__dirname, moduleName.slice(2)), platform);
+  }
+
   if (moduleName.endsWith('/expo-router/entry.js')) {
     return context.resolveRequest(context, 'expo-router/entry', platform);
   }

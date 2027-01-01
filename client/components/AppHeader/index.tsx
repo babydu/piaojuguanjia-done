@@ -191,6 +191,7 @@ export default function AppHeader({ showBack, title, rightAction, onBackPress }:
         visible={menuVisible}
         transparent
         animationType="none"
+        statusBarTranslucent={false}
         onRequestClose={() => setMenuVisible(false)}
       >
         <View style={styles.modalOverlay}>

@@ -47,6 +47,7 @@ export interface LocalTicketMutationContext {
     sortBy?: 'newest' | 'oldest';
     tagFilter?: string;
     collectionFilter?: string;
+    includePrivatePlaceholders?: boolean;
   }): Promise<TicketIndexItem[]>;
   getCollections(): Promise<Array<LocalCollection & { ticketCount: number }>>;
   getTags(): Promise<LocalTag[]>;
