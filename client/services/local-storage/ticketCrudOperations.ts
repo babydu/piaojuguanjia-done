@@ -232,7 +232,7 @@ export abstract class LocalTicketCrudOperations extends LocalTicketThumbnailOper
         : tickets;
       const metas = await Promise.all(metaTargets.map(item => this.getTicketInternal(item.id)));
       metas.forEach((meta, i) => {
-        if (meta) metaById.set(tickets[i].id, meta);
+        if (meta) metaById.set(metaTargets[i].id, meta);
       });
     }
 
