@@ -75,9 +75,9 @@ describe('PrivacyBiometricService', () => {
     });
   });
 
-  it('requires strong biometrics on Android but accepts iOS enrolled biometrics', async () => {
+  it('requires biometric level on Android (accepts weak class 2) and enrolled biometrics on iOS', async () => {
     const service = loadService();
-    mockGetEnrolledLevelAsync.mockResolvedValue(2);
+    mockGetEnrolledLevelAsync.mockResolvedValue(1);
     await expect(service.getPrivacyBiometricState()).resolves.toEqual({
       supported: false,
       enabled: false,
@@ -85,6 +85,14 @@ describe('PrivacyBiometricService', () => {
     });
     await expect(service.enablePrivacyBiometricUnlock()).resolves.toEqual({ success: false, reason: 'unavailable' });
     expect(mockAuthenticateAsync).not.toHaveBeenCalled();
+
+    // 部分 ROM 将指纹标为 BIOMETRIC_WEAK（level 2），仍应允许指纹解锁。
+    mockGetEnrolledLevelAsync.mockResolvedValue(2);
+    await expect(service.getPrivacyBiometricState()).resolves.toEqual({
+      supported: true,
+      enabled: false,
+      unavailableReason: null,
+    });
 
     mockPlatform.OS = 'ios';
     await expect(service.getPrivacyBiometricState()).resolves.toEqual({
@@ -131,7 +139,8 @@ describe('PrivacyBiometricService', () => {
       promptMessage: '解锁隐私箱',
       cancelLabel: '取消',
       disableDeviceFallback: true,
-      biometricsSecurityLevel: 'strong',
+      biometricsSecurityLevel: 'weak',
+      requireConfirmation: false,
     });
 
     mockPlatform.OS = 'ios';

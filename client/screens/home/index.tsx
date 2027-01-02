@@ -22,7 +22,7 @@ import { FilterDropdown } from '@/components/DropdownPicker';
 import { Spacing, IconSize, getTagColor } from '@/constants/theme';
 import Toast from 'react-native-toast-message';
 import { unifiedStorageService } from '@/services/local-storage';
-import { subscribePrivacySession } from '@/services/security/PrivacySession';
+import { isPrivacySessionUnlocked, subscribePrivacySession } from '@/services/security/PrivacySession';
 import { useAppOperation } from '@/contexts/AppOperationContext';
 import { parseLocalDate } from '@/utils/dateParser';
 import { createStyles } from './styles';
@@ -146,14 +146,18 @@ export default function HomeScreen() {
           sortBy,
           tagFilter: selectedTag ?? undefined,
           collectionFilter: selectedCollection ?? undefined,
+          // 锁定态也展示私密占位卡片（仅「私密票据」+ 锁图标），点击后再验证解锁。
+          includePrivatePlaceholders: true,
         }
       );
 
+      // 解锁态即使筛选条件（如私密标签/合集）匹配，占位项也可能因未读密文元数据而漏入，做一致性收敛。
+      const privacyUnlocked = isPrivacySessionUnlocked();
       // 转换为Ticket格式
       const ticketsData: Ticket[] = ticketItems.map(item => ({
         id: item.id,
-        title: item.title,
-        ticketDate: item.ticketDate,
+        title: item.isPrivate && !privacyUnlocked ? t("私密票据") : item.title,
+        ticketDate: item.isPrivate && !privacyUnlocked ? null : item.ticketDate,
         amount: item.isPrivate ? undefined : item.amount,
         currency: item.isPrivate ? undefined : item.currency,
         createdAt: item.createdAt,
@@ -189,7 +193,7 @@ export default function HomeScreen() {
         setIsLoading(false);
       }
     }
-  }, [selectedTag, selectedCollection, sortBy]);
+  }, [selectedTag, selectedCollection, sortBy, t]);
 
   // 初始化：并行加载本地数据（不等待认证）
   useEffect(() => {
@@ -256,18 +260,14 @@ export default function HomeScreen() {
 
   // 隐私会话 TTL 到期时清除已解锁数据，并让进行中的请求失效。
   useEffect(() => {
-    const unsubscribe = subscribePrivacySession(unlocked => {
+    const unsubscribe = subscribePrivacySession(() => {
+      // 锁定或解锁后重新拉取：锁定态保留私密占位卡片，仅收起明文标题与详情。
       latestTicketRequestRef.current += 1;
-      if (!unlocked) {
-        setTickets([]);
-        hasListDataRef.current = false;
-        setSelectMode(false);
-        setSelectedIds(new Set());
-        setShowActionMenu(false);
-        setIsLoading(false);
-      } else {
-        void refreshList();
-      }
+      setSelectMode(false);
+      setSelectedIds(new Set());
+      setShowActionMenu(false);
+      setIsLoading(false);
+      void refreshList();
     });
     return unsubscribe;
   }, [refreshList]);
@@ -279,8 +279,7 @@ export default function HomeScreen() {
       if (state === 'active') {
         void refreshList();
       } else {
-        setTickets([]);
-        hasListDataRef.current = false;
+        void refreshList();
         setSelectMode(false);
         setSelectedIds(new Set());
       }
@@ -511,7 +510,7 @@ export default function HomeScreen() {
       style={[styles.ticketCard, isSelected && styles.ticketCardSelected]}
       pressedScale={0.99}
       onPress={() => selectMode ? toggleSelection(item.id) : handleTicketPress(item.id)}
-      onLongPress={() => !selectMode && enterSelectMode(item.id)}
+      onLongPress={() => !selectMode && (!isPrivateTicket || isPrivacySessionUnlocked()) && enterSelectMode(item.id)}
       delayLongPress={500}
       accessibilityLabel={isPrivateTicket ? t("{name}，私密票据", { name: item.title }) : item.title}
       accessibilityState={{ selected: isSelected }}

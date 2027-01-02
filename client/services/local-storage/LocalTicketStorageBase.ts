@@ -135,6 +135,7 @@ export abstract class LocalTicketStorageBase {
     sortBy?: 'newest' | 'oldest';
     tagFilter?: string;
     collectionFilter?: string;
+    includePrivatePlaceholders?: boolean;
   }): Promise<TicketIndexItem[]>;
 
   protected abstract updateTicketInternal(
@@ -748,6 +749,7 @@ export abstract class LocalTicketStorageBase {
     sortBy?: 'newest' | 'oldest';
     tagFilter?: string;
     collectionFilter?: string;
+    includePrivatePlaceholders?: boolean;
   }): Promise<TicketIndexItem[]> {
     const release = await this.acquirePublicRead();
     try {

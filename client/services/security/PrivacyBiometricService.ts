@@ -13,7 +13,7 @@ export type BiometricUnavailableReason =
   | 'error';
 
 export interface PrivacyBiometricState {
-  /** 当前设备是否具备可用的强生物识别能力（硬件、已录入且满足安全等级）。 */
+  /** 当前设备是否具备可用的生物识别能力（硬件、已录入且安全等级满足要求）。 */
   supported: boolean;
   /** 用户是否已开启且设备当前可用。 */
   enabled: boolean;
@@ -60,8 +60,9 @@ async function getUnavailableReason(): Promise<BiometricUnavailableReason | null
       LocalAuthentication.getEnrolledLevelAsync(),
     ]);
     if (!enrolled || !types.some(isBiometricAuthType)) return 'not_enrolled';
-    // Android 仅接受 Class 3 强生物识别（指纹、3D 人脸）；iOS 不做 weak/strong 区分。
-    if (Platform.OS === 'android' && level < LocalAuthentication.SecurityLevel.BIOMETRIC_STRONG) {
+    // Android 部分机型的指纹/人脸录入级别被 ROM 标为 Class 2（WEAK），一刀切强等级会导致指纹开关不可用；
+    // 仍拒绝仅有锁屏密码（SECRET/NONE）的设备。iOS 不做 weak/strong 区分。
+    if (Platform.OS === 'android' && level < LocalAuthentication.SecurityLevel.BIOMETRIC_WEAK) {
       return 'weak_only';
     }
     return null;
@@ -82,7 +83,12 @@ async function runBiometricPrompt(options?: PrivacyBiometricPromptOptions): Prom
       cancelLabel: options?.cancelLabel ?? '取消',
       // 失败时不回退到系统锁屏密码，统一回到应用内隐私密码输入，避免绕开隐私箱密码。
       disableDeviceFallback: true,
-      ...(Platform.OS === 'android' ? { biometricsSecurityLevel: 'strong' as const } : {}),
+      ...(Platform.OS === 'android' ? {
+        // 与弱等级检查保持一致，避免硬件支持但认证器组合不被系统允许。
+        biometricsSecurityLevel: 'weak' as const,
+        // 指纹（尤其是按压式指纹）默认识别后还需二次确认，容易表现为「指纹解锁没生效」。
+        requireConfirmation: false,
+      } : {}),
     });
     if (result.success) {
       return { success: true };
