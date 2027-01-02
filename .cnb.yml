@@ -85,6 +85,39 @@
             thinkingLevel: medium
             supportImage: true
 
+# 仅对「免费ds截至1月14日」角色覆盖事件流水线，使用 deepseek-v4.1-flash
+"免费ds截至1月14日":
+  runner:
+    cpus: 2
+
+  issue.comment@npc:
+    - runner:
+        cpus: 2
+      docker:
+        image: cnbcool/default-npc:latest
+      stages:
+        - name: npc go
+          type: npc:go
+          options:
+            model: deepseek-v4.1-flash
+            contextWindow: 1m
+            maxTokens: 64k
+            thinkingLevel: medium
+
+  pull_request.comment@npc:
+    - runner:
+        cpus: 2
+      docker:
+        image: cnbcool/default-npc:latest
+      stages:
+        - name: npc go
+          type: npc:go
+          options:
+            model: deepseek-v4.1-flash
+            contextWindow: 1m
+            maxTokens: 64k
+            thinkingLevel: medium
+
 # main 分支与目标的 PR 都在 CNB 源仓库跑同一套门禁，
 # 避免把质量检查完全依赖镜像上的 GitHub Actions（曾连续红 12 次无人发现）。
 main:
